@@ -23,6 +23,7 @@ border-radius:0px;
 color:#E5E7EB;
 background:none;
 border-style:none;
+font-size:30px;
 }
 
 /* 原来这三个选择器共用一条规则，padding 一起写死 5px。拆开后导航钮可以单独长高，
@@ -36,11 +37,11 @@ color:#E5E7EB;
 background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #2d2d3d,stop:1 #262636);
 }
 
-/* 顶部导航钮：竖向 padding 与全局 T1 同档（8px），min-height 54 → 总高 70 ≈ 8.1mm。
+/* 顶部导航钮：竖向 padding 与全局 T1 同档（8px），min-height 58 → 总高 74 ≈ 8.3mm。
    尺寸声明全部拆成单 token 写在最前 —— 见文件里 skipTo(RightBrace) 那条说明。
    横向给 16px 让四字标签有呼吸。 */
 QWidget[nav="top"] QAbstractButton{
-min-height:54px;
+min-height:58px;
 padding-top:8px;
 padding-bottom:8px;
 padding-left:16px;
@@ -53,15 +54,46 @@ background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #2d2d3d,stop:1 
 
 /* 选中/悬停态：竖向 padding 各减 1/3px 抵消下面那条 2px 下边框（原实现的补偿关系），
    多 token 的 border-width 排最后 —— 它后面本来就会被解析器丢掉，别让它带走尺寸。 */
-QWidget[nav="top"] QAbstractButton:hover,QWidget[nav="top"] QAbstractButton:pressed,QWidget[nav="top"] QAbstractButton:checked{
+/* 悬停：只提亮底色，不带强调下划线 —— 否则鼠标（或触屏的粘滞 hover）扫过时
+   每个钮都像"当前页"，和 :checked 混淆。 */
+QWidget[nav="top"] QAbstractButton:hover{
+color:#FFFFFF;
+background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #3d3d4d,stop:1 #343444);
+}
+
+/* 按下：压暗一档，给触屏明确的点按反馈 */
+QWidget[nav="top"] QAbstractButton:pressed{
+color:#FFFFFF;
+background:#20202e;
+}
+
+/* 当前页：强调色文字 + 底部 3px 强调线（唯一带下划线的状态）。 */
+QWidget[nav="top"] QAbstractButton:checked{
+color:#4fc3f7;
 padding-top:7px;
 padding-bottom:5px;
 padding-left:16px;
 padding-right:16px;
+background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #2d2d3d,stop:1 #262636);
 border-style:solid;
-border-width:0px 0px 2px 0px;
+border-width:0px 0px 3px 0px;
 border-color:#4fc3f7;
-background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #3d3d4d,stop:1 #343444);
+}
+
+/* 「退出登录」与页面切换钮明确区分：不参与选中态，改用低饱和警示色 + 分隔线（见代码）。 */
+QToolButton#btnExit{
+color:#f0b4b4;
+background:transparent;
+}
+
+QToolButton#btnExit:hover{
+color:#ff8a80;
+background:#3a2a2e;
+}
+
+QToolButton#btnExit:pressed{
+color:#ff8a80;
+background:#2a1f24;
 }
 
 QWidget[nav="left"] QAbstractButton{
@@ -108,10 +140,10 @@ background-color:#2d2d3d;
    所以：要么写成单 token（padding-top/left/... 分开写），要么排在多 token 行之前。
    多 token 行本身别去动它们 —— 现状的"半死"就是现在的视觉，本轮不顺手全量点亮。 */
 
-/* 触屏档 T2：输入件总高 = min-height 42 + 2*padding 6 = 54（+2 边框 ≈ 56px ≈ 6.3mm）。
-   字号不在此处设（沿用全局 16px），只长命中区。 */
+/* 触屏档 T2：输入件总高 = min-height 46 + 2*padding 6 = 58（+2 边框 ≈ 60px ≈ 6.7mm）。
+   字号不在此处设（沿用全局 20px），只长命中区。 */
 QLineEdit,QTextEdit,QPlainTextEdit,QSpinBox,QDoubleSpinBox,QComboBox,QDateEdit,QTimeEdit,QDateTimeEdit{
-min-height:42px;
+min-height:46px;
 padding-top:6px;
 padding-bottom:6px;
 padding-left:10px;
@@ -148,11 +180,11 @@ position:relative;
 left:10px;
 }
 
-/* 触屏档 T1：主按钮总高 = min-height 54 + 2*padding 8 = 70（+2 边框 ≈ 72px ≈ 8.1mm）。
+/* 触屏档 T1：主按钮总高 = min-height 58 + 2*padding 8 = 74（+2 边框 ≈ 76px ≈ 8.5mm）。
    这是全局底档 —— 代码里没另设尺寸的按钮全部走这一档。
    min-height/padding 必须排在 border 那行多 token 声明之前，否则被 skipTo(RightBrace) 吃掉。 */
 .QPushButton,.QToolButton{
-min-height:54px;
+min-height:58px;
 padding-top:8px;
 padding-bottom:8px;
 padding-left:14px;
@@ -169,7 +201,8 @@ background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #3d3d4d,stop:1 
 }
 
 .QPushButton:pressed,.QToolButton:pressed{
-background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #2d2d3d,stop:1 #262636);
+background:qlineargradient(spread:pad,x1:0,y1:0,x2:0,y2:1,stop:0 #1c1c2a,stop:1 #16161f);
+border:1px solid #4fc3f7;
 }
 
 /* 可选中按钮（围栏工具/规则等 setCheckable 的钮）的选中态：强调色实底，
@@ -196,12 +229,12 @@ border:1px solid #3d3d4d;
 image:None;
 }
 
-/* 标题栏三钮：触屏档 T4 = 44x44 命中区（图标本身仍是 glyph，不放大） */
+/* 标题栏三钮：P0 触屏批次 44x44 → 64x64（≈7.2mm，图标本身仍是 glyph，不放大） */
 QToolButton#btnMenu,QPushButton#btnMenu_Min,QPushButton#btnMenu_Max,QPushButton#btnMenu_Close{
 border-radius:3px;
 color:#E5E7EB;
-min-width:44px;
-min-height:44px;
+min-width:64px;
+min-height:64px;
 padding:6px;
 margin:0px;
 background:none;
@@ -308,8 +341,10 @@ QTimeEdit::down-button:pressed,QDateEdit::down-button:pressed,QDateTimeEdit::dow
 bottom:-2px;
 }
 
+/* 下拉箭头用浅灰的 arrow_bottom.png：add_bottom.png 是深灰(36,36,36)，
+   在深色导航/表单背景上几乎看不见（现场反馈"下拉键是黑的"）。 */
 QComboBox::down-arrow,QDateEdit[calendarPopup="true"]::down-arrow,QTimeEdit[calendarPopup="true"]::down-arrow,QDateTimeEdit[calendarPopup="true"]::down-arrow{
-image:url(:/qss/blacksoft/add_bottom.png);
+image:url(:/qss/blacksoft/arrow_bottom.png);
 width:20px;
 height:20px;
 right:2px;
@@ -567,8 +602,8 @@ background:#343444;
    （表格走 verticalHeader 的 default section size，见 frmmain/alarm_list_widget 代码）。
    这里加 padding 主要是给报警侧栏那种 QListView 卡片行留出可点的面积。 */
 QTableView::item,QListView::item,QTreeView::item{
-padding-top:10px;
-padding-bottom:10px;
+padding-top:12px;
+padding-bottom:12px;
 padding-left:6px;
 padding-right:6px;
 margin:0px;
@@ -577,8 +612,8 @@ border:0px;
 
 /* 表头：总高 ≈ 48px，与 T3 同档，方便点表头排序/拖动 */
 QHeaderView::section,QTableCornerButton:section{
-padding-top:10px;
-padding-bottom:10px;
+padding-top:12px;
+padding-bottom:12px;
 padding-left:12px;
 padding-right:12px;
 margin:0px;
@@ -801,7 +836,7 @@ border:1px solid #4fc3f7;
 }
 QGroupBox::title{
 color:#4fc3f7;
-font-size:18px;
+font-size:26px;
 font-weight:bold;
 subcontrol-origin:margin;
 subcontrol-position:left top;
@@ -827,10 +862,10 @@ spacing:12px;
 background:none;
 }
 QPushButton,QToolButton,QLineEdit,QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox,QDateEdit,QTimeEdit,QDateTimeEdit,QCheckBox,QRadioButton,QTabBar::tab,QHeaderView::section,QTableView::item,QListView::item,QTreeView::item,QMenu::item{
-font-size:16px;
+font-size:24px;
 }
 QToolTip{
-font-size:13px;
+font-size:21px;
 }
 
 /* ===== 视频监控页右侧报警卡片（2026-11-17）=====
@@ -855,11 +890,11 @@ border-radius:4px;
 }
 QLabel#alarmChannel{
 color:#9CA3AF;
-font-size:13px;
+font-size:21px;
 }
 QLabel#alarmClass{
 color:#E5E7EB;
-font-size:13px;
+font-size:21px;
 font-weight:bold;
 }
 

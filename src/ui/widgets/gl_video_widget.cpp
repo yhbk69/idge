@@ -117,6 +117,12 @@ GLVideoWidget::GLVideoWidget(QWidget* parent)
     // 把这格压成 0 高"——尺寸 0 就没有可绘制的表面，重绘请求全是空转。
     // 真实尺寸由 PlayerWidget 的栅格与 frmMain 的视图档决定，改这个数不影响画面比例。
     setMinimumSize(320, 240);
+    // 整帧重绘模式：默认的 PartialUpdate 下 Qt 只把**脏子矩形**合成上屏，而 paintGL 里的
+    // glClear 作用于整个 FBO（脏区之外一并被清掉），两者口径不一致——脏区外的像素既没被
+    // 重新合成、FBO 里又已经是黑的，正是"画面局部留着旧内容"的来源。本函数本来就每帧
+    // 全清全画，PartialUpdate 省不下任何东西，改成 NoPartialUpdate 让"重画整块"与
+    // "上屏整块"对齐。
+    setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
 }
 
 // ============================================================================
@@ -312,9 +318,9 @@ void GLVideoWidget::paintGL()
     glClear(GL_COLOR_BUFFER_BIT);
 
     QMutexLocker lock(&mutex_);
-    if (!initialized_ || pending_frame_.fd < 0) return;
+    if (!initialized_) return;
 
-    if (frame_updated_) {
+    if (frame_updated_ && pending_frame_.fd >= 0) {
         // 保存视频尺寸（用于 drawQuad 的宽高比计算）
         video_width_ = pending_frame_.width;
         video_height_ = pending_frame_.height;
@@ -344,7 +350,9 @@ void GLVideoWidget::paintGL()
         frame_updated_ = false;
     }
 
-    // 绘制当前帧
+    // 绘制当前帧。没有新帧时也要画：窗口曝光、切页整窗重绘、resize 都会触发 paintGL，
+    // 以前这里直接 return 会把画面清成纯黑，切回视频页就看到一下黑闪。
+    // current_texture_ 在其池槽位被复用前一直有效，drawQuad 对 0 纹理自己会跳过。
     drawQuad();
 
     // 卡顿探针：paintGL 自身耗时（GL 提交 + QPainter 画 FPS 文字）。
@@ -487,10 +495,10 @@ void GLVideoWidget::drawQuad()
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::green);
     QFont font = painter.font();
-    font.setPixelSize(24);
+    font.setPixelSize(28);
     font.setBold(true);
     painter.setFont(font);
-    painter.drawText(10, 30, QString("FPS: %1").arg(currentFps_, 0, 'f', 1));
+    painter.drawText(10, 30, QString("帧率: %1").arg(currentFps_, 0, 'f', 1));
     painter.end();
 
 }

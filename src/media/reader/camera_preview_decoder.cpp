@@ -27,7 +27,15 @@
 #include <QMetaType>
 #include <QFileInfo>
 #include <QDir>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QFont>
+#include <QFontMetrics>
+#include <QHash>
+#include <QImage>
+#include <QPainter>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 
 #include <drm_fourcc.h>
@@ -65,6 +73,144 @@ QString ffmpegError(int error)
     char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
     av_strerror(error, buffer, sizeof(buffer));
     return QString::fromUtf8(buffer);
+}
+
+// 在 RGBA8888 画布上画 UTF-8 文本（含中文）：image_drawing 的 draw_text 是
+// ASCII 点阵，中文会被整段吞掉。按 (文本, 字号) 缓存透明掩膜，解码线程每帧
+// 只做一次 alpha 混合。返回 false 表示当前环境画不了（无 QGuiApplication 等），
+// 调用方回落英文点阵，行为与改动前一致。
+bool drawTextUtf8C4(image_buffer_t *image, const char *utf8Text, int x, int y,
+                    unsigned int argb, int pixelSize)
+{
+    if (!image || !utf8Text || !*utf8Text || pixelSize <= 0)
+        return false;
+    if (image->format != IMAGE_FORMAT_RGBA8888 || !image->virt_addr)
+        return false;
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) == nullptr)
+        return false;
+
+    const QString text = QString::fromUtf8(utf8Text);
+    if (text.isEmpty())
+        return false;
+
+    struct MaskCache {
+        QHash<QString, QImage> masks;
+        std::mutex mtx;
+    };
+    static MaskCache cache;
+
+    const QString key = text + QLatin1Char('|') + QString::number(pixelSize);
+    QImage mask;
+    bool cached = false;
+    {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        auto it = cache.masks.constFind(key);
+        if (it != cache.masks.constEnd()) {
+            mask = it.value();
+            cached = true;
+        }
+    }
+
+    if (!cached) {
+        QFont font;
+        font.setPixelSize(pixelSize);
+        font.setBold(true);
+        const QFontMetrics fm(font);
+        QImage img(fm.width(text) + 4, fm.height() + 4, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+        p.setFont(font);
+        p.setPen(Qt::white);
+        p.drawText(2, 3 + fm.ascent(), text);
+        p.end();
+
+        // 掩膜全透明 = 这块环境根本没有能画出这些字的字体（板端裁剪过 fontconfig
+        // 时常见）。直接合成会得到"黑底空框"，比英文点阵还误导——返回 false
+        // 让调用方走英文回落（审计 P3-6）。空标记也进缓存，避免每帧重画重判。
+        bool anyInk = false;
+        for (int row = 0; row < img.height() && !anyInk; ++row) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(row));
+            for (int col = 0; col < img.width(); ++col) {
+                if (qAlpha(line[col]) != 0) { anyInk = true; break; }
+            }
+        }
+        mask = anyInk ? img : QImage();
+
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        if (cache.masks.size() > 256)
+            cache.masks.clear();
+        cache.masks.insert(key, mask);
+    }
+    if (mask.isNull())
+        return false;
+
+    const int w = image->width;
+    const int h = image->height;
+    const int stride = image->width_stride > 0 ? image->width_stride : w * 4;
+    const int cw = mask.width();
+    const int ch = mask.height();
+    unsigned char *base = image->virt_addr;
+
+    auto blend = [&](int ox, int oy, int color) {
+        const int cr = (color >> 16) & 0xFF;
+        const int cg = (color >> 8) & 0xFF;
+        const int cb = color & 0xFF;
+        for (int row = 0; row < ch; ++row) {
+            const int dy = oy + row;
+            if (dy < 0 || dy >= h)
+                continue;
+            const QRgb *src = reinterpret_cast<const QRgb *>(mask.constScanLine(row));
+            unsigned char *dstRow = base + (size_t)dy * stride;
+            for (int col = 0; col < cw; ++col) {
+                const int dx = ox + col;
+                if (dx < 0 || dx >= w)
+                    continue;
+                const int a = qAlpha(src[col]);
+                if (a == 0)
+                    continue;
+                unsigned char *p = dstRow + (size_t)dx * 4;
+                p[0] = (unsigned char)((p[0] * (255 - a) + cr * a) / 255);
+                p[1] = (unsigned char)((p[1] * (255 - a) + cg * a) / 255);
+                p[2] = (unsigned char)((p[2] * (255 - a) + cb * a) / 255);
+                p[3] = 255;
+            }
+        }
+    };
+    blend(x + 1, y + 1, 0x000000);
+    blend(x, y, (int)(argb & 0x00FFFFFF));
+    return true;
+}
+
+// 中文标签按实际字体宽度排版，避免用 UTF-8 字节数把底框估得过宽。
+// 结果按 (文本, 字号) 缓存：预览每帧都会量标签，别在热路径反复建 QFontMetrics。
+int measureUtf8Width(const char *utf8Text, int pixelSize)
+{
+    if (!utf8Text || !*utf8Text) return 0;
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) == nullptr)
+        return static_cast<int>(std::strlen(utf8Text)) * pixelSize;
+
+    const QString text = QString::fromUtf8(utf8Text);
+    const QString key = text + QLatin1Char('|') + QString::number(pixelSize);
+    static QHash<QString, int> widths;
+    static std::mutex widthsMtx;
+    {
+        std::lock_guard<std::mutex> lk(widthsMtx);
+        auto it = widths.constFind(key);
+        if (it != widths.constEnd())
+            return it.value();
+    }
+
+    QFont font;
+    font.setPixelSize(pixelSize);
+    font.setBold(true);
+    const int width = QFontMetrics(font).width(text);
+    std::lock_guard<std::mutex> lk(widthsMtx);
+    if (widths.size() > 256)
+        widths.clear();
+    widths.insert(key, width);
+    return width;
 }
 
 } // namespace
@@ -125,12 +271,23 @@ void CameraPreviewDecoder::start(const QString& device)
         detected_boxes_.clear();
         detector_boxes_.assign(detector_configs_.size(), {});
         detector_labels_.assign(detector_configs_.size(), {});
+        detector_labels_zh_.assign(detector_configs_.size(), {});
         for (size_t i = 0; i < detector_configs_.size(); ++i) {
             std::ifstream labels(detector_configs_[i].label_path);
             std::string line;
             while (std::getline(labels, line)) {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 detector_labels_[i].push_back(line);
+            }
+            // 与 labels.txt 同目录的 label_zh.txt：预览画框标签优先显示中文
+            const QFileInfo labelInfo(QString::fromStdString(detector_configs_[i].label_path));
+            if (!labelInfo.fileName().isEmpty()) {
+                std::ifstream labelsZh(
+                    labelInfo.dir().filePath(QStringLiteral("label_zh.txt")).toStdString());
+                while (std::getline(labelsZh, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    detector_labels_zh_[i].push_back(line);
+                }
             }
         }
     }
@@ -204,9 +361,31 @@ void CameraPreviewDecoder::start(const QString& device)
                      << "core=" << config.npu_core_mask;
         }
         
-        // 启动所有推理任务
+        // 启动所有推理任务。模型文件损坏/缺失时 YOLO11Model 构造抛异常，
+        // 这里接住并只撤掉器材检测：预览画面与人脸通道照常（审计 P0-2 同源，
+        // 异常穿出调用线程 = terminate）。
+        bool tasksStarted = true;
+        size_t startedCount = 0;
         for (auto* task : ppeTasks_) {
-            task->start();
+            try {
+                task->start();
+                ++startedCount;
+            } catch (const std::exception &e) {
+                tasksStarted = false;
+                qWarning() << "Preview model load failed, equipment detection disabled:"
+                           << e.what();
+                break;
+            }
+        }
+        if (!tasksStarted) {
+            for (size_t i = 0; i < startedCount; ++i)
+                ppeTasks_[i]->stop();
+            for (auto* task : ppeTasks_)
+                delete task;
+            ppeTasks_.clear();
+            // 与 ppeTasks_ 同序的阈值表必须一起清（见上一段同款注记）
+            taskConfThresh_.clear();
+            taskNmsThresh_.clear();
         }
     }
     
@@ -559,6 +738,7 @@ void CameraPreviewDecoder::decodeLoop()
                             PreviewDetectionBox box;
                             box.rect = face.rect;
                             box.label = "face";
+                            box.label_zh = "人脸";
                             boxes.push_back(std::move(box));
                         }
                         std::lock_guard<std::mutex> lock(detection_mutex_);
@@ -641,6 +821,13 @@ void CameraPreviewDecoder::decodeLoop()
                                 det->cls_id >= 0 &&
                                 static_cast<size_t>(det->cls_id) < detector_labels_[od_results.id].size()) {
                                 preview_box.label = detector_labels_[od_results.id][det->cls_id];
+                            }
+                            // 同一 cls_id 的中文标签；文件缺失/行数不足时保持空，绘制回落英文
+                            if (od_results.id >= 0 &&
+                                static_cast<size_t>(od_results.id) < detector_labels_zh_.size() &&
+                                det->cls_id >= 0 &&
+                                static_cast<size_t>(det->cls_id) < detector_labels_zh_[od_results.id].size()) {
+                                preview_box.label_zh = detector_labels_zh_[od_results.id][det->cls_id];
                             }
                             boxes.push_back(std::move(preview_box));
                         }
@@ -778,15 +965,22 @@ void CameraPreviewDecoder::drawDetectionBoxes(uint8_t* pixels, int width, int he
             constexpr int label_font_size = 36;
             constexpr int label_padding = 6;
             const int label_height = label_font_size * 2;
+            // 中文标签优先；画不了中文（无字体环境）时回落 labels.txt 英文点阵
+            const std::string &display = detection.label_zh.empty()
+                ? detection.label : detection.label_zh;
             const int label_width = std::max(
                 label_font_size,
-                static_cast<int>(detection.label.size()) * label_font_size + label_padding * 2);
+                measureUtf8Width(display.c_str(), label_font_size) + label_padding * 2);
             const int label_x = std::min(x0, std::max(0, width - label_width));
             const int label_y = y0 >= label_height ? y0 - label_height : y0;
             draw_rectangle(&display_image, label_x, label_y, label_width, label_height,
                            COLOR_BLACK, -1);
-            draw_text(&display_image, detection.label.c_str(), label_x + label_padding,
-                      label_y, COLOR_GREEN, label_font_size);
+            if (detection.label_zh.empty()
+                || !drawTextUtf8C4(&display_image, display.c_str(), label_x + label_padding,
+                                   label_y, COLOR_GREEN, label_font_size)) {
+                draw_text(&display_image, detection.label.c_str(), label_x + label_padding,
+                          label_y, COLOR_GREEN, label_font_size);
+            }
         }
     }
 }

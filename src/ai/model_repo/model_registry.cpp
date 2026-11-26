@@ -130,12 +130,12 @@ static ModelMeta parseMetaJson(const QJsonObject &o, const QString &id, const QS
 // ============================================================================
 // 扫描库目录，重建注册表
 // ============================================================================
+// 审计 P2-18：先建临时表、扫完后持锁一次性 swap。旧实现先 entries_.clear()
+// 再逐目录重新加锁插入——热更新/回滚触发的 rescan 期间（逐模型 sha256，可达
+// 秒级），解码线程的查询会看到空表或半库，通道瞬时无模型、阈值回落。
 int ModelRegistry::rescan(const QString &libraryDir)
 {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        entries_.clear();
-    }
+    QHash<QString, ModelMeta> next;
 
     QDir lib(libraryDir);
     if (lib.exists()) {
@@ -143,7 +143,8 @@ int ModelRegistry::rescan(const QString &libraryDir)
         for (const QFileInfo &d : dirs) {
             const QString dirPath = d.absoluteFilePath();
             if (QFile::exists(dirPath + "/" + kModelFile)) {
-                loadEntryDir(dirPath);
+                const ModelMeta m = parseEntryDir(dirPath);
+                if (!m.id.isEmpty()) next.insert(m.id, m);
                 continue;
             }
             // "权重放进库目录却看不见"的头号原因是文件名没按约定写成 model.rknn，以前静默跳过。
@@ -162,6 +163,7 @@ int ModelRegistry::rescan(const QString &libraryDir)
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    entries_.swap(next);
     QStringList ids;
     for (auto it = entries_.constBegin(); it != entries_.constEnd(); ++it)
         ids.append(it.key());
@@ -169,9 +171,9 @@ int ModelRegistry::rescan(const QString &libraryDir)
     return entries_.size();
 }
 
-void ModelRegistry::loadEntryDir(const QString &dirPath)
+ModelMeta ModelRegistry::parseEntryDir(const QString &dirPath) const
 {
-    // 由 rescan() 在持锁外调用；此处只解析，不写 entries_
+    // 由 rescan()/importModel() 在持锁外调用；此处只解析，不写 entries_
     QFileInfo dirInfo(dirPath);
     const QString id = dirInfo.fileName();
     const QString modelFile = dirPath + "/" + kModelFile;
@@ -232,8 +234,7 @@ void ModelRegistry::loadEntryDir(const QString &dirPath)
         }
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    entries_[id] = m;
+    return m;
 }
 
 // ============================================================================
@@ -344,14 +345,21 @@ bool ModelRegistry::importModel(const QString &srcRknnPath, const QString &srcLa
         return false;
     }
 
-    if (!QFile::copy(srcRknnPath, dstDir + "/" + kModelFile)) {
-        errorMsg = QStringLiteral("复制模型文件失败");
+    // 半途失败清理（P3-18/19 附带）：以前复制失败直接 return，dstDir 里留着
+    // 空壳/半份 model.rknn——下次 rescan 命中"labels.txt + 单个 .rknn"会报假警告，
+    // 且同 id 重导永远撞"模型 id 已存在"，现场只能手删目录。
+    auto failCleanup = [&](const QString &msg) {
+        errorMsg = msg;
+        QDir(dstDir).removeRecursively();
         return false;
+    };
+
+    if (!QFile::copy(srcRknnPath, dstDir + "/" + kModelFile)) {
+        return failCleanup(QStringLiteral("复制模型文件失败"));
     }
     if (!srcLabelPath.isEmpty()) {
         if (!QFile::copy(srcLabelPath, dstDir + "/" + kLabelFile)) {
-            errorMsg = QStringLiteral("复制标签文件失败");
-            return false;
+            return failCleanup(QStringLiteral("复制标签文件失败"));
         }
     } else {
         QFile empty(dstDir + "/" + kLabelFile);
@@ -359,7 +367,11 @@ bool ModelRegistry::importModel(const QString &srcRknnPath, const QString &srcLa
         empty.close();
     }
 
-    loadEntryDir(dstDir);
+    const ModelMeta m = parseEntryDir(dstDir);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        entries_.insert(m.id, m);
+    }
     return true;
 }
 
@@ -712,9 +724,14 @@ float ModelRegistry::resolveConfThreshold(const QString &libId)
 
 float ModelRegistry::resolveNmsThreshold()
 {
-    // NMS 不设下限：调低是"更激进地合并重叠框"，方向上是变少而不是变多，
-    // 没有置信度那种候选爆炸的失败模式，所以不给它编一个假护栏。
-    return static_cast<float>(ConfigManager::instance().nmsThreshold());
+    // 审计 P3-20：nms 配 0 时 IoU(j,i) >= 0 对任意两框成立，同类别所有候选
+    // 会被压成 1 框——密集场景等于成片漏报，这比"合并激进"严重，给下界；
+    // 越界值（含负数）视为手改失误，回落出厂 0.45 而不是静默夹到边界。
+    const qreal nms = ConfigManager::instance().nmsThreshold();
+    if (nms >= 0.05 && nms <= 1.0) return static_cast<float>(nms);
+    qWarning() << "[ModelRegistry] nms_threshold" << nms
+               << "超出可用区间 [0.05, 1.0]，回落默认 0.45";
+    return 0.45f;
 }
 
 // 路径反查不到库 id（未入库的临时模型）时，传空串给 resolveConfThreshold：

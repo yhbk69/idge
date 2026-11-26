@@ -18,7 +18,7 @@ Pad 接口 v1（`plan/edge-pad-v1.md`）里**本机作为服务端**的那一面
 | 文件 | 说明 |
 | --- | --- |
 | `pad_wire.h` / `.cpp` | `AlarmRecord` → v1 `alarm`/`alarm_update` 的**唯一**映射层：时区补齐、状态四值→三值、类型表、证据 URL、信封。纯函数，离线可测 |
-| `pad_ws_server.h` / `.cpp` | `QWebSocketServer` 单例：`hello_ack`/`pong`/`error`/`sync_result`/`alarm`/`alarm_update`，连接表与广播 |
+| `pad_ws_server.h` / `.cpp` | `QWebSocketServer` 单例：`pong`/`error`/`sync_result`/`alarm`/`alarm_update`，连接表与广播（2026-11-04 协议起**无 hello 握手**） |
 | `pad_http_message.h` / `.cpp` | HTTP **传输核**：请求解码（Content-Length/chunked/multipart）、头与正文的字节上限、百分号解码、§2.4 信封与 §2.4 错误码出口。只依赖 QtCore，不起 socket |
 | `pad_http_server.h` / `.cpp` | `QTcpServer` 单例：监听、keep-alive 会话、空闲回收、`{param}` 路由表与分发 |
 | `pad_request_cache.h` / `.cpp` | §2.5 `requestId` 幂等表（`pad_request_cache`）+ `runIdempotent()` 这条唯一入口 |
@@ -57,11 +57,11 @@ Pad 接口 v1（`plan/edge-pad-v1.md`）里**本机作为服务端**的那一面
    ⚠ 两个边界：①`clipUrl` 只在能给出地址时才出现，**不发 null**（§13.2.2"未出现的字段表示未提供"，
    发 null 会把对端已拿到的视频清掉）；②`§13.2.2` 的字段表里目前**没有 `clipUrl`**，
    这是本机按现场指令先落的一处补充，规约待对端补上。
-4. **`hello_ack` 的两个"必填"键不靠配置**。`deviceId` §13.1.3 规定必填，而 `pad_server.device_id`
-   出厂是空串——空串的原因不是没 ID，而是配置文件会被拷到别的板子、写死会撞车。所以配置留空时
-   按 `/etc/machine-id` 派生（`pad::defaultDeviceId()`，本机实测 `EDGE-1030A3F99414`），
-   **配置填了就用配置的**。`capabilities.alarm.evidenceUrl` 反过来：它据实反映媒体服务在不在，
-   服务起不来就报 `false`（口径 A17b："证据不可用 ≠ 协议违规"），不为了凑规约撒谎。
+4. **`deviceId` 的"必填"键不靠配置**（现在由 §7 `/api/device/status` 承载；WS 已无 hello_ack）。
+   `pad_server.device_id` 出厂是空串——空串的原因不是没 ID，而是配置文件会被拷到别的板子、
+   写死会撞车。所以配置留空时按 `/etc/machine-id` 派生（`pad::defaultDeviceId()`，本机实测
+   `EDGE-1030A3F99414`），**配置填了就用配置的**。能力表的 `evidenceUrl` 反过来：它据实反映
+   媒体服务在不在，服务起不来就报 `false`（口径 A17b："证据不可用 ≠ 协议违规"），不为了凑规约撒谎。
 5. **状态变更要立刻变成一条 `alarm_update`**。UI/界面确认、误报驳回都走
    `AlarmManager::alarmStatusChanged(AlarmRecord)` → `PadWsServer::handleAlarmStatusChanged`，
    否则 §13.2.2 的 `alarm_update` 在本机是死代码（审查报告 P1-1）。
@@ -152,15 +152,14 @@ AlarmManager::alarmStatusChanged（UI 线程：确认/误报成功之后）
         → pad::alarmUpdateJson → 广播 alarm_update（acknowledgeAll 不发，见口径 5）
 
 握手：带 http(s):// Origin → 403，不进 clients_；空 Origin / android-app://* → 101
-Pad: hello → hello_ack（serverTime/protocolVersion/capabilities.alarm）
-     hello 缺 deviceId / 缺 token 键 / 缺 clientVersion → error 2001，连接不关
-     ping  → pong（信封带 code=0/message=ok）
+     （无消息级握手：edge-pad-v1.md 2026-11-04 删除 hello/hello_ack，连上直接发业务消息）
+Pad: ping  → pong（信封带 code=0/message=ok）
      sync_request{lastEventTime,lastAlarmId,taskId} → AlarmDAO::queryUpdatedSince（计划过滤在 SQL 里；
        游标是 (生效时间,id) 元组比较——同一秒并列行超过 syncLimit 时靠 id 前进，2026-11-16 事故修订）→ 一个 sync_result
      sync_request 缺 taskId → error 2001，连接不关
      alarm_ack → 只记日志，不回复（§3.3 硬要求）
-     未知 type → error 2001（信封层带 code/message，data.detail 带那个 type）
-     protocolVersion != 1 → hello_ack 带 code=1001 并关闭连接
+     未知 type（含旧客户端的 hello）→ error 2001，连接不关
+       （信封层带 code/message，data.detail 带那个 type；不再按版本关连接）
 ```
 
 HTTP 面（`/api/`，同一份 `AlarmRecord`，出站报警 JSON 仍只从 `pad_wire` 出）：

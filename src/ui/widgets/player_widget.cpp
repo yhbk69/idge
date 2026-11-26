@@ -186,7 +186,7 @@ void PlayerWidget::setupExpandButton()
 {
     expandBtn_ = new QPushButton(this);
     expandBtn_->setObjectName("expandBtn");
-    // 触屏档 T4：48x48 ≈ 5.4mm（原 32x32 只有 3.6mm，四路画面里最容易误触的钮）
+    // 触屏档 T4：P0 批次 64x64 ≈ 7.2mm（原 48x48 戴手套仍偏小）
     expandBtn_->setFixedSize(theme::TOUCH_ICON_BTN, theme::TOUCH_ICON_BTN);
     expandBtn_->setCursor(Qt::PointingHandCursor);
     
@@ -194,9 +194,9 @@ void PlayerWidget::setupExpandButton()
     expandBtn_->setText("⊕");
     
     // 半透明悬浮样式
-    // padding 必须显式清 0：全局 .QPushButton 现在是触屏档 padding-left/right:14px，
-    // 48x48 的固定钮被它吃掉后 ⊕ 只剩 46px 可用却需要 50px（探针实测会截字）。
-    // 命中区已经是 48x48 ≈ 5.4mm，不再需要 padding 补宽。
+    // padding 必须显式清 0：全局 .QPushButton 是触屏档 padding-left/right:14px，
+    // 固定尺寸图标钮被它吃掉后会截字；命中区已经由 TOUCH_ICON_BTN 抬到 64x64，
+    // 不需要 padding 补宽。
     expandBtn_->setStyleSheet(
         "QPushButton {"
         "   background-color: rgba(0, 0, 0, 120);"
@@ -385,15 +385,15 @@ void PlayerWidget::updatePlaceholder()
     if (channel_ >= 0) {
         ConfigManager &cfg = ConfigManager::instance();
         if (!cfg.channelEnabled(channel_))
-            text = QString("通道%1 未启用").arg(channel_ + 1);
+            text = QString("摄像头%1 未启用").arg(channel_ + 1);
         else if (cfg.channelSource(channel_).isEmpty())
-            text = QString("通道%1 视频待接入（未配置地址）").arg(channel_ + 1);
+            text = QString("摄像头%1 视频待接入（未配置地址）").arg(channel_ + 1);
         else if (!errorText_.isEmpty())
-            text = QString("通道%1 接入失败：%2").arg(channel_ + 1).arg(errorText_);
+            text = QString("摄像头%1 接入失败：%2").arg(channel_ + 1).arg(errorText_);
         else if (signalLost_)
-            text = QString("通道%1 信号中断").arg(channel_ + 1);
+            text = QString("摄像头%1 信号中断").arg(channel_ + 1);
         else if (!hasFrame_)
-            text = QString("通道%1 正在接入…").arg(channel_ + 1);
+            text = QString("摄像头%1 正在接入…").arg(channel_ + 1);
     }
 
     if (text.isEmpty()) {

@@ -56,8 +56,10 @@ template<typename T, typename Compare = std::less<T> >
 class PriorityQueue
 {
   public:
-    PriorityQueue() : max_size_(0) {}
-    PriorityQueue(size_t max_size) : max_size_(max_size) {}
+    // max_size_=0 是陷阱：push 里 size()==0 命中"满员"分支，对空容器的
+    // min_element 结果解引用 → UB。默认钳到 1（P3-19）。
+    PriorityQueue() : max_size_(1) {}
+    PriorityQueue(size_t max_size) : max_size_(max_size ? max_size : 1) {}
 
     typedef typename std::vector<T>::iterator iterator;
     iterator begin() { return c_.begin(); }

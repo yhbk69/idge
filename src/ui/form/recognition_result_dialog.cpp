@@ -98,7 +98,7 @@ void RecognitionResultDialog::setupUI() {
     
     auto* title = new QLabel("人脸识别结果", this);
     QFont title_font;
-    title_font.setPixelSize(22);
+    title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
     title->setStyleSheet(QString("color: %1;").arg(theme::TEXT));
@@ -108,7 +108,7 @@ void RecognitionResultDialog::setupUI() {
     
     total_count_label_ = new QLabel("总人数", this);
     QFont count_font;
-    count_font.setPixelSize(22);
+    count_font.setPixelSize(26);
     count_font.setBold(true);
     total_count_label_->setFont(count_font);
     total_count_label_->setStyleSheet(QString("color: %1; padding: 12px 24px; background: %2; border-radius: 12px;")
@@ -388,7 +388,7 @@ void RecognitionResultDialog::displayResults() {
         
         auto* count_label = new QLabel(QString::number(photo.unique_count), count_widget);
         QFont count_font;
-        count_font.setPixelSize(40);
+        count_font.setPixelSize(44);
         count_font.setBold(true);
         count_label->setFont(count_font);
         count_label->setAlignment(Qt::AlignCenter);
@@ -453,17 +453,17 @@ QPixmap RecognitionResultDialog::drawBoxesOnImage(const QString& image_path,
         const cv::Rect &r = face.rect;
         painter.drawRect(QRectF(r.x, r.y, r.width, r.height));
         
-        // 绘制人脸ID标签（可选）
+        // 绘制人脸编号标签（可选）
         if (!is_first_image && duplicate_indices.find(i) == duplicate_indices.end()) {
-            painter.fillRect(QRectF(r.x, r.y - 30, 60, 30), box_color);
+            painter.fillRect(QRectF(r.x, r.y - 30, 80, 30), box_color);
             painter.setPen(QColor(5, 7, 12));  // theme::BG 同族深色
             QFont font;
-            font.setPixelSize(16);
+            font.setPixelSize(20);
             font.setBold(true);
             painter.setFont(font);
-            painter.drawText(QRectF(r.x, r.y - 30, 60, 30), 
-                           Qt::AlignCenter, 
-                           QString("ID:%1").arg(face.similar_to_index + 1));
+            painter.drawText(QRectF(r.x, r.y - 30, 80, 30),
+                           Qt::AlignCenter,
+                           QString("编号:%1").arg(face.similar_to_index + 1));
         }
     }
     

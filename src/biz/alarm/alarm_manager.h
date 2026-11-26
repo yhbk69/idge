@@ -35,6 +35,7 @@
 #include <QSet>
 #include <atomic>
 #include <deque>
+#include <optional>
 #include "common.hpp"
 #include "runtime_paths.h"
 #include "fence_shape.h"   // geofence::FenceRole：围栏报警按角色分闯入/离岗
@@ -461,9 +462,9 @@ private:
     QMap<QString, int> classCount_;            // 各类别检测次数
     QMap<QString, long> lastAlarmTime_;        // 上次报警时间（steady 单调纳秒，仅内存态，用于去重限流）
                                                // key: "通道号:类别ID" -> 上次报警时间(ns)
-    // 普通检测报警的跨帧轨迹闸门（key = 通道*1e6+槽位*1e3+cls_id，与 lastAlarmTime_
-    // 的 "通道:槽位:类别" 键一一对应）。与 lastAlarmTime_ 同受 mutex_ 保护，
-    // 只被 ingest 在锁内访问；围栏/登高不走它（各有进入沿事件表）。
+    // 普通检测报警的跨帧轨迹闸门（key = TrackKey{通道, 槽位, cls_id}，与
+    // lastAlarmTime_ 的 "通道:槽位:类别" 键一一对应）。与 lastAlarmTime_ 同受
+    // mutex_ 保护，只被 ingest 在锁内访问；围栏/登高不走它（各有进入沿事件表）。
     alarmtrack::Gate alarmTrackGate_;
     QSet<int> onlineChannels_;                 // 当前在线通道集合
     std::atomic<bool> screenshotsOn_{true};    // 报警是否截图（原子变量，线程安全）
@@ -476,6 +477,23 @@ private:
      * 找不到（既不在内存窗口也读不到库）返回 id 为空串的默认记录，调用方据此不发。
      */
     AlarmRecord recordForId(const QString &id);
+
+    /**
+     * @brief 窗口限流 + 建记录 + 检测明细落库的统一辅助入口
+     *
+     * 围栏/登高/动火三条路径只差限流键、窗口长度、alarmType 与额外溯源字段，
+     * 其余步骤完全一致。辅助函数在 mutex_ 内完成“窗口判定 → 时间戳写入 →
+     * 建记录 → 检测明细落库”，返回空表示本次被窗口吃掉；调用方只补自己的
+     * 特有字段与日志，避免四条 ingest 路径各写一份易漂移的模板代码。
+     */
+    std::optional<AlarmRecord> makeWindowedAlarm(const QString &windowKey,
+                                                 long windowNs,
+                                                 int channel,
+                                                 const object_detect_result &det,
+                                                 const QString &className,
+                                                 const SlotContext &ctx,
+                                                 long timeNs,
+                                                 const QString &alarmType);
 };
 
 #endif // ALARM_MANAGER_H

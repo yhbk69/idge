@@ -112,8 +112,11 @@ public:
      * @param srcRknnPath  源 .rknn 文件
      * @param srcLabelPath 源标签文件（可为空，生成空 labels.txt）
      * @param id           目标 id（作为子目录名，需符合 [a-z0-9-_]+）
-     * @param errorMsg     失败原因输出
-     * @return true=导入成功或 sha256 去重命中既有模型（id 输出为既有 id）
+     * @param errorMsg     失败原因输出；sha256 去重命中时也走 true，既有 id 经
+     *                     errorMsg「库内已有相同模型: <id>」回传（id 为 const 入参，不回写）
+     * @return true=导入成功，或去重命中既有模型（未复制任何文件）
+     * @note 半途失败（复制模型/标签出错）会 removeRecursively 清掉已建目录，
+     *       不留"空壳目录 + 下次重导撞 id 已存在"的残局（审计 P3-8）。
      */
     bool importModel(const QString &srcRknnPath, const QString &srcLabelPath,
                      const QString &id, QString &errorMsg);
@@ -202,7 +205,8 @@ public:
 private:
     ModelRegistry() {}
 
-    void loadEntryDir(const QString &dirPath);  ///< 解析/合成单个模型目录并入库
+    /// 解析/合成单个模型目录的元数据（纯解析，不碰 entries_，可持锁外调用）
+    ModelMeta parseEntryDir(const QString &dirPath) const;
     void ensureScanned();                       ///< 首次使用前自动 rescan 一次
 
     QHash<QString, ModelMeta> entries_;         ///< id → 元数据

@@ -6,16 +6,18 @@
 // ============================================================================
 //
 // 与 src/biz/ws/wss_client 的区别就是方向：WsClient 是本机主动连出去（旧协议），
-// v1 里 Pad 连本机。两套并存时旧的那条链路应当整块退役（见
-// plan/代码审查_2026-11-02_协议对齐idge-pad-v1.md 冲突 B1），不要在本文件里加兼容分支。
+// v1 里 Pad 连本机。两套并存时旧的那条链路应当整块退役（2026-11-02 协议对齐审查
+// 冲突 B1 的裁决；该审查文档已归档不在仓内，口径以 plan/edge-pad-v1.md 为准），
+// 不要在本文件里加兼容分支。
 //
 // WS 只传 JSON 小消息，**不传图片/视频/APK/二进制帧**（v1 §1 硬性边界）；
 // 证据只给 URL，由 HttpFileService 那台静态服务出字节。所以 baseUrl 为空时
 // 证据数组就是空的——宁可不给地址，也不给一个对端取不到的地址。
 //
-// 消息面（v1 §3）：
-//   收到 hello / ping / sync_request / alarm_ack / pong，其余回 error 2001（不崩溃）。
-//   发出 hello_ack / pong / alarm / alarm_update / sync_result / error。
+// 消息面（v1 §3，2026-11-04 版**没有握手**）：
+//   收到 ping / sync_request / alarm_ack / pong，其余（含旧客户端的 hello）回 error 2001
+//   且不关连接（不崩溃）。
+//   发出 pong / alarm / alarm_update / sync_result / error。
 //   `alarm_ack` **不回复**；`error` 的 code/message 在信封层。
 //
 // 报警的两段推送：
@@ -101,9 +103,6 @@ public:
     void pushAlarm(const AlarmRecord &record);
     void pushAlarmUpdate(const AlarmRecord &record);
 
-    // v1 §3.5 的 capabilities.alarm：push 恒真，evidenceUrl 取决于媒体服务是否可用
-    QJsonObject helloAckData() const;
-
 signals:
     // 与其它模块同一范式：category 固定 "pad"，由主窗口转接到设置页日志
     void logMessage(const QString &category, const QString &message);
@@ -145,8 +144,6 @@ private:
     void sendText(QWebSocket *socket, const QByteArray &frame);
     /// 广播；无连接时静默丢弃——补漏是 sync_request 的职责，本机不做离线排队
     void broadcast(const QByteArray &frame);
-    /// hello 的两级判据：必填缺失 → 2001 不关连接；protocolVersion != 1 → 1001 并关闭
-    void handleHello(QWebSocket *socket, const QJsonObject &data);
     /// sync_request：taskId 空 → 2001；否则按 lastEventTime 游标查库并回一个 sync_result
     void handleSyncRequest(QWebSocket *socket, const QJsonObject &data);
 

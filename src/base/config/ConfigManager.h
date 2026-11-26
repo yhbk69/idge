@@ -305,6 +305,14 @@ public:
     bool geofenceEnabled() const;
     void setGeofenceEnabled(bool enabled);
 
+    /**
+     * @brief 现场是否在 geofence 段里显式写了 enabled 键
+     *
+     * FenceManager 的"有形状即启用"兜底只在**没有显式值**时生效：
+     * 运维写了 enabled:false 必须能关掉围栏报警（审计 P2-3）。
+     */
+    bool geofenceEnabledExplicit() const;
+
     // 退役键：报警规则改由每个围栏形状自带的 role 决定（见 geofence/FenceRole）。
     // 只有 FenceManager::loadFromConfig 读它一次，用于给老配置里缺 role 的形状补角色。
     QString geofenceMode() const;
@@ -660,6 +668,14 @@ private:
      * @return true=root_ 有改动（调用方负责 saveUnsafe 落盘）
      */
     bool migrateRecordingDefaults();
+
+    /**
+     * @brief 老配置缺少 geofence 段时补齐默认值（load 内持锁调用，勿单独使用）
+     *
+     * 与 migrateRecordingDefaults 同口径：段落进文件让开关可见可改，已有段不动。
+     * @return true=root_ 有改动（调用方负责 saveUnsafe 落盘）
+     */
+    bool migrateGeofenceDefaults();
 
     /**
      * @brief 老配置缺少 alarm_uplink 段时补齐默认值（load 内持锁调用，勿单独使用）

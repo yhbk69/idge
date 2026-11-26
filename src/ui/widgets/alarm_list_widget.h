@@ -30,6 +30,8 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QTabWidget>
+#include <QStackedWidget>
+#include <QScrollArea>
 #include <QMenu>
 #include "alarm_dao.h"       // AlarmFilter：这一页的查询词汇表
 #include "detection_dao.h"   // DetectionFilter + DetectionRecord
@@ -219,6 +221,15 @@ private:
     */
     void setupUi();
 
+    /** @brief P1：构建卡片视图（默认）与表格视图的堆叠容器 */
+    void setupViewMode();
+
+    /** @brief 用当前页缓存重建报警卡片列表 */
+    void rebuildCardList();
+
+    /** @brief 创建一张报警卡：级别色条 + 类型/通道/时间 + 三颗大按钮 */
+    QWidget *createAlarmCard(const AlarmRecord &alarm);
+
     /*
     ====================================================
     作用：检索条
@@ -303,6 +314,11 @@ private:
     QTableWidget *fenceTable_ = nullptr;   // 围栏报警表格
     QTableWidget *detTable_ = nullptr;     // 检测明细表格
     QTabWidget *tabWidget_ = nullptr;      // Tab 切换
+    QStackedWidget *viewStack_ = nullptr;  // 卡片/表格切换
+    QWidget *cardPane_ = nullptr;          // 卡片视图滚动内容
+    QVBoxLayout *cardLay_ = nullptr;       // 卡片列表布局
+    QPushButton *btnViewMode_ = nullptr;   // 卡片/表格模式切换
+    bool cardMode_ = true;                 // 默认卡片优先
     QLabel *lblTotal_ = nullptr;           // 总数标签
     QLabel *lblUnack_ = nullptr;           // 未确认数标签
     QPushButton *snapBtn_ = nullptr;       // 截图开关按钮

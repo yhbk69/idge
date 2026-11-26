@@ -28,6 +28,7 @@
 //   保留只为对照，不等于可用；逐项判据见 README「注意事项」。
 // ============================================================================
 #include "qthelper.h"
+#include "theme.h"
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QWidget>
@@ -44,11 +45,90 @@
 #include <QHeaderView>
 #include <QTabBar>
 #include <QApplication>
+#include <QDialog>
+#include <QLabel>
 #include <QLayout>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
 #include <QDebug>
 
 // 时间戳宏,用于调试输出
 #define TIMEMS qPrintable(QTime::currentTime().toString("HH:mm:ss zzz"))
+
+namespace {
+
+// qthelper.cpp 会被若干不链接 theme.cpp 的离线测试目标单独编译（如 test_fence_canvas）。
+// TouchConfirmDialog 不能调用 theme::text()/mainButton() 这类定义在 theme.cpp 的外部符号，
+// 否则这些目标链接时报 undefined reference。这里只取 theme.h 里的 constexpr 色值/尺寸，
+// 自己拼出等价 QSS，保持视觉一致且不新增链接依赖。
+static QString touchText(const char *color, int px, bool bold = false)
+{
+    return QString("color:%1;font-size:%2px;%3")
+        .arg(color)
+        .arg(px)
+        .arg(bold ? QStringLiteral("font-weight:bold;") : QString());
+}
+
+static QString touchButton(const char *bg)
+{
+    return QString(
+               "QPushButton{color:%1;background:%2;border-radius:4px;"
+               "min-height:%3px;padding:8px 14px;border:1px solid %4;}"
+               "QPushButton:pressed{background:%2;border:2px solid %5;}")
+        .arg(theme::TEXT, bg)
+        .arg(theme::TOUCH_PRIMARY_MIN_H)
+        .arg(theme::BORDER, theme::ACCENT);
+}
+
+// P0 工地触屏批次：全局二次确认框。QMessageBox 的按钮尺寸由窗口管理器画，
+// QSS 管不到（实测 24~28px ≈ 3mm），戴手套点不准；这里手搭大按钮并统一
+// theme 令牌，所有 QtHelper::askConfirm() 调用点自动受益，不改业务代码。
+class TouchConfirmDialog : public QDialog
+{
+public:
+    TouchConfirmDialog(QWidget *parent, const QString &title, const QString &text,
+                       bool defaultCancel)
+        : QDialog(parent)
+    {
+        setWindowTitle(title);
+        setModal(true);
+        setMinimumWidth(880);
+        setStyleSheet(QString("QDialog{background:%1;color:%2;}")
+                          .arg(theme::PANEL, theme::TEXT));
+
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(28, 24, 28, 24);
+        root->setSpacing(20);
+
+        auto *titleLabel = new QLabel(title, this);
+        titleLabel->setStyleSheet(touchText(theme::TEXT, theme::FS_PAGE, true));
+        root->addWidget(titleLabel);
+
+        auto *body = new QLabel(text, this);
+        body->setWordWrap(true);
+        body->setStyleSheet(touchText(theme::TEXT_MUTED, theme::FS_CARD));
+        root->addWidget(body);
+
+        auto *actions = new QHBoxLayout();
+        actions->addStretch();
+
+        QPushButton *cancel = new QPushButton(QStringLiteral("取消"), this);
+        QPushButton *ok = new QPushButton(QStringLiteral("确认"), this);
+        for (QPushButton *b : {cancel, ok}) {
+            b->setMinimumSize(220, theme::TOUCH_PRIMARY_MIN_H + 16);
+            b->setStyleSheet(touchButton(b == ok ? theme::BTN_SECONDARY : theme::HOVER));
+            actions->addWidget(b);
+        }
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(ok, &QPushButton::clicked, this, &QDialog::accept);
+        (defaultCancel ? cancel : ok)->setDefault(true);
+        root->addLayout(actions);
+    }
+};
+
+}  // namespace
 
 bool QtHelper::useRatio = true;
 
@@ -1494,11 +1574,8 @@ void QtHelper::localizeButtonBox(QDialogButtonBox *box)
 QMessageBox::StandardButton QtHelper::askConfirm(QWidget *parent, const QString &title,
                                                  const QString &text, bool defaultCancel)
 {
-    QMessageBox box(QMessageBox::Question, title, text,
-                    QMessageBox::Ok | QMessageBox::Cancel, parent);
-    localizeMessageBoxButtons(&box);
-    box.setDefaultButton(defaultCancel ? QMessageBox::Cancel : QMessageBox::Ok);
-    return static_cast<QMessageBox::StandardButton>(box.exec());
+    TouchConfirmDialog dlg(parent, title, text, defaultCancel);
+    return dlg.exec() == QDialog::Accepted ? QMessageBox::Ok : QMessageBox::Cancel;
 }
 
 // 挂全局过滤器，进程生命周期一次

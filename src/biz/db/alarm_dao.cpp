@@ -929,8 +929,9 @@ bool AlarmDAO::updateStatus(const QString &id, const QString &status)
 // acknowledgeAllPending: 一条 UPDATE 把所有未确认置为已确认
 // ============================================================================
 // 「全部确认」这个按钮的语义就是全部，所以它必须落在库上而不是落在内存那 1000 行窗口上。
-// 例外是 `disposed`：那是"已经处置过"的终态，被一句 UPDATE 收进已确认就等于本机自己
-// 把 v1 §3.7「终态不能回退成 PENDING」打穿了，而且 PAD 那边会收到一帧状态倒退的 alarm_update。
+// 例外是 `disposed` 与 `false_alarm`：这两个都是终态，被一句 UPDATE 收进已确认就等于
+// 本机自己把 v1 §3.7「终态不能回退成 PENDING」打穿了（误报标记被撤销、误报统计被污染），
+// 而且 PAD 那边会收到一帧状态倒退的 alarm_update。
 int AlarmDAO::acknowledgeAllPending()
 {
     QSqlDatabase db = DatabaseManager::instance().database();
@@ -939,7 +940,7 @@ int AlarmDAO::acknowledgeAllPending()
     QSqlQuery query(db);
     query.prepare(R"(
         UPDATE alarms SET status = 'rectified', update_time = :update_time
-        WHERE status NOT IN ('rectified', 'disposed')
+        WHERE status NOT IN ('rectified', 'disposed', 'false_alarm')
     )");
     query.bindValue(":update_time", currentDateTimeStr());
 

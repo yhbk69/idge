@@ -32,6 +32,9 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QHeaderView>
+#include <QScrollArea>
+#include <QStackedWidget>
+#include <QFrame>
 #include <QDateTime>
 #include <QMessageBox>
 #include <QDesktopServices>
@@ -45,11 +48,39 @@
 #include <QAbstractItemView>
 #include <QCursor>
 #include <QAction>
+#include <QPainter>
+#include <QPaintEvent>
 
 namespace {
 
+// 空表提示：空白表格容易被现场当成"界面没加载出来"，这里在表格主体居中画一句结论。
+// 只重写绘制，不动数据/行数/分页口径，因此对查询与缓存零影响。
+class EmptyStateTable : public QTableWidget
+{
+public:
+    explicit EmptyStateTable(const QString &emptyText, QWidget *parent = nullptr)
+        : QTableWidget(parent), emptyText_(emptyText) {}
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QTableWidget::paintEvent(event);
+        if (rowCount() > 0 || emptyText_.isEmpty()) return;
+
+        QPainter p(viewport());
+        p.setPen(QColor(theme::TEXT_MUTED));
+        QFont f = font();
+        f.setPixelSize(theme::FS_BODY);
+        p.setFont(f);
+        p.drawText(viewport()->rect(), Qt::AlignCenter | Qt::TextWordWrap, emptyText_);
+    }
+
+private:
+    QString emptyText_;
+};
+
 // 一页的行数不写死，见 AlarmListWidget::pageSize()：含义是"当前那张表一屏能显示几行"。
-// 以前的 200（更早是 500，含义还是"总共只画这么多"）在 56px 行高下要连滑二十多屏才够一页，
+// 以前的 200（更早是 500，含义还是"总共只画这么多"）在 P0 的 72px 行高下要连滑二十多屏才够一页，
 // 那不叫分页。留这个常量只作为视口还没布局出来时的兜底。
 constexpr int kPageSizeFallback = 10;
 // 上下限是给"视口高度被算歪"兜底的：1920x1200 上表格区一屏实测 11 行（行高 56），
@@ -85,32 +116,36 @@ QColor statusColor(const QString &status)
     return QColor(255, 152, 0);                                              // 橙
 }
 
+// 报警级别徽标与配色（审计 P2-20）：独立「级别」列撤掉后在类别列前缀回补。
+// 级别是报警业务核心字段——工人扫一眼就要能分出"紧急"和"一般"；
+// 一般(3)不打前缀避免满屏噪声，其余按 紧急=红 / 重要=橙 / 提示=灰 着色。
+// 红橙取值与详情框同一组（DANGER / WARNING）。
+QString levelBadge(int level)
+{
+    switch (level) {
+    case 1: return QStringLiteral("【紧急】");
+    case 2: return QStringLiteral("【重要】");
+    case 4: return QStringLiteral("【提示】");
+    default: return QString();
+    }
+}
+
+QColor levelColor(int level)
+{
+    switch (level) {
+    case 1: return QColor(229, 57, 53);     // theme::DANGER
+    case 2: return QColor(255, 152, 0);     // theme::WARNING
+    case 4: return QColor(158, 158, 158);   // 灰
+    default: return QColor(Qt::white);
+    }
+}
+
 // 触屏档：这一页的检索条是"主要操作"，控件一律给到能按准的尺寸。
 // 表头/Tab 的内联 QSS 特异性高于 blacksoft.css，皮肤层放大的 padding 会被打回原形，
 // 所以下拉本体的高度必须在这里一起给。
 // ⚠ 弹出来的那一层**不在这条 QSS 的管辖范围内**：`QComboBox QAbstractItemView::item
 //    { min-height }` 无论写在 combo 上还是写在 view() 上都不生效（2026-10-31 独立探针实测：
 //    两种写法弹层行高都停在字体算出的尺寸），行高只能由 item delegate 给 —— 见 makeCombo。
-// 报警级别 → 界面中文与配色。取值口径同详情框（1 紧急 / 2 重要 / 3 一般 / 4 提示），
-// 生产上目前只有 3（模型检测）与围栏那两档（按 config 的 alarm.levels）。
-QString levelLabel(int level)
-{
-    switch (level) {
-    case 1: return QStringLiteral("紧急");
-    case 2: return QStringLiteral("重要");
-    case 3: return QStringLiteral("一般");
-    case 4: return QStringLiteral("提示");
-    default: return QStringLiteral("未知（%1）").arg(level);
-    }
-}
-
-QColor levelColor(int level)
-{
-    if (level == 1) return QColor(244, 67, 54);     // 红（theme::DANGER）
-    if (level == 2) return QColor(255, 152, 0);     // 橙（theme::WARNING）
-    return QColor(156, 163, 175);                   // 次要灰（theme::TEXT_MUTED）
-}
-
 QString comboQss()
 {
     return QStringLiteral(
@@ -138,7 +173,11 @@ void fillCombo(QComboBox *combo, const QString &allText,
     combo->addItem(allText, QString());
     for (const auto &f : facets) {
         // 带上条数：用户点之前就知道这一项有多少东西，比点了才知道空强。
-        combo->addItem(QStringLiteral("%1 (%2)").arg(f.first).arg(f.second), f.first);
+        // 显示走中文映射，data 仍保留英文 class_name（筛选用）。
+        combo->addItem(QStringLiteral("%1 (%2)")
+                           .arg(alarm_labels::classNameZh(f.first))
+                           .arg(f.second),
+                       f.first);
     }
 
     int target = 0;
@@ -160,6 +199,20 @@ void fillCombo(QComboBox *combo, const QString &allText,
 QVariant comboData(const QComboBox *combo)
 {
     return (combo && combo->currentIndex() >= 0) ? combo->currentData() : QVariant();
+}
+
+// 紧凑表格里“详情”也沿用 alarmItem 的卡片语义：整颗按钮就是入口，
+// 不用再放单独的小“查看/标记”按钮。行高 72 内给到 56px，适中且不会裁字。
+QString detailCardQss()
+{
+    return QString(
+               "QPushButton#alarmItem{color:%1;background:%2;border:1px solid %3;"
+               "border-radius:6px;font-size:%4px;font-weight:bold;}"
+               "QPushButton#alarmItem:hover{background:%5;}"
+               "QPushButton#alarmItem:pressed{background:%6;}")
+        .arg(theme::TEXT, theme::PANEL, theme::BORDER)
+        .arg(theme::FS_BODY)
+        .arg(theme::HOVER, theme::FIELD);
 }
 
 } // namespace
@@ -253,11 +306,17 @@ void AlarmListWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
 
-    if (!facetsReady_) {
-        facetsReady_ = true;
-        rebuildFacets();     // 依赖数据库已打开，所以放在首次可见时做
-    }
-    reloadCurrentTab();      // 完整刷新当前 Tab 那张表
+    // 切页时先把新页面画出来，再查库刷表：reloadCurrentTab 是同步查询，
+    // 放在 showEvent 里会让首帧一直等它，屏幕上先看到的还是上一页（闪页）。
+    QTimer::singleShot(0, this, [this] {
+        if (!isVisible())
+            return;   // 这 0ms 内又被切走了，别白查一遍
+        if (!facetsReady_) {
+            facetsReady_ = true;
+            rebuildFacets();     // 依赖数据库已打开，所以放在首次可见时做
+        }
+        reloadCurrentTab();      // 完整刷新当前 Tab 那张表
+    });
 }
 
 /*
@@ -364,6 +423,22 @@ void AlarmListWidget::setupUi()
     });
     toolLay->addWidget(snapBtn_);
 
+    // P1：卡片/表格切换。默认卡片；表格保留为查看历史时的紧凑模式。
+    btnViewMode_ = new QPushButton(QStringLiteral("表格模式"));
+    btnViewMode_->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
+    btnViewMode_->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    connect(btnViewMode_, &QPushButton::clicked, this, [this]() {
+        cardMode_ = !cardMode_;
+        btnViewMode_->setText(cardMode_ ? QStringLiteral("表格模式")
+                                        : QStringLiteral("卡片模式"));
+        const bool showCards = cardMode_ && tabWidget_ && tabWidget_->currentIndex() == TabClass;
+        if (viewStack_)
+            viewStack_->setCurrentWidget(showCards ? cardPane_ : tabWidget_);
+        if (showCards)
+            rebuildCardList();
+    });
+    toolLay->addWidget(btnViewMode_);
+
     mainLay->addLayout(toolLay);
 
     /*
@@ -394,25 +469,26 @@ void AlarmListWidget::setupUi()
     告警表格（类别报警 Tab）
     ====================================================
     */
-    table_ = new QTableWidget();
+    table_ = new EmptyStateTable(
+        QStringLiteral("暂无报警记录\n可尝试切换筛选条件或刷新"));
     // 列序按"先判性质、再看时间"排：类别与置信度在最前两列，级别/状态紧随其后。
     // 负责人列已撤（筛选也一并撤了）：现场按人检索的需求由 Pad 侧承担。
     // uuid 列同样不出现 —— 真要定位某一条，用时间+通道+类别。
-    table_->setColumnCount(7);
-    table_->setHorizontalHeaderLabels({"类别", "置信度", "报警级别", "状态", "时间", "通道", "操作"});
+    table_->setColumnCount(5);
+    table_->setHorizontalHeaderLabels({"类别", "状态", "时间", "摄像头", "操作"});
     // stretchLastSection 会无视「操作」列的 resize mode 把详情钮拉成几百像素白条，
     // 所以关掉，剩余宽度给类别与时间两列。
     table_->horizontalHeader()->setStretchLastSection(false);
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
-    table_->setColumnWidth(6, 100);
+    table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    table_->setColumnWidth(4, 120);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setAlternatingRowColors(true);
     table_->setStyleSheet(tableQss);
     table_->verticalHeader()->setVisible(false);
     // 表格行高不吃 CSS 的 ::item padding（那是 item delegate 的内边距，不改 section 高度），
-    // 只能在这里设 default section size —— 56px ≈ 6.3mm，指肚能按准一行。
+    // 只能在这里设 default section size —— P0 批次 72px ≈ 8.1mm，指肚能按准一行。
     table_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
     connect(table_, &QTableWidget::cellDoubleClicked,
             this, &AlarmListWidget::onRowDoubleClicked);
@@ -427,16 +503,17 @@ void AlarmListWidget::setupUi()
     围栏报警表格（电子围栏 Tab）
     ====================================================
     */
-    fenceTable_ = new QTableWidget();
-    fenceTable_->setColumnCount(8);
-    fenceTable_->setHorizontalHeaderLabels({"类别", "置信度", "报警级别", "状态", "时间", "通道", "围栏类型", "操作"});
+    fenceTable_ = new EmptyStateTable(
+        QStringLiteral("暂无围栏报警\n可尝试切换筛选条件或刷新"));
+    fenceTable_->setColumnCount(6);
+    fenceTable_->setHorizontalHeaderLabels({"类别", "状态", "时间", "摄像头", "围栏类型", "操作"});
     // 与类别报警表同一列序；剩余宽度给类别与时间，操作列定宽（stretchLastSection
     // 会无视按钮列的 resize mode 把它拉成白条）。
     fenceTable_->horizontalHeader()->setStretchLastSection(false);
     fenceTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    fenceTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    fenceTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
-    fenceTable_->setColumnWidth(7, 100);
+    fenceTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    fenceTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    fenceTable_->setColumnWidth(5, 120);
     fenceTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     fenceTable_->setAlternatingRowColors(true);
     fenceTable_->setStyleSheet(tableQss);
@@ -462,9 +539,10 @@ void AlarmListWidget::setupUi()
           配置项 database.storeDetections 打开后落了几万行，没有任何界面能看到它们。
     ====================================================
     */
-    detTable_ = new QTableWidget();
+    detTable_ = new EmptyStateTable(
+        QStringLiteral("暂无检测明细\n可尝试切换筛选条件或刷新"));
     detTable_->setColumnCount(5);
-    detTable_->setHorizontalHeaderLabels({"时间", "通道", "类别", "置信度", "检测框"});
+    detTable_->setHorizontalHeaderLabels({"时间", "摄像头", "类别", "置信度", "检测框"});
     detTable_->horizontalHeader()->setStretchLastSection(true);
     detTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     detTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -476,19 +554,142 @@ void AlarmListWidget::setupUi()
 
     connect(tabWidget_, &QTabWidget::currentChanged, this, &AlarmListWidget::onTabChanged);
 
-    mainLay->addWidget(tabWidget_, 1);
+    setupViewMode();
+    mainLay->addWidget(viewStack_, 1);
+}
+
+// ============================================================================
+// P1：卡片视图（默认）与表格视图
+// ============================================================================
+void AlarmListWidget::setupViewMode()
+{
+    viewStack_ = new QStackedWidget(this);
+
+    cardPane_ = new QWidget(viewStack_);
+    auto *paneLay = new QVBoxLayout(cardPane_);
+    paneLay->setContentsMargins(0, 0, 0, 0);
+
+    auto *scroll = new QScrollArea(cardPane_);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet(theme::panel());
+    QWidget *content = new QWidget(scroll);
+    cardLay_ = new QVBoxLayout(content);
+    cardLay_->setContentsMargins(8, 8, 8, 8);
+    cardLay_->setSpacing(12);
+    scroll->setWidget(content);
+    QtHelper::enableTouchScroll(scroll);
+    paneLay->addWidget(scroll);
+
+    viewStack_->addWidget(cardPane_);
+    viewStack_->addWidget(tabWidget_);
+    viewStack_->setCurrentWidget(cardPane_);
+}
+
+QWidget *AlarmListWidget::createAlarmCard(const AlarmRecord &alarm)
+{
+    // 参照视频监控页右侧 alarmItem：整张卡片就是“详情”入口，不再铺多颗按钮。
+    // 110px 与右栏卡片同档，一屏能读 5~7 条；级别色条 + 左侧色块保留扫读信息。
+    auto *card = new QPushButton(cardPane_);
+    card->setObjectName(QStringLiteral("alarmItem"));
+    card->setFixedHeight(110);
+    card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    card->setCursor(Qt::PointingHandCursor);
+    card->setAttribute(Qt::WA_Hover, true);
+    card->setFocusPolicy(Qt::NoFocus);
+    card->setStyleSheet(QString(
+        "QPushButton#alarmItem{background:%1;border:1px solid %2;border-left:6px solid %3;"
+        "border-radius:6px;}"
+        "QPushButton#alarmItem:hover{background:%4;}"
+        "QPushButton#alarmItem:pressed{background:%5;}"
+        "QPushButton#alarmItem QLabel{background:transparent;}"
+        "QLabel#alarmThumb{background:%6;border:1px solid %2;border-radius:4px;color:%7;"
+        "font-size:%8px;font-weight:bold;}"
+        "QLabel#alarmClass{color:%7;font-size:%8px;font-weight:bold;}"
+        "QLabel#alarmChannel{color:%9;font-size:%10px;}"
+        "QLabel#alarmDetail{color:%11;font-size:%10px;}")
+        .arg(theme::PANEL, theme::BORDER, levelColor(alarm.alarmLevel).name(),
+             theme::HOVER, theme::FIELD, theme::BG, theme::TEXT)
+        .arg(theme::FS_BODY)
+        .arg(theme::TEXT_MUTED)
+        .arg(theme::FS_HINT)
+        .arg(theme::ACCENT));
+
+    auto *lay = new QHBoxLayout(card);
+    lay->setContentsMargins(10, 8, 12, 8);
+    lay->setSpacing(12);
+
+    auto *thumb = new QLabel(levelBadge(alarm.alarmLevel).isEmpty()
+                                 ? QStringLiteral("报警")
+                                 : levelBadge(alarm.alarmLevel), card);
+    thumb->setObjectName(QStringLiteral("alarmThumb"));
+    thumb->setFixedSize(76, 72);
+    thumb->setAlignment(Qt::AlignCenter);
+    lay->addWidget(thumb);
+
+    auto *textCol = new QVBoxLayout();
+    textCol->setSpacing(4);
+    const QDateTime dt = QDateTime::fromString(alarm.alarmTime, Qt::ISODate);
+    auto *head = new QLabel(QStringLiteral("%1 %2  %3")
+                                .arg(alarm_labels::classNameZh(alarm.className),
+                                     dt.toString(QStringLiteral("MM-dd HH:mm:ss")),
+                                     levelBadge(alarm.alarmLevel)), card);
+    head->setObjectName(QStringLiteral("alarmClass"));
+    textCol->addWidget(head);
+
+    auto *sub = new QLabel(QStringLiteral("%1  ·  摄像头 %2  ·  %3")
+                               .arg(statusLabel(alarm.status))
+                               .arg(alarm.channel + 1)
+                               .arg(session::ConstructionInfo::display(alarm.workerName)), card);
+    sub->setObjectName(QStringLiteral("alarmChannel"));
+    textCol->addWidget(sub);
+    lay->addLayout(textCol, 1);
+
+    auto *detail = new QLabel(QStringLiteral("详情 ›"), card);
+    detail->setObjectName(QStringLiteral("alarmDetail"));
+    detail->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    lay->addWidget(detail);
+
+    connect(card, &QPushButton::clicked, this, [this, alarm]() {
+        showAlarmDetail(alarm);
+    });
+    return card;
+}
+
+void AlarmListWidget::rebuildCardList()
+{
+    if (!cardLay_)
+        return;
+    while (QLayoutItem *item = cardLay_->takeAt(0)) {
+        if (QWidget *w = item->widget()) {
+            w->deleteLater();
+        }
+        delete item;
+    }
+
+    if (pageAlarms_.isEmpty()) {
+        auto *empty = new QLabel(QStringLiteral("暂无报警记录\n可尝试切换筛选条件或刷新"), cardPane_);
+        empty->setAlignment(Qt::AlignCenter);
+        empty->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
+        cardLay_->addWidget(empty);
+    } else {
+        for (const AlarmRecord &a : pageAlarms_)
+            cardLay_->addWidget(createAlarmCard(a));
+    }
+    cardLay_->addStretch();
 }
 
 /*
 ====================================================
 作用：检索条
-说明：一行 —— 五个下拉 + 翻页 + 清除筛选。没有任何文字输入框：本机不做虚拟键盘
+说明：一行 —— 三个下拉（摄像头/类别/状态）+ 翻页 + 清除筛选。没有任何文字输入框：本机不做虚拟键盘
       （见 src/ui/core/README.md 触屏口径），所以"检索"在这一页只能是点选，
       关键字框要等虚拟键盘落地才有意义。
       2026-11-02 撤掉了原先**上面那一行时间档位**（今天/近3天/近7天/全部）：这一页是
       围着施工项目看的，而"当前选的是哪一档"在表格里问不出来 —— 档位在屏幕外时，
       "今天确实没出报警"和"筛错了档"长得一模一样。现在恒为不限时间（startTime/endTime
-      留 0，DAO 里就是不加时间条件），要收窄有通道/类别/状态/负责人/施工id 五个下拉。
+      留 0，DAO 里就是不加时间条件），要收窄有通道/类别/状态三个下拉
+      （负责人/施工id 下拉未做——P3-2 修正：原注释写"五个"是改版前的口径）。
 ====================================================
 */
 void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
@@ -507,12 +708,12 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
         return c;
     };
 
-    comboChannel_ = makeCombo("全部通道");
+    comboChannel_ = makeCombo("全部摄像头");
     // "全部"这一档的 data 必须是 -1 而不是 makeCombo 给的 QString()：
     // 空 QString 走 toInt() 得到 0，而 0 是**通道 1**，默认视图会莫名只出第一路。
     comboChannel_->setItemData(0, -1);
     for (int i = 0; i < 4; ++i) {
-        comboChannel_->addItem(QString("通道 %1").arg(i + 1), i);   // 与表格"通道 N"同一 0 基口径
+        comboChannel_->addItem(QString("摄像头 %1").arg(i + 1), i);   // 与表格"摄像头 N"同一 0 基口径
     }
     comboClass_ = makeCombo("全部类别");
     comboStatus_ = makeCombo("全部（不含误报）");
@@ -743,48 +944,43 @@ void AlarmListWidget::refreshTable()
     for (int i = 0; i < shown; ++i) {
         const AlarmRecord &a = pageAlarms_.at(i);
 
-        // 类别列
-        table_->setItem(i, 0, new QTableWidgetItem(alarm_labels::classNameZh(a.className)));
+        // 类别列（级别徽标前缀 + 置信度，与右侧报警卡片同口径：整数百分比）
+        QTableWidgetItem *clsItem = new QTableWidgetItem(
+            QString("%1%2 %3%").arg(levelBadge(a.alarmLevel),
+                                    alarm_labels::classNameZh(a.className))
+                              .arg(a.confidence * 100, 0, 'f', 0));
+        clsItem->setForeground(levelColor(a.alarmLevel));
+        table_->setItem(i, 0, clsItem);
 
-        // 置信度列
-        QTableWidgetItem *confItem = new QTableWidgetItem(QString("%1%").arg(a.confidence * 100, 0, 'f', 1));
-        confItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);  // 右对齐
-        table_->setItem(i, 1, confItem);
-
-        // 报警级别列：颜色跟着级别走，与详情框同一口径
-        QTableWidgetItem *levelItem = new QTableWidgetItem(levelLabel(a.alarmLevel));
-        levelItem->setForeground(levelColor(a.alarmLevel));
-        table_->setItem(i, 2, levelItem);
-
-        // 状态列
+        // 状态列（颜色区分处置进度；级别已回补进类别列徽标，见 levelBadge）
         QTableWidgetItem *statusItem = new QTableWidgetItem(statusLabel(a.status));
         statusItem->setForeground(statusColor(a.status));
-        table_->setItem(i, 3, statusItem);
+        table_->setItem(i, 1, statusItem);
 
         // 时间列（截图路径与 id 仍挂在这一列的 data 上，口径与改动前一致）
         QDateTime dt = QDateTime::fromString(a.alarmTime, Qt::ISODate);
         QTableWidgetItem *timeItem = new QTableWidgetItem(dt.toString("yyyy-MM-dd HH:mm:ss"));
         timeItem->setData(Qt::UserRole, a.imagePath);
         timeItem->setData(Qt::UserRole + 2, a.id);
-        table_->setItem(i, 4, timeItem);
+        table_->setItem(i, 2, timeItem);
 
         // 通道列
-        table_->setItem(i, 5, new QTableWidgetItem(QString("通道 %1").arg(a.channel + 1)));
+        table_->setItem(i, 3, new QTableWidgetItem(QString("摄像头 %1").arg(a.channel + 1)));
 
-        // 操作列（详情按钮）：触屏档 T3。这条是报警详情的**唯一可靠入口** ——
-        // 表格双击在触屏上不可靠，但那是手势问题，本轮不动。
-        QPushButton *btnDetail = new QPushButton("详情");
-        btnDetail->setStyleSheet(
-            QString("QPushButton { color: %1; background: %2; border-radius: 4px;"
-                    "  min-height:%4px; padding: 8px 14px; }"
-                    "QPushButton:hover { background: %3; }")
-                .arg(theme::TEXT, theme::BTN_SECONDARY, theme::BTN_SECONDARY_HOVER)
-                .arg(theme::TOUCH_ROW_MIN_H));
+        // 操作列只保留“详情”，做成与视频右栏同款的卡片按钮。
+        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情 ›"));
+        btnDetail->setObjectName(QStringLiteral("alarmItem"));
+        btnDetail->setMinimumHeight(56);
+        btnDetail->setStyleSheet(detailCardQss());
         connect(btnDetail, &QPushButton::clicked, this, [this, i]() {
             if (i < pageAlarms_.size()) showAlarmDetail(pageAlarms_.at(i));
         });
-        table_->setCellWidget(i, 6, btnDetail);
+        table_->setCellWidget(i, 4, btnDetail);
     }
+
+    // P1：同一份 pageAlarms_ 同时喂卡片视图，避免卡片自己再查一次库。
+    if (cardMode_)
+        rebuildCardList();
 }
 
 /*
@@ -810,44 +1006,42 @@ void AlarmListWidget::refreshFenceTable()
     for (int i = 0; i < shown; ++i) {
         const AlarmRecord &a = pageFenceAlarms_.at(i);
 
-        // 前六列与类别报警表同序同口径
-        fenceTable_->setItem(i, 0, new QTableWidgetItem(alarm_labels::classNameZh(a.className)));
-
-        QTableWidgetItem *confItem = new QTableWidgetItem(QString("%1%").arg(a.confidence * 100, 0, 'f', 1));
-        confItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        fenceTable_->setItem(i, 1, confItem);
-
-        QTableWidgetItem *levelItem = new QTableWidgetItem(levelLabel(a.alarmLevel));
-        levelItem->setForeground(levelColor(a.alarmLevel));
-        fenceTable_->setItem(i, 2, levelItem);
+        // 前四列与类别报警表同序同口径（类别列含级别徽标）
+        QTableWidgetItem *fenceClsItem = new QTableWidgetItem(
+            QString("%1%2 %3%").arg(levelBadge(a.alarmLevel),
+                                    alarm_labels::classNameZh(a.className))
+                              .arg(a.confidence * 100, 0, 'f', 0));
+        fenceClsItem->setForeground(levelColor(a.alarmLevel));
+        fenceTable_->setItem(i, 0, fenceClsItem);
 
         QTableWidgetItem *statusItem = new QTableWidgetItem(statusLabel(a.status));
         statusItem->setForeground(statusColor(a.status));
-        fenceTable_->setItem(i, 3, statusItem);
+        fenceTable_->setItem(i, 1, statusItem);
 
         QDateTime dt = QDateTime::fromString(a.alarmTime, Qt::ISODate);
         QTableWidgetItem *timeItem = new QTableWidgetItem(dt.toString("yyyy-MM-dd HH:mm:ss"));
         timeItem->setData(Qt::UserRole, a.imagePath);
         timeItem->setData(Qt::UserRole + 2, a.id);
-        fenceTable_->setItem(i, 4, timeItem);
+        fenceTable_->setItem(i, 2, timeItem);
 
-        fenceTable_->setItem(i, 5, new QTableWidgetItem(QString("通道 %1").arg(a.channel + 1)));
+        fenceTable_->setItem(i, 3, new QTableWidgetItem(QString("摄像头 %1").arg(a.channel + 1)));
 
-        // 第 6 列出角色：一条通道可以同时有禁区和岗区域，都写"围栏"就看不出
+        // 第 4 列出角色：一条通道可以同时有禁区和岗区域，都写"围栏"就看不出
         // 报的是"闯进来了"还是"人跑出去了"。老库里的 "fence" 归到闯入。
-        fenceTable_->setItem(i, 6, new QTableWidgetItem(
+        fenceTable_->setItem(i, 4, new QTableWidgetItem(
                 a.alarmType == QLatin1String("fence_out")
                     ? QStringLiteral("离岗")
                     : QStringLiteral("闯入禁区")));
 
-        // 操作列：围栏 Tab 原本行内**零**可点件，详情的唯一入口是 cellDoubleClicked，
-        // 而触屏上双击不可靠（两次按下之间极易被识别成拖动/滚动）。与类别报警表同档 T3。
-        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情"));
-        btnDetail->setStyleSheet(theme::miniButton(theme::BTN_SECONDARY));
+        // 操作列只保留“详情”，做成与视频右栏同款的卡片按钮。
+        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情 ›"));
+        btnDetail->setObjectName(QStringLiteral("alarmItem"));
+        btnDetail->setMinimumHeight(56);
+        btnDetail->setStyleSheet(detailCardQss());
         connect(btnDetail, &QPushButton::clicked, this, [this, i]() {
             if (i < pageFenceAlarms_.size()) showAlarmDetail(pageFenceAlarms_.at(i));
         });
-        fenceTable_->setCellWidget(i, 7, btnDetail);
+        fenceTable_->setCellWidget(i, 5, btnDetail);
     }
 }
 
@@ -877,7 +1071,7 @@ void AlarmListWidget::refreshDetectionTable()
 
         detTable_->setItem(i, 0, new QTableWidgetItem(
             QDateTime::fromMSecsSinceEpoch(d.timestamp).toString("yyyy-MM-dd HH:mm:ss.zzz")));
-        detTable_->setItem(i, 1, new QTableWidgetItem(QString("通道 %1").arg(d.channel + 1)));
+        detTable_->setItem(i, 1, new QTableWidgetItem(QString("摄像头 %1").arg(d.channel + 1)));
         detTable_->setItem(i, 2, new QTableWidgetItem(alarm_labels::classNameZh(d.className)));
 
         QTableWidgetItem *confItem =
@@ -1012,10 +1206,10 @@ void AlarmListWidget::showAlarmDetail(const AlarmRecord &alarm)
 /**
  * @brief 表格标题行点击槽函数（弹出筛选菜单）
  *
- * 支持的筛选列（类别报警表，列序 类别|置信度|报警级别|状态|时间|通道|操作）：
- *   - 列 0（类别）、列 3（状态）、列 5（通道）
+ * 支持的筛选列（类别报警表，列序 类别|状态|时间|摄像头|操作）：
+ *   - 列 0（类别）、列 1（状态）、列 3（摄像头）
  * 支持的筛选列（电子围栏表，同上再加围栏类型）：
- *   - 列 0、列 3、列 5，外加列 6（围栏类型：闯入禁区 / 离岗）
+ *   - 列 0、列 1、列 3，外加列 4（围栏类型：闯入禁区 / 离岗）
  *
  * 菜单只改下拉，不另存一份条件：条件只有检索条那一套，表头是它的第二个入口。
  */
@@ -1026,13 +1220,13 @@ void AlarmListWidget::onHeaderSectionClicked(int logicalIndex)
     QComboBox *target = nullptr;
     switch (logicalIndex) {
     case 0: target = comboClass_; break;
-    case 3: target = comboStatus_; break;
-    case 5: target = comboChannel_; break;
-    default: return;   // 置信度/报警级别/时间/操作 没有可筛的取值，围栏类型走下面单独分支
+    case 1: target = comboStatus_; break;
+    case 3: target = comboChannel_; break;
+    default: break;   // 时间/操作 没有可筛的取值；围栏类型走下面单独分支
     }
 
-    // 围栏表的第 6 列是"围栏类型"，检索条上没有对应下拉，单独走角色菜单
-    if (fenceTab && logicalIndex == 6) {
+    // 围栏表的第 4 列是"围栏类型"，检索条上没有对应下拉，单独走角色菜单
+    if (fenceTab && logicalIndex == 4) {
         QMenu menu(this);
         menu.setStyleSheet(
             QString("QMenu { background: %1; color: %2; border: 1px solid %3; }"
@@ -1204,5 +1398,9 @@ void AlarmListWidget::onTabChanged()
     }
 
     page_ = 0;
+    // 卡片视图只服务类别报警 Tab；围栏/检测明细继续用表格。
+    const bool showCards = cardMode_ && tabWidget_ && tabWidget_->currentIndex() == TabClass;
+    if (viewStack_)
+        viewStack_->setCurrentWidget(showCards ? cardPane_ : tabWidget_);
     reloadCurrentTab();
 }

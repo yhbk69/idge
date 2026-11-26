@@ -73,6 +73,9 @@ bool scanQrFromRGBA(const uint8_t *rgba, int width, int height, int stride,
     }
 
     zbar::ImageScanner scanner;
+    // ZBar 默认码制状态并非全关：只 enable QR 的话 EAN/Code128 等仍会被解出
+    // （P3-19），调用方按 JSON 前缀虽会拒绝，但白耗扫描时间。先全关再单开 QR。
+    scanner.set_config(zbar::ZBAR_NONE, zbar::ZBAR_CFG_ENABLE, 0);
     scanner.set_config(zbar::ZBAR_QRCODE, zbar::ZBAR_CFG_ENABLE, 1);
 
     zbar::Image zbar_image(width, height, kGrayFormat, gray.data(),

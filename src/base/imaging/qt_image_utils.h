@@ -13,7 +13,8 @@
  * （口径见 imaging/README.md 注意事项第 4 条）。
  *
  * 无状态、无锁：QPixmapCache 与 QProcess 各自线程安全，但 QPixmap 本身必须在
- * GUI 线程构造，所以这三个函数只应在界面线程调用。
+ * GUI 线程构造，所以 loadPixmapSafe/loadThumbnailScaled 只应在界面线程调用；
+ * 工作线程（盘点/点名画框落盘）用 loadImageSafe —— 全链路 QImage，线程安全。
  */
 // 文件职责：Qt 图像安全读取工具。用 OpenCV 解码图片再转 QPixmap，规避板端 Qt JPEG
 // 插件与 libjpeg 的 ABI 冲突；OpenCV 解码失败时回退调用 ImageMagick convert 命令。
@@ -91,27 +92,18 @@ inline bool isJpegPath(const QString &path)
 }
 
 /**
- * @brief 整幅安全解码一张图片 → QPixmap
- * @param path 图片路径（本地文件；空串/不存在不报错，直接落到失败返回）
- * @return 解码后的 QPixmap；**两条兜底都失败时返回空 QPixmap**（isNull()==true），
- *         调用方需自备占位图。不抛异常。
- * @note 同步阻塞：cv::imread 整幅解码 + 失败时最多等 5000ms 的 QProcess。
- *       5000ms 是给外部 `convert` 进程留的余量，也是"UI 卡住 5 秒"的上限——
- *       列表/批量场景请改用 loadThumbnailScaled()，别在这里循环解整幅图。
- * @note 兜底依赖板子上真的装了 ImageMagick 的 `convert`；没装时 waitForFinished
- *       直接返回 false，表现与"图片坏了"完全一样，只能靠前一行 qInfo 区分。
- *       排查"照片显示不出来"时先 `which convert`。
+ * @brief 整幅安全解码一张图片 → QImage（**线程安全**，非 GUI 线程可用）
+ * @return 解码后的 QImage（RGB888，已 copy）；失败返回空 QImage
+ * @note 审计 P2-28：工作线程（盘点/点名的画框落盘）只允许走这个入口，
+ *       QPixmap 版仅在 GUI 线程构造像素（见文件头线程约定）。
+ *       解码链与 loadPixmapSafe 完全同源：JPEG→tj*，其余→OpenCV，再兜底 ImageMagick。
  */
-// Decode images with OpenCV to avoid Qt JPEG plugin/libjpeg ABI conflicts.
-inline QPixmap loadPixmapSafe(const QString& path) {
-    qInfo() << "[image] loadPixmapSafe path=" << path
+inline QImage loadImageSafe(const QString& path) {
+    qInfo() << "[image] loadImageSafe path=" << path
             << "exists=" << QFileInfo(path).exists() << "size=" << QFileInfo(path).size();
-    // 抓拍图全是 JPEG，先走 tj*（判据见 decodeJpegViaTurboJpeg 的注释块）：
-    // 以前这里第一句就是 cv::imread，在 GUI 进程里恒空，于是每个显示抓拍的界面
-    // 都退到 ImageMagick convert —— 板子上没装 convert，结果就是"永远加载失败"。
     if (isJpegPath(path)) {
         const QImage jpeg = decodeJpegViaTurboJpeg(path);
-        if (!jpeg.isNull()) return QPixmap::fromImage(jpeg);
+        if (!jpeg.isNull()) return jpeg;
     }
     cv::Mat bgr = cv::imread(path.toStdString(), cv::IMREAD_COLOR);
     qInfo() << "[image] cv::imread empty=" << bgr.empty();
@@ -123,9 +115,9 @@ inline QPixmap loadPixmapSafe(const QString& path) {
         convert.start(QStringLiteral("convert"), {path, QStringLiteral("png:-")});
         if (convert.waitForFinished(5000) && convert.exitCode() == 0) {
             const QImage converted = QImage::fromData(convert.readAllStandardOutput(), "PNG");
-            if (!converted.isNull()) return QPixmap::fromImage(converted);
+            if (!converted.isNull()) return converted;
         }
-        return QPixmap();
+        return QImage();
     }
     cv::cvtColor(bgr, bgr, cv::COLOR_BGR2RGB);
     // QImage 这里只是**引用** bgr.data（零拷贝构造），而 bgr 是本函数局部变量、
@@ -133,7 +125,26 @@ inline QPixmap loadPixmapSafe(const QString& path) {
     // 传 bgr.step 而不是假定 w*3：IMREAD_COLOR 出来本来就是连续的 8UC3，但按 step
     // 写才对得上 loadThumbnailScaled 的同一套形状，将来换解码 flags 不会埋雷。
     QImage image(bgr.data, bgr.cols, bgr.rows, static_cast<int>(bgr.step), QImage::Format_RGB888);
-    return QPixmap::fromImage(image.copy());
+    return image.copy();
+}
+
+/**
+ * @brief 整幅安全解码一张图片 → QPixmap
+ * @param path 图片路径（本地文件；空串/不存在不报错，直接落到失败返回）
+ * @return 解码后的 QPixmap；**两条兜底都失败时返回空 QPixmap**（isNull()==true），
+ *         调用方需自备占位图。不抛异常。
+ * @note 同步阻塞：cv::imread 整幅解码 + 失败时最多等 5000ms 的 QProcess。
+ *       5000ms 是给外部 `convert` 进程留的余量，也是"UI 卡住 5 秒"的上限——
+ *       列表/批量场景请改用 loadThumbnailScaled()，别在这里循环解整幅图。
+ * @note 兜底依赖板子上真的装了 ImageMagick 的 `convert`；没装时 waitForFinished
+ *       直接返回 false，表现与"图片坏了"完全一样，只能靠前一行 qInfo 区分。
+ *       排查"照片显示不出来"时先 `which convert`。
+ * @note ⚠ 只能在 GUI 线程调用（QPixmap）。工作线程用 loadImageSafe()。
+ */
+// Decode images with OpenCV to avoid Qt JPEG plugin/libjpeg ABI conflicts.
+inline QPixmap loadPixmapSafe(const QString& path) {
+    const QImage image = loadImageSafe(path);
+    return image.isNull() ? QPixmap() : QPixmap::fromImage(image);
 }
 
 // 抓拍 sidecar 缩略图路径：与整幅抓拍图同目录、同名加 "_thumb"。

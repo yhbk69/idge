@@ -120,6 +120,7 @@ private:
     QButtonGroup *ruleGroup_ = nullptr;
     QPushButton *polyUndoBtn_ = nullptr;
     QPushButton *polyCancelBtn_ = nullptr;
+    QPushButton *btnFinishDraw_ = nullptr;   ///< P2：显式“完成绘制”，替代双击取消
 
     geofence::FenceCanvas *canvas_ = nullptr;
     QListWidget *regionList_ = nullptr;

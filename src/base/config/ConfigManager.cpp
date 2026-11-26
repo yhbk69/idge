@@ -44,9 +44,13 @@
 #include <QJsonArray>
 #include <QDebug>
 #include <QDir>
+#include <QDateTime>
 #include <QTextStream>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>    // ::rename（配置原子替换，审计 P1-9）
+#include <cstring>   // strerror
 // 摄像头节点实探测（V4L2）
 #include <fcntl.h>
 #include <unistd.h>
@@ -158,6 +162,7 @@ static QJsonObject makeRecordingDefaults();
 static QJsonObject makeAlarmUplinkDefaults();
 static QJsonObject makePadServerDefaults();
 static QJsonObject makeAlarmDefaults();
+static QJsonObject makeGeofenceDefaults();
 // 流注册表的 JSON 互转（定义在"视频流注册表"一节，makeVideoDefaults 要先用一次）
 static QJsonObject sourceToJson(const VideoSourceCfg &s);
 
@@ -193,6 +198,10 @@ static QJsonObject makeVideoDefaults()
         {"models", QJsonObject{
             {"yolo11n-ppe", QJsonObject{{"alarm_class", "un_helmet"},
                                         {"note", "PPE安全装备检测"}}},
+            // 审计 P1-9（吸烟检测出厂两层全缺）：参数表必须带上一行，模型库才"收得下"
+            // cigarette——resolveChannelSlots 只登记参数表里认识的 id。
+            {"yolo11n-cigarette", QJsonObject{{"alarm_class", "cigarette"},
+                                              {"note", "吸烟检测：挂进需要管控的通道 models 即生效"}}},
         }},
         {"sources", sources},
         {"channels", channels},
@@ -250,6 +259,11 @@ void ConfigManager::load(const QString &path)
         // 等级由服务端下发，所有报警都从这里取，不再在代码里硬编码。
         root_["alarm"] = makeAlarmDefaults();
 
+        // 电子围栏整段：此前默认分支根本不写 geofence，getter 又兜底 false，
+        // 新装现场"画了围栏也不报警"只能靠 FenceManager 的有形状强制启用兜底
+        // （审计 P1-14）。整段落进文件，开关可见可改，与出厂模板口径一致。
+        root_["geofence"] = makeGeofenceDefaults();
+
         // 智能识别/扫码：用哪个节点 + 采多大分辨率。两个键都有 getter，所以写出来；
         // 此前这段根本不进默认配置，"用哪只摄像头、多少像素"全靠运行时猜、现场无法改。
         // camera 留空 = 走 probeCameraNode() 实探测；camera_size 是帧率与清晰度的旋钮。
@@ -263,13 +277,28 @@ void ConfigManager::load(const QString &path)
     }
 
     // 读取并解析 JSON 文件
-    // 解析失败/文件损坏时不抛异常，而是把 root_ 置为空对象：
-    // 此后所有 getter 会因取不到键而回退到内置默认值（0.25/0.45/"inside_alarm"/"person"...），
-    // 保证程序仍可带默认配置启动；但注意这会静默丢弃用户原有配置。
+    // 解析失败/文件损坏时不抛异常：先把**原文**备份到 <config>.corrupt-<时间戳>
+    // 再把 root_ 置空走内置兜底（审计 P1-9：旧实现直接丢内容，此后任何一次 save()
+    // 会把兜底默认覆盖回文件，一次写坏=整份现场配置没了）。
+    // 程序仍可带默认配置启动，运维手里还留着坏原文可以人肉捞字段。
     if (file.open(QIODevice::ReadOnly)) {
-        QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        const QByteArray raw = file.readAll();
+        QJsonDocument doc = QJsonDocument::fromJson(raw);
         if (doc.isNull()) {
             qWarning() << "[ConfigManager] JSON 解析失败:" << path;
+            if (!raw.trimmed().isEmpty()) {
+                const QString backup = path + QStringLiteral(".corrupt-")
+                    + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-hhmmss"));
+                QFile bf(backup);
+                if (bf.open(QIODevice::WriteOnly)) {
+                    bf.write(raw);
+                    bf.close();
+                    qWarning() << "[ConfigManager] 损坏原文已备份到:" << backup;
+                } else {
+                    qWarning() << "[ConfigManager] 损坏原文备份失败（内容将只存在于内存兜底）:"
+                               << bf.errorString();
+                }
+            }
             root_ = QJsonObject();
         } else {
             root_ = doc.object();
@@ -300,6 +329,13 @@ void ConfigManager::load(const QString &path)
     // 缺 recording 段时补齐默认值（enabled=true，报警片段是需求验收项），让开关在文件里可见
     if (migrateRecordingDefaults()) {
         qInfo() << "[ConfigManager] 已补齐报警视频录制默认配置 (recording/)";
+        saveUnsafe();
+    }
+
+    // 缺 geofence 段时补齐默认值（enabled=true，与出厂模板同口径）。
+    // 段落了文件后，"显式 false 关不掉围栏"的老问题才有明确的判据（审计 P2-3）。
+    if (migrateGeofenceDefaults()) {
+        qInfo() << "[ConfigManager] 已补齐电子围栏默认配置 (geofence/)";
         saveUnsafe();
     }
 
@@ -652,6 +688,31 @@ bool ConfigManager::migrateRecordingDefaults()
     return true;
 }
 
+// ============================================================================
+// 电子围栏默认段
+// ============================================================================
+// enabled 在这里给 true：与出厂模板 config_example.json 同一口径。
+// "新装现场靠 getter 兜底 false，围栏画了也不报"的坑（审计 P1-14）就出在
+// 模板说开、代码说关，两边各信各的。形状不落这里（迁 DB 后 config 只留全局参数）。
+// ============================================================================
+static QJsonObject makeGeofenceDefaults()
+{
+    return QJsonObject{
+        {"enabled", true},          // 需求 §二③ 区域侵入是核心场景，出厂即开
+        {"alarmClass", "person"},   // 与模板/内置 getter 默认一致
+        {"throttleSeconds", 10}
+    };
+}
+
+bool ConfigManager::migrateGeofenceDefaults()
+{
+    if (root_.contains("geofence")) {
+        return false;
+    }
+    root_["geofence"] = makeGeofenceDefaults();
+    return true;
+}
+
 // enabled 默认 false 的理由和 recording 相反：这是**往外发数据**，
 // 且当前链路是明文 ws + 零鉴权，
 // 装完就自动往配置里的地址推报警，等于默认把数据送上网，必须人来打开。
@@ -875,20 +936,33 @@ void ConfigManager::updateCache()
  * @note ⚠ 前置条件违反就是死锁：std::mutex 不可重入，公开接口（save/getter/setter）
  *       内部已加锁，在那些路径上再调本函数会二次加锁自锁。
  *       这也是 saveUnsafe() 不放进 public 的原因——见 ConfigManager.h 顶部第 2 条。
- * @note 非原子写：QIODevice::WriteOnly 是**截断覆写**，进程在 write 中途崩溃会留下
- *       半截 JSON。下一次 load() 解析失败会把 root_ 置空并全走内置兜底，
- *       等于用一次崩溃换掉整份现场配置（本仓没有备份/原子改名机制，已知取舍）。
- * @note 失败静默：打开文件失败既不返回错误也不打日志（与 load() 有 qWarning 不同），
- *       所以"改了没存上"只能靠落盘时间戳确认；调用方须自行保证路径可写
- *       ——configPath_ 是相对路径，取决于进程 cwd（见 runtime_paths.h）。
+ * @note 原子写（审计 P1-9 后不再是"已知取舍"）：tmp + rename(2)，崩溃只会留下
+ *       .tmp 残片，正式文件恒为某一次完整写入；失败不再静默，会打 qWarning。
  */
 void ConfigManager::saveUnsafe()
 {
-    QFile file(configPath_);
-    if (file.open(QIODevice::WriteOnly)) {
-        QJsonDocument doc(root_);
-        file.write(doc.toJson(QJsonDocument::Indented));
+    // 原子写（审计 P1-9）：先写 <config>.tmp，成功落盘后 rename(2) 覆盖目标。
+    // POSIX 的 rename 对同目录文件是原子的——进程哪怕死在写的中途，磁盘上的
+    // config.json 要么是旧的完整版本、要么是新的完整版本，不会出现半截 JSON。
+    const QString tmpPath = configPath_ + QStringLiteral(".tmp");
+    QFile file(tmpPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        qWarning() << "[ConfigManager] 打开临时文件失败:" << tmpPath << file.errorString();
+        return;
+    }
+    const QByteArray payload = QJsonDocument(root_).toJson(QJsonDocument::Indented);
+    if (file.write(payload) != payload.size() || !file.flush()) {
+        qWarning() << "[ConfigManager] 配置写临时文件失败:" << file.errorString();
         file.close();
+        QFile::remove(tmpPath);
+        return;
+    }
+    file.close();
+    if (::rename(QFile::encodeName(tmpPath).constData(),
+                 QFile::encodeName(configPath_).constData()) != 0) {
+        qWarning() << "[ConfigManager] 配置原子替换失败:" << configPath_
+                   << strerror(errno);
+        QFile::remove(tmpPath);
     }
 }
 
@@ -1676,6 +1750,14 @@ bool ConfigManager::geofenceEnabled() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return root_["geofence"].toObject()["enabled"].toBool(false);
+}
+
+// geofence 段里是否显式写了 enabled 键。缺段/缺键都算"没有显式决定"，
+// FenceManager 的有形状兜底启用只对这种情况生效（审计 P2-3）。
+bool ConfigManager::geofenceEnabledExplicit() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return root_["geofence"].toObject().contains("enabled");
 }
 
 /**
@@ -2591,29 +2673,28 @@ void ConfigManager::setWsServerUrl(const QString &url)
 
 /**
  * @brief 应用层心跳周期（秒），缺省 30
- * @note ⚠ **本键没有 qBound**（与 recording/alarm_uplink 那些数值键不同口径）：
- *       写 0 会得到 0，而消费侧是 `heartbeatTimer_->start(interval * 1000)`
- *       （ws_client.cpp:224），QTimer 传 0 就是连发 —— 等于把心跳变成忙循环。
- *       这里没夹是历史现状，要加区间请先想清楚"0 到底该是关心跳还是 1 秒"，
- *       别顺手写个 qBound 把语义改掉。
+ * @note 审计 P3-20 起加 qBound(1,·,3600)：消费侧是 `heartbeatTimer_->start(interval * 1000)`
+ *       （ws_client.cpp:224），QTimer 传 0 等于把心跳变忙循环；现场手改 JSON
+ *       写 0 的合理意图就是"别发心跳"，这里钳到下限 1 秒而非关心跳——
+ *       要彻底关心跳请置 websocket.enabled=false，别让 0 兼职两种语义。
  * @note 无界面控件，只能改 JSON 后重启。
  */
 int ConfigManager::wsHeartbeatInterval() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return root_["websocket"].toObject()["heartbeat_interval"].toInt(30);
+    return qBound(1, root_["websocket"].toObject()["heartbeat_interval"].toInt(30), 3600);
 }
 
 /**
  * @brief 非主动断开后的重连延时（秒），缺省 5
- * @note 与 wsHeartbeatInterval() 同一条"没夹区间"的现状：0 会走到
- *       `reconnectTimer_->start(0)`（ws_client.cpp:251），表现是断开后疯狂重连。
+ * @note 同 wsHeartbeatInterval()：0 会走到 `reconnectTimer_->start(0)`
+ *       （ws_client.cpp:251）疯狂重连，已钳到 [1, 3600]（P3-20）。
  *       只在 !stopping_（非用户主动停）时被读，主动 stop 不会重连。
  */
 int ConfigManager::wsReconnectInterval() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return root_["websocket"].toObject()["reconnect_interval"].toInt(5);
+    return qBound(1, root_["websocket"].toObject()["reconnect_interval"].toInt(5), 3600);
 }
 
 // ========== 智能识别配置 ==========

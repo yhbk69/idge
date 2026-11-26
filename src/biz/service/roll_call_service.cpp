@@ -272,12 +272,16 @@ TaskProcessResult RollCallService::mergeAndDeduplicateResults(
                 unique_features.push_back(face.feature);
                 
                 // 保存人脸裁剪图（为 UI 逐脸展示和注销阶段回显提供小图）
+                // P3-19：face_image_paths 必须与去重序号**逐项对齐**——原图读不出来
+                // （image 为空）时也要补占位空串，否则下标整体前移，落库把 A 脸的
+                // 裁剪图挂到 B 脸记录上。saveTaskResult 侧已按空路径兜底。
+                std::string face_path;
                 if (!image.empty()) {
-                    std::string face_path = saveDetectedFace(
+                    face_path = saveDetectedFace(
                         image, face.rect, task_folder, unique_features.size() - 1);
-                    photo_result.face_image_paths.push_back(face_path);
-                    final_result.face_image_paths.push_back(face_path);
                 }
+                photo_result.face_image_paths.push_back(face_path);
+                final_result.face_image_paths.push_back(face_path);
                 
                 photo_result.unique_count++;
                 std::cout << "  Face in " << photo_result.original_path 
@@ -441,15 +445,14 @@ std::string RollCallService::saveDetectedFace(const cv::Mat& image,
 
 // 注册结果落库（用户点“确认”后调用）。可重复执行：先删本任务旧记录再整体重写，
 // 保证“重新识别”后库里与最新一次处理结果一致（删除+重插的幂等覆盖策略）。
+// 审计 P2-27：删+插+统计回写收进 replaceFaceRecordsForTask 的单个事务，
+// 中途失败（掉电/磁盘满）整体回滚，不再留下"旧已删、新半截"的库。
 bool RollCallService::saveTaskResult(const TaskProcessResult& result) {
     std::cerr << "[rollcall] saveTaskResult begin task=" << result.task_id << " photos=" << result.photos.size() << " image_paths=" << result.face_image_paths.size() << std::endl;
-    // 删除任务的旧记录
-    db_->deleteFaceRecordsByTask(result.task_id);
-    
-    // 保存人脸记录到数据库
-    int global_face_id = 0;
-    std::map<int, int> unique_index_to_record_id;  // 映射unique索引到数据库record_id
-    
+
+    // 先按原有规则把待插记录（含相似指向的原值序号、裁剪图路径）构造齐
+    std::vector<FaceRecord> records;
+    std::vector<int> unique_index;
     for (const auto& photo : result.photos) {
         std::cerr << "[rollcall] saving photo faces=" << photo.faces.size() << std::endl;
         for (const auto& face : photo.faces) {
@@ -461,12 +464,11 @@ bool RollCallService::saveTaskResult(const TaskProcessResult& result) {
             record.processed_photo_path = photo.processed_path;
             record.face_index = face.face_index;
             record.is_duplicate = face.is_duplicate ? 1 : 0;
-            
+
             if (face.is_duplicate) {
-                // 重复人脸，指向原始人脸的record_id
-                // 依赖“照片按序插入且唯一脸先于其重复脸入库”，故映射表此时必已含该索引；
-                // 若映射缺失 operator[] 会补 0（similar_to_id=0 即“无指向”），不崩溃但溯源丢失
-                record.similar_to_id = unique_index_to_record_id[face.similar_to_index];
+                // 重复人脸：similar_to_id 由事务内按"唯一脸先入库"的映射改写；
+                // 指向的唯一脸若尚未入库，DAO 会判为脏数据整批回滚（不再静默补 0）
+                record.similar_to_id = 0;
                 record.face_photo_path = "";  // 重复脸不单独存裁剪图（图在原始脸那条记录上）
             } else {
                 // 唯一人脸：face_image_paths 下标与 similar_to_index（去重序号）一一对应；
@@ -476,19 +478,15 @@ bool RollCallService::saveTaskResult(const TaskProcessResult& result) {
                     record.face_photo_path = result.face_image_paths[face.similar_to_index];
                 }
             }
-            
-            int record_id = db_->insertFaceRecord(record);
-            if (record_id > 0 && !face.is_duplicate) {
-                unique_index_to_record_id[face.similar_to_index] = record_id;
-            }
-            
-            global_face_id++;
+
+            records.push_back(record);
+            unique_index.push_back(face.similar_to_index);
         }
     }
-    
-    // 更新任务统计信息：registered=唯一人数；cancelled_count=0、is_cancelled=0 重置注销状态
-    bool success = db_->updateTask(result.task_id, result.total_unique_count, 0, 0);
-    
+
+    bool success = db_->replaceFaceRecordsForTask(
+        result.task_id, records, unique_index, result.total_unique_count);
+
     if (success) {
         std::cout << "Task result saved successfully" << std::endl;
     } else {

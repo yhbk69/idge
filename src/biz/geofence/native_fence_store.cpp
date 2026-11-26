@@ -249,6 +249,14 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
     PadFence existing;
     const bool hasExisting = loadFenceByTaskCamera(scopeTaskId, cameraId, &existing);
 
+    // 降级旧版 + 插主行 + 插新版本必须原子完成：此前四步各自独立执行，
+    // "降级成功、插版本失败"会在库里留下无 ACTIVE 的围栏，检测静默停用（审计 P2-1）。
+    if (!db.transaction()) {
+        qWarning() << "native_fence_store saveActiveVersion begin transaction failed:"
+                   << db.lastError().text();
+        return QString();
+    }
+
     // 1) 已有围栏：把旧 ACTIVE 置为 DISABLED
     if (hasExisting) {
         QSqlQuery disable(db);
@@ -260,6 +268,7 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
         if (!disable.exec()) {
             qWarning() << "native_fence_store disable old ACTIVE failed:"
                        << disable.lastError().text();
+            db.rollback();
             return QString();
         }
     }
@@ -275,8 +284,10 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
         version = maxV + 1;
     } else {
         fenceId = nextFenceId();
-        if (fenceId.isEmpty())
+        if (fenceId.isEmpty()) {
+            db.rollback();
             return QString();
+        }
         // 插入主行
         QSqlQuery ins(db);
         ins.prepare(QStringLiteral(
@@ -290,6 +301,7 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
         ins.bindValue(QStringLiteral(":now"), now);
         if (!ins.exec()) {
             qWarning() << "native_fence_store insert fence failed:" << ins.lastError().text();
+            db.rollback();
             return QString();
         }
     }
@@ -307,6 +319,7 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
     ver.bindValue(QStringLiteral(":now"), now);
     if (!ver.exec()) {
         qWarning() << "native_fence_store insert version failed:" << ver.lastError().text();
+        db.rollback();
         return QString();
     }
 
@@ -317,6 +330,13 @@ QString NativeFenceStore::saveActiveVersion(const QString &taskId, const QString
     touch.bindValue(QStringLiteral(":now"), now);
     touch.bindValue(QStringLiteral(":fence_id"), fenceId);
     touch.exec();
+
+    if (!db.commit()) {
+        qWarning() << "native_fence_store saveActiveVersion commit failed:"
+                   << db.lastError().text();
+        db.rollback();
+        return QString();
+    }
 
     return fenceId;
 }

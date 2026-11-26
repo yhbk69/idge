@@ -13,6 +13,7 @@
 #include "fence_manager.h"             // refreshFromStores
 #include "fence_frame_renderer.h"      // apply 前渲染合成画面 / 草稿黑底预览
 #include "qthelper.h"                  // askConfirm（中文确定/取消，左确认右取消）
+#include "theme.h"                   // 统一色值（审计 P3-2：本页曾散落 #aaa/#444/#888/#e53935）
 #include "runtime_paths.h"             // 媒体根（alarmsDir）
 
 #include <QAbstractButton>
@@ -166,11 +167,11 @@ void FenceManageWidget::buildUi()
 
     // 行 1：通道 + 名称 + 状态 + 全部生命周期操作（顶栏放满，画布尽量拿高度）
     auto *row1 = new QHBoxLayout;
-    row1->addWidget(new QLabel(QStringLiteral("通道")));
+    row1->addWidget(new QLabel(QStringLiteral("摄像头")));
     channelCombo_ = new QComboBox;
-    // 显示用「通道N」，协议身份仍是 CHN（currentCameraId 按下标换算，不读显示文本）
-    channelCombo_->addItems({QStringLiteral("通道1"), QStringLiteral("通道2"),
-                             QStringLiteral("通道3"), QStringLiteral("通道4")});
+    // 显示用「摄像头N」，协议身份仍是 CHN（currentCameraId 按下标换算，不读显示文本）
+    channelCombo_->addItems({QStringLiteral("摄像头1"), QStringLiteral("摄像头2"),
+                             QStringLiteral("摄像头3"), QStringLiteral("摄像头4")});
     row1->addWidget(channelCombo_);
     row1->addSpacing(12);
     row1->addWidget(new QLabel(QStringLiteral("围栏名称")));
@@ -255,13 +256,14 @@ void FenceManageWidget::buildUi()
     versionLay->addWidget(versionList_);
     versionInfoLabel_ = new QLabel;
     versionInfoLabel_->setWordWrap(true);
-    versionInfoLabel_->setStyleSheet(QStringLiteral("QLabel{color:#aaa;}"));
+    versionInfoLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
     versionLay->addWidget(versionInfoLabel_);
     framePreview_ = new QLabel;
     framePreview_->setFixedSize(240, 135);   // 16:9，与合成画面同比例
     framePreview_->setAlignment(Qt::AlignCenter);
     framePreview_->setStyleSheet(QStringLiteral(
-        "QLabel{border:1px solid #444; background:#161a20; color:#888;}"));
+        "QLabel{border:1px solid %1; background:%2; color:%3;}")
+        .arg(theme::BORDER, theme::FIELD, theme::TEXT_MUTED));
     versionLay->addWidget(framePreview_, 0, Qt::AlignHCenter);
     rightLay->addWidget(versionBox);
 
@@ -279,9 +281,19 @@ void FenceManageWidget::buildUi()
     mainLay->addWidget(rightPanel);
     root->addLayout(mainLay, 1);
 
+    // P2：底部固定动作条——“完成绘制”把画布显式切回编辑模式，
+    // 不再要求工人双击空白取消（触屏双击不可靠）。
+    auto *drawActions = new QHBoxLayout;
+    drawActions->addStretch(1);
+    btnFinishDraw_ = new QPushButton(QStringLiteral("完成绘制"));
+    btnFinishDraw_->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
+    btnFinishDraw_->setMinimumWidth(220);
+    drawActions->addWidget(btnFinishDraw_);
+    root->addLayout(drawActions);
+
     // 底部：状态提示
     statusLabel_ = new QLabel;
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel{color:#888;}"));
+    statusLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
     root->addWidget(statusLabel_);
 
     // ---- 信号连接 ----
@@ -302,6 +314,12 @@ void FenceManageWidget::buildUi()
     connect(btnMoveDown_, &QPushButton::clicked, this, [this] { onMoveRegion(false); });
     connect(polyUndoBtn_, &QPushButton::clicked, canvas_, &FenceCanvas::undoLastPolyPoint);
     connect(polyCancelBtn_, &QPushButton::clicked, canvas_, &FenceCanvas::cancelPolygon);
+    connect(btnFinishDraw_, &QPushButton::clicked, this, [this]() {
+        canvas_->setMode(CanvasMode::Edit);
+        modeGroup_->button(1)->setChecked(true);
+        polyCancelBtn_->setEnabled(false);
+        polyUndoBtn_->setEnabled(false);
+    });
     // 画布自己切模式（多边形第 3 点闭合后自动回 Edit）时，工具钮高亮跟着走
     connect(canvas_, &FenceCanvas::modeChanged, this, [this](CanvasMode mode) {
         const int id = mode == CanvasMode::RectDraw ? 2
@@ -329,7 +347,7 @@ void FenceManageWidget::buildUi()
 
 QString FenceManageWidget::currentCameraId() const
 {
-    // 协议身份恒为 "CH1".."CH4"（1-based，§7.1 口径），与下拉显示文本「通道N」解耦
+    // 协议身份恒为 "CH1".."CH4"（1-based，§7.1 口径），与下拉显示文本「摄像头N」解耦
     return QStringLiteral("CH%1").arg(currentChannelIndex() + 1);
 }
 
@@ -378,7 +396,7 @@ void FenceManageWidget::loadFenceForChannel()
     if (currentFence_.fenceId.isEmpty()) {
         clearEditor();
         applyEditorState();
-        setStatus(QStringLiteral("该通道还没有围栏，点「新建围栏」开始"));
+        setStatus(QStringLiteral("该摄像头还没有围栏，点「新建围栏」开始"));
         return;
     }
 
@@ -934,6 +952,6 @@ void FenceManageWidget::onDisable()
 void FenceManageWidget::setStatus(const QString &text, bool isError)
 {
     statusLabel_->setText(text);
-    statusLabel_->setStyleSheet(isError ? QStringLiteral("QLabel{color:#e53935;}")
-                                        : QStringLiteral("QLabel{color:#888;}"));
+    statusLabel_->setStyleSheet(isError ? QStringLiteral("QLabel{color:%1;}").arg(theme::DANGER)
+                                        : QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
 }

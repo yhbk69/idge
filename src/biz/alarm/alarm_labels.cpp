@@ -125,10 +125,11 @@ TypeWire typeWireOf(const QString &alarmType, const QString &className)
     }
 
     // 兜底：v1 说"Pad 不做本地类型映射"，所以标签必须由这边给，不能空着。
-    // 取不到就把类别名原样抬成大写 code + 同名标签，对端至少能显示"是什么检出的"。
+    // code 仍用英文类名大写（对外协议口径），typeLabel 是对端直接展示的报警标题，
+    // 走 labels.txt 对应的 label_zh.txt 中文映射；没有中文表时才回落英文原名。
     TypeWire fallback;
     fallback.code = className.isEmpty() ? QStringLiteral("UNKNOWN") : className.toUpper();
-    fallback.typeLabel = className.isEmpty() ? QStringLiteral("未知报警") : className;
+    fallback.typeLabel = className.isEmpty() ? QStringLiteral("未知报警") : classNameZh(className);
     fallback.categoryLabel = QStringLiteral("其他");
     return fallback;
 }
@@ -143,12 +144,16 @@ QString ruleNameOf(const QString &alarmType, const QString &className)
         return QStringLiteral("登高守护（梯上有人、梯下无人看护）");
     if (alarmType == QLatin1String("fire_no_watcher"))
         return QStringLiteral("动火监护（动火作业现场不足两人）");
-    // 检测类：用同一张表的中文名，未登记的类别就报 labels.txt 原文，不编一个假中文
+    // 检测类：用同一张表的中文名；未登记的类别再查 label_zh.txt 的中文映射，
+    // 两者都没有才回落 labels.txt 原文（不编造中文）。
     const TypeWire wire = typeWireOf(alarmType, className);
-    const bool known = wire.code != QLatin1String("UNKNOWN")
-                       && wire.typeLabel != className;
-    return known ? (wire.typeLabel + QStringLiteral("检测"))
-                 : (className + QStringLiteral(" 检测"));
+    if (!wire.typeLabel.isEmpty() && wire.typeLabel != className)
+        return wire.typeLabel + QStringLiteral("检测");
+    const QString zh = classNameZh(className);
+    if (!zh.isEmpty() && zh != className)
+        return zh + QStringLiteral("检测");
+    return className.isEmpty() ? QStringLiteral("未知报警检测")
+                               : (className + QStringLiteral(" 检测"));
 }
 
 QString classNameZh(const QString &className)

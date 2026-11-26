@@ -43,8 +43,8 @@ private:
     // =================================================================
     // 私有成员变量
     // =================================================================
-    std::shared_ptr<YOLO11Model> model_;                // YOLO11模型实例（NPU推理引擎）；shared_ptr，析构自动释放（但模型自身无析构，见 yolo11_model.hpp 泄漏注记）
-    BlockingQueue<std::shared_ptr<TaskData>>* taskQueue_; // 任务队列指针（生产者-消费者模式）；裸指针：init() 中 new、析构中 delete，非线程安全的所有权
+    std::shared_ptr<YOLO11Model> model_;                // YOLO11模型实例（NPU推理引擎）；shared_ptr，析构自动释放（YOLO11Model 析构会 rknn_destroy，见 yolo11_model.hpp）
+    BlockingQueue<std::shared_ptr<TaskData>>* taskQueue_ = nullptr; // 任务队列指针（生产者-消费者模式）；裸指针：init() 中 new、析构中 delete，非线程安全的所有权
     std::thread thread_;                                // 推理工作线程
     std::atomic<bool> running_{false};                  // 运行状态标志（原子操作保证线程安全）；false 时 run() 在每次 pop 前后检查退出
     std::atomic<bool> finished_{false};                 // 线程完成标志（原子操作保证线程安全）；仅由 run() 出口写 true，stopBestEffort 轮询它决定是否可安全 join

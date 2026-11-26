@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "qt_image_utils.h"
+#include "alarm_labels.h"
 
 namespace {
 /**
@@ -181,8 +182,12 @@ void EquipmentRecognitionDialog::startRecognition() {
 QString EquipmentRecognitionDialog::countsText(const std::map<std::string, int>& counts) {
     if (counts.empty()) return QStringLiteral("未检测到目标");
     QStringList parts;
-    for (const auto& item : counts)
-        parts << QStringLiteral("%1: %2").arg(QString::fromUtf8(item.first.c_str())).arg(item.second);
+    for (const auto& item : counts) {
+        // 模型标签是 labels.txt 的英文原文，本机展示统一走中文映射
+        const QString labelZh =
+            alarm_labels::classNameZh(QString::fromUtf8(item.first.c_str()));
+        parts << QStringLiteral("%1: %2").arg(labelZh).arg(item.second);
+    }
     return parts.join(QStringLiteral("\n"));
 }
 

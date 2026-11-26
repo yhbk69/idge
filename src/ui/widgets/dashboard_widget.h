@@ -90,40 +90,34 @@ private:
     /* 
     ====================================================
     作用：创建信息卡片
-    说明：创建带标题、数值和描述的统计卡片
+    说明：创建带标题、数值的统计卡片（描述文字已移除，小屏精简）
     参数：title - 卡片标题，unit - 单位
-          valueLabel - 数值标签输出参数，descLabel - 描述标签输出参数
+          valueLabel - 数值标签输出参数
     返回值：创建的卡片组件
     ====================================================
     */
     QWidget *createCard(const QString &title, const QString &unit,
-                        QLabel **valueLabel, QLabel **descLabel);
+                        QLabel **valueLabel);
 
     /* 
     ====================================================
     统计卡片标签
-    说明：显示各类统计信息的数值和描述
+    说明：显示各类统计信息的数值
     ====================================================
     */
     QLabel *lblDetections_ = nullptr;      // 检测数量标签
-    QLabel *lblDetectionsDesc_ = nullptr;  // 检测数量描述标签
     QLabel *lblAlarms_ = nullptr;          // 告警数量标签
-    QLabel *lblAlarmsDesc_ = nullptr;      // 告警数量描述标签
     QLabel *lblChannels_ = nullptr;        // 通道数量标签
-    QLabel *lblChannelsDesc_ = nullptr;    // 通道数量描述标签
     QLabel *lblUptime_ = nullptr;          // 运行时间标签
-    QLabel *lblUptimeDesc_ = nullptr;      // 运行时间描述标签
 
     /* 
     ====================================================
     系统资源监控标签
-    说明：显示CPU、内存、温度、NPU使用率
+    说明：显示CPU、内存使用率
     ====================================================
     */
     QLabel *lblCpu_ = nullptr;   // CPU使用率标签
     QLabel *lblMem_ = nullptr;   // 内存使用率标签
-    QLabel *lblTemp_ = nullptr;  // 温度标签
-    QLabel *lblNpu_ = nullptr;   // NPU使用率标签
 
     /* 
     ====================================================

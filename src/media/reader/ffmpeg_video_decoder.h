@@ -240,6 +240,21 @@ private:
     // av_read_frame/avcodec_receive_frame，实现解码线程快速退出；
     // 由 start() 置 true（stop() 不再复位，避免复活超时遗弃的旧循环）
     std::atomic<bool> running_{false};
+    // ===== 读帧"无包看门狗"（审计 P2-10）=====
+    // 实时源连续 kReadStallMs 没有任何成功的 av_read_frame 就打断本次读取，
+    // 让外环走 Failed→重连；文件源不设限。参数包常驻成员（栈上回调结构会悬垂，
+    // 见 decodeOnce 里 OpenInterrupt 的同款教训）。
+public:
+    struct ReadInterrupt {
+        std::atomic<bool> *running = nullptr;
+        std::atomic<qint64> *lastPacketMs = nullptr;  // 最近一次 av_read_frame 成功的墙上毫秒
+        std::atomic<bool> *stallTripped = nullptr;    // 触发标记（重连日志要说清原因）
+        qint64 stallMs = 0;                           // <=0 = 不设限
+    };
+private:
+    ReadInterrupt readCtx_;
+    std::atomic<qint64> lastPacketMs_{0};
+    std::atomic<bool> readStallTripped_{false};
     // 存活 decodeLoop 实例计数：++/-- 由 RAII 守卫覆盖所有退出路径。
     // start() 拒绝在 >0 时重启（旧线程还持有本对象状态）；
     // stop() 等待超时后遗弃线程时靠它兜底，QThread 由 finished→deleteLater 回收
@@ -308,6 +323,23 @@ private:
     // 明火类模型（类名含 fire/smoke/flame）与人模型同时挂载时推进；
     // 判据 = 明火在场且人数不足参数门槛，持续 grace 后升 ALARM。
     fireguard::Tracker fireGuard_;
+
+    // ===== 守护跨槽缓存（审计 P1-4）=====
+    // 两槽推理耗时不同，结果经常落在不同解码迭代弹出；旧口径要求"同一迭代、
+    // 时间戳严格相等"才配对，错帧批次被 tryPop 消费即丢，状态机可能永不推进
+    // （登高/动火漏报）。改为每个角色缓存最新一批 (ts, 框)，配对判据放宽为
+    // "两侧都有结果且时间戳差 ≤ 容差"，并用推进游标保证同一批只推进一次。
+    // 只被本通道解码线程访问，无需加锁（与 ladderGuard_ 同一口径）。
+    struct GuardCache {
+        long ts = -1;                                        // 最新批次的 od.time（epoch 纳秒）
+        std::vector<ladderguard::Box> ladders;
+        std::vector<ladderguard::Box> persons;
+        std::vector<fireguard::Box> fires;
+        std::vector<fireguard::Box> firePersons;
+    };
+    GuardCache guardLadderCache_, guardPersonCache_, guardFireCache_;
+    long guardAdvancedTs_ = -1;   // 登高状态机已推进到的批次（两侧取新，epoch 纳秒）
+    long fireAdvancedTs_ = -1;    // 动火状态机同上
 
     // ===== 围栏事件表（进入沿触发）=====
     // 每个元素 = 一次进行中的围栏违规事件，记最近一次命中时的框与时刻。

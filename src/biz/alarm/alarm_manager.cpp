@@ -265,6 +265,36 @@ void storeDetectionDetail(int channel, const object_detect_result &det,
 } // namespace
 
 // ============================================================================
+// makeWindowedAlarm: 围栏/登高/动火共用的“限流 → 建记录 → 存明细”模板
+// ============================================================================
+// 三条路径的判定已由上游完成（进入沿/状态机），这里只做同一种后处理；
+// 空 optional 表示窗口未开，本次不产生报警。锁内完成所有共享状态读写。
+// ============================================================================
+std::optional<AlarmRecord> AlarmManager::makeWindowedAlarm(const QString &windowKey,
+                                                           long windowNs,
+                                                           int channel,
+                                                           const object_detect_result &det,
+                                                           const QString &className,
+                                                           const SlotContext &ctx,
+                                                           long timeNs,
+                                                           const QString &alarmType)
+{
+    const long steadyNow = steadyNowNs();
+    QMutexLocker lock(&mutex_);
+    if (steadyNow - lastAlarmTime_.value(windowKey, 0) < windowNs)
+        return std::nullopt;
+
+    lastAlarmTime_[windowKey] = steadyNow;
+
+    AlarmRecord alarm = makeAlarmRecord(channel, det, className, timeNs,
+                                        alarmType,
+                                        ConfigManager::instance().alarmLevel(alarmType));
+    alarm.modelVersion = ctx.modelVersion;
+    storeDetectionDetail(channel, det, ctx.classNames, timeNs, /*slot=*/-1);
+    return alarm;
+}
+
+// ============================================================================
 // 这是报警系统的入口函数，由解码线程调用。
 //
 // ============================================================================
@@ -353,8 +383,9 @@ QVector<AlarmRecord> AlarmManager::ingest(int channel, const object_detect_resul
                 (float)det.box.left, (float)det.box.top,
                 (float)std::max(0, det.box.right - det.box.left),
                 (float)std::max(0, det.box.bottom - det.box.top)};
-            // 闸门的分区键与限流键一一对应（通道/槽位/类别号三段十进制拼接）
-            const int trackKey = channel * 1000000 + slot * 1000 + det.cls_id;
+            // 闸门的分区键与限流键一一对应；用三元组而非十进制拼接，槽位或
+            // 类别号超过 1000 时也不会撞键。
+            const alarmtrack::TrackKey trackKey{channel, slot, det.cls_id};
             if (!alarmTrackGate_.observe(trackKey, trackBox, steadyNow, trackParams,
                                          windowOpen))
                 continue;  // 未确认的候选 / 已记录过 / 同一目标还在违规状态里
@@ -411,34 +442,28 @@ QVector<AlarmRecord> AlarmManager::ingestFenceAlarm(int channel, const object_de
             role == geofence::FenceRole::Workzone ? "out" : "in");
     const long windowNs = (long)ConfigManager::instance().geofenceThrottleSeconds()
                               * 1000000LL * 1000LL;
-    const long steadyNow = steadyNowNs();
-    {
-        QMutexLocker lock(&mutex_);
-        const QString key = QString("%1:fence:%2:%3").arg(channel).arg(roleTag).arg(className);
-        if (steadyNow - lastAlarmTime_.value(key, 0) < windowNs)
-            return newAlarms;   // 节流窗口内：进入沿抖动或多人几乎同时违规，只留第一条
-        lastAlarmTime_[key] = steadyNow;
+    const QString fenceType = QStringLiteral("fence_") + roleTag;
+    const QString key = QString("%1:fence:%2:%3").arg(channel).arg(roleTag).arg(className);
 
-        const QString fenceType = QStringLiteral("fence_") + roleTag;
-        AlarmRecord alarm = makeAlarmRecord(channel, det, className, timeNs,
-                                            fenceType,
-                                            ConfigManager::instance().alarmLevel(fenceType));
-        alarm.isFenceAlarm = true;
-        // 溯源：哪条围栏、哪个版本、命中哪个区域（离岗没有单一责任形状，regionId 留空）
-        alarm.fenceId = fence.fenceId;
-        alarm.fenceVersion = fence.version;
-        alarm.regionId = fence.regionId;
-        alarm.modelVersion = ctx.modelVersion;
+    const std::optional<AlarmRecord> recorded =
+        makeWindowedAlarm(key, windowNs, channel, det, className, ctx, timeNs, fenceType);
+    if (!recorded)
+        return newAlarms;   // 节流窗口内：进入沿抖动或多人几乎同时违规，只留第一条
 
-        qDebug() << "AlarmManager: Creating fence alarm - id:" << alarm.id
-                 << "channel:" << alarm.channel
-                 << "type:" << alarm.alarmType
-                 << "className:" << alarm.className
-                 << "windowSeconds:" << ConfigManager::instance().geofenceThrottleSeconds();
+    AlarmRecord alarm = *recorded;
+    alarm.isFenceAlarm = true;
+    // 溯源：哪条围栏、哪个版本、命中哪个区域（离岗没有单一责任形状，regionId 留空）
+    alarm.fenceId = fence.fenceId;
+    alarm.fenceVersion = fence.version;
+    alarm.regionId = fence.regionId;
 
-        newAlarms.append(alarm);
-        storeDetectionDetail(channel, det, ctx.classNames, timeNs, /*slot=*/-1);
-    }
+    qDebug() << "AlarmManager: Creating fence alarm - id:" << alarm.id
+             << "channel:" << alarm.channel
+             << "type:" << alarm.alarmType
+             << "className:" << alarm.className
+             << "windowSeconds:" << windowNs / 1000000000.0;
+
+    newAlarms.append(alarm);
     return newAlarms;
 }
 
@@ -458,27 +483,22 @@ QVector<AlarmRecord> AlarmManager::ingestLadderAlarm(int channel, const object_d
 {
     QVector<AlarmRecord> newAlarms;
     const QString className = slotClassName(ctx, det.cls_id);
-    const long steadyNow = steadyNowNs();
-    {
-        QMutexLocker lock(&mutex_);
-        const QString key = QString("%1:ladder:%2").arg(channel).arg(guardId);
-        if (steadyNow - lastAlarmTime_.value(key, 0) < kAlarmThrottleNs)
-            return newAlarms;
-        lastAlarmTime_[key] = steadyNow;
+    const QString type = QStringLiteral("ladder_no_spotter");
+    const QString key = QString("%1:ladder:%2").arg(channel).arg(guardId);
 
-        const QString type = QStringLiteral("ladder_no_spotter");
-        AlarmRecord alarm = makeAlarmRecord(channel, det, className, timeNs, type,
-                                            ConfigManager::instance().alarmLevel(type));
-        alarm.modelVersion = ctx.modelVersion;
+    const std::optional<AlarmRecord> recorded =
+        makeWindowedAlarm(key, kAlarmThrottleNs, channel, det, className,
+                          ctx, timeNs, type);
+    if (!recorded)
+        return newAlarms;
 
-        qDebug() << "AlarmManager: Creating ladder guard alarm - id:" << alarm.id
-                 << "channel:" << alarm.channel
-                 << "guard:" << guardId
-                 << "className:" << alarm.className;
+    AlarmRecord alarm = *recorded;
+    qDebug() << "AlarmManager: Creating ladder guard alarm - id:" << alarm.id
+             << "channel:" << alarm.channel
+             << "guard:" << guardId
+             << "className:" << alarm.className;
 
-        newAlarms.append(alarm);
-        storeDetectionDetail(channel, det, ctx.classNames, timeNs, /*slot=*/-1);
-    }
+    newAlarms.append(alarm);
     return newAlarms;
 }
 
@@ -494,26 +514,21 @@ QVector<AlarmRecord> AlarmManager::ingestFireAlarm(int channel, const object_det
 {
     QVector<AlarmRecord> newAlarms;
     const QString className = slotClassName(ctx, det.cls_id);
-    const long steadyNow = steadyNowNs();
-    {
-        QMutexLocker lock(&mutex_);
-        const QString key = QString("%1:fire").arg(channel);
-        if (steadyNow - lastAlarmTime_.value(key, 0) < kAlarmThrottleNs)
-            return newAlarms;
-        lastAlarmTime_[key] = steadyNow;
+    const QString type = QStringLiteral("fire_no_watcher");
+    const QString key = QString("%1:fire").arg(channel);
 
-        const QString type = QStringLiteral("fire_no_watcher");
-        AlarmRecord alarm = makeAlarmRecord(channel, det, className, timeNs, type,
-                                            ConfigManager::instance().alarmLevel(type));
-        alarm.modelVersion = ctx.modelVersion;
+    const std::optional<AlarmRecord> recorded =
+        makeWindowedAlarm(key, kAlarmThrottleNs, channel, det, className,
+                          ctx, timeNs, type);
+    if (!recorded)
+        return newAlarms;
 
-        qDebug() << "AlarmManager: Creating fire guard alarm - id:" << alarm.id
-                 << "channel:" << alarm.channel
-                 << "className:" << alarm.className;
+    AlarmRecord alarm = *recorded;
+    qDebug() << "AlarmManager: Creating fire guard alarm - id:" << alarm.id
+             << "channel:" << alarm.channel
+             << "className:" << alarm.className;
 
-        newAlarms.append(alarm);
-        storeDetectionDetail(channel, det, ctx.classNames, timeNs, /*slot=*/-1);
-    }
+    newAlarms.append(alarm);
     return newAlarms;
 }
 
@@ -696,7 +711,10 @@ void AlarmManager::acknowledgeAll()
     {
         QMutexLocker lock(&mutex_);
         for (auto &a : alarms_) {
-            if (a.status != "rectified" && a.status != "disposed") {
+            // false_alarm 也是终态（§3.7"终态不能回退"）：把它收进 rectified
+            // 等于撤销误报标记、污染误报统计，Pad 还会收到一帧状态倒退的 alarm_update。
+            if (a.status != "rectified" && a.status != "disposed"
+                && a.status != "false_alarm") {
                 a.status = "rectified";
                 a.updateTime = QDateTime::currentDateTime().toString(Qt::ISODate);
             }
@@ -832,9 +850,15 @@ bool AlarmManager::acknowledgeAlarmById(const QString &id)
 }
 
 // 删除单条报警（按ID）
+// 审计 P3-15：先删库再删内存。旧实现只在 RAM 命中时才动库——内存环形窗口外
+// 的老报警会"返回 false、库里那行也永远删不掉"。db 侧删 0 行无害，无条件执行。
 bool AlarmManager::removeAlarmById(const QString &id)
 {
     if (id.isEmpty()) return false;
+    if (dbInitialized_) {
+        AlarmDAO dao;
+        dao.remove(id);
+    }
     bool found = false;
     {
         QMutexLocker lock(&mutex_);
@@ -845,11 +869,6 @@ bool AlarmManager::removeAlarmById(const QString &id)
                 break;
             }
         }
-    }
-    // 从数据库删除
-    if (dbInitialized_ && found) {
-        AlarmDAO dao;
-        dao.remove(id);
     }
     return found;
 }

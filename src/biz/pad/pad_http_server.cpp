@@ -319,6 +319,17 @@ void PadHttpServer::sweepIdleSessions()
 
 padhttp::Reply PadHttpServer::dispatch(const padhttp::Request &request)
 {
+    // 浏览器来源一律 403（审计 P2-4）：局域网里任何网页都能对这台零鉴权的
+    // 写面发跨站请求（处置/误报/围栏草稿）。浏览器发这类 POST 时**必然**带
+    // http(s) Origin，而 Pad 应用要么不发 Origin、要么发 android-app://。
+    // 与 WS 面的 Origin 白名单（pad_ws_server.cpp）同一口径。
+    const QString origin = request.header(QStringLiteral("origin")).toLower();
+    if (origin.startsWith(QLatin1String("http:")) || origin.startsWith(QLatin1String("https:"))) {
+        return padhttp::replyError(403, 1002,
+                                   QString::fromUtf8("这个接口不接受浏览器来源的请求"),
+                                   QStringLiteral("origin=%1").arg(origin.left(80)));
+    }
+
     // 路径规范化：只去掉**末尾**那一个 '/'（"/api/fences/" 与 "/api/fences" 同一条路由）。
     // 不去重复中间斜杠：那是另一个问题，静默改写会让日志里的路径和真实请求不一致。
     QString path = request.path;

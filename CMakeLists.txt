@@ -110,9 +110,17 @@ find_package(SDL2)
 # ============================================================================
 # OpenCV 配置
 # ============================================================================
-# 使用项目自带的 OpenCV 4.10（交叉编译版本）
-set(OpenCV_DIR ${CMAKE_SOURCE_DIR}/3rdparty/opencv4.10/lib/cmake/opencv4)
+# 使用系统 OpenCV（本机 aarch64 实测口径）。审计 P3-5 修的是"静默"：
+# 旧版 set 了一个不存在的 3rdparty/opencv4.10 路径，回退发生时毫无痕迹。
+# 曾试过改指 3rdparty/opencv/opencv-linux-aarch64（交叉产物），实测链接被
+# 它自带的 hidden 符号 libzlib 顶死（`hidden symbol compress2 ... referenced by DSO`），
+# 所以这里默认走系统库；确需自带版时显式传 -DOpenCV_DIR=<...>/share/OpenCV，
+# 找不到配置文件的回退会当场 WARNING。
+if(NOT OpenCV_DIR)
+    message(STATUS "OpenCV_DIR 未显式指定：find_package 将按系统默认搜索（此前写死的 3rdparty/opencv4.10 路径不存在，静默回退——审计 P3-5）")
+endif()
 find_package(OpenCV REQUIRED)
+message(STATUS "OpenCV 实际来源: ${OpenCV_DIR} (版本 ${OpenCV_VERSION})")
 include_directories(${OpenCV_INCLUDE_DIRS})
 
 # ============================================================================
@@ -546,6 +554,7 @@ target_compile_definitions(test_database PRIVATE ZERO_COPY)
 add_executable(test_equipment
     tests/test_equipment.cpp
     src/biz/service/equipment_inventory_service.cpp
+    src/biz/alarm/alarm_labels.cpp
     src/biz/service/roll_call_service.cpp
     src/biz/db/business_db_manager.cpp
     src/biz/service/task_manager.cpp

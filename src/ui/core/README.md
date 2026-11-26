@@ -104,22 +104,22 @@ if (!qss.isEmpty()) {
 | T1 主操作 | 72 | 8.1 | `TOUCH_MAIN_MIN_H=54`（+2×8 padding +2×1 border）；代码里要直接给总高的场合用 `TOUCH_MAIN_H=72` | 全局 `.QPushButton/.QToolButton`、顶部导航钮、围栏工具栏钮、`theme::mainButton()` |
 | T2 输入件 | 56 | 6.3 | `TOUCH_FIELD_MIN_H=42`；代码里给非输入件（如 `QCheckBox`）抬高度用 `TOUCH_FIELD_H=56` | `QLineEdit/QComboBox/QSpinBox/QDoubleSpinBox` 及 `theme::field()`；下拉**弹层**另见下方第 4 条 `theme::makeComboTouch()` |
 | T3 表格内 | 48 | 5.4 | `TOUCH_ROW_MIN_H=30` | `详情`/`查看`/`注销`/`移除` 等行内次级钮、`theme::miniButton()` |
-| T4 图标钮 | 48x48 | 5.4 | `TOUCH_ICON_BTN` | 画面放大钮、标题栏 min/max/close、照片删除 × |
+| T4 图标钮 | 64x64 | 7.2 | `TOUCH_ICON_BTN` | 画面放大钮、标题栏 min/max/close、照片删除 ×（P0 批次 48→64） |
 | 指示器 | 40x40 | 4.5 | — | `QCheckBox/QRadioButton::indicator`（Qt 里 indicator 尺寸**就是**命中区，只能真放大） |
 | 步进钮 | 宽 44 | — | — | `::up-button/::down-button`（原 10px 指肚按不到） |
 | 滚动条 | 厚 26 | 2.9 | — | `QScrollBar`（原 12px 且无翻页钮） |
 
-**T1 与 T3 的判据只有一条：这个按钮在不在表格行里。** 行高 56，行内钮必须 T3（48）才不被行边界裁掉；
+**T1 与 T3 的判据只有一条：这个按钮在不在表格行里。** P0 批次行高 72，行内钮走 T3 才不被行边界裁掉；
 页面上独立的一级动作（保存/连接/导入/删除选中/弹窗关闭）用 T3 实测只有 5.4mm，低于 6mm 下限。
 2026-11-01 板端探针把这条混用的代价照了出来：设置页 10 处页级钮全是 `88x48`。
 `mainButton()` 与 `miniButton()` 的 padding 同值，只差 `min-height`，换档时横向留白不变。
 
 五条容易踩的口径，都是这一轮量出来的：
-1. **字号基本不动**。全局正文仍是 `font-size:16px`（css 尾部），唯一上调的一档是导航 `FS_NAV_TOUCH=18`——
+1. **字号基线已整体上调**（2026-11-26 全局可读性批次）。现状基线：全局基础字号由 `main.cpp` 的 `QtHelper::setFont(24)` 定为 24px，字阶见 `theme.h`（20 角标 / 21 提示 / 22 导航 / 24 正文 / 26 卡片 / 34 页面 / 40 KPI，`FS_NAV_TOUCH=26`）——
    因为导航钮去掉了 icon，横向纵向都腾出了空间。"按钮小"的解法是长命中区，不是长字号；
    动字号必然截字，本轮用探针验过 5 个页面 626 个可见控件 0 截字才收工。
 2. **表格行高 CSS 管不到**。`QTableView::item{padding}` 不改行高，行高由 `verticalHeader()` 的
-   default section size 决定，只能在代码里 `setDefaultSectionSize(theme::TOUCH_TABLE_ROW)`（56px）。
+   default section size 决定，只能在代码里 `setDefaultSectionSize(theme::TOUCH_TABLE_ROW)`（P0 批次为 72px）。
 3. **皮肤层会被内联样式打穿**。`theme::field()/miniButton()/chip()` 是全仓 300 余处内联 QSS 的集中生成器，
    只改 css 不改它们等于没改；反过来，凡是固定宽 `setFixedSize` 的按钮在新 padding 下会截字，
    该轮把角色钮等处的固定宽换成了 `setMinimumHeight` + `setMinimumSize`。

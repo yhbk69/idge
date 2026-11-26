@@ -212,15 +212,13 @@ void StreamEditorDialog::buildUi()
     inputFormatCombo_ = new QComboBox;
     inputFormatCombo_->setMinimumHeight(theme::TOUCH_FIELD_H);
     theme::makeComboTouch(inputFormatCombo_);
-    // NOTE(疑似缺陷，交回维护者定夺，本行只加注释不改代码): 这里想表达的是"空串那档
-    // 显示成『三档协商』"，但 kInputFormats 的每一项都是**非空指针指向空串**，
-    // `f ? ... : tr("三档协商")` 的假分支永远走不到 ⇒ 第一项显示为空（选中它时界面上
-    // 是一片空白，data 仍是空串=不指定，功能没坏但看不出自己选的是什么）。
-    // 上面的类型档用的是另一条写法（先填有值项、再 insertItem(0,"(自动判型)")），
-    // 那条是对的；若要修，按类型的写法改这里，别动 data。
+    // 空串档按**内容**判（审计 P3-2）：kInputFormats 每项都是非空指针指向空串，
+    // 旧写法 `f ? ... : ...` 的假分支永不可达，第一项显示成一片空白。data 保持
+    // 空串=不指定，只换显示文案。
     for (const char *f : kInputFormats) {
-        inputFormatCombo_->addItem(f ? QString::fromLatin1(f) : QStringLiteral("三档协商"),
-                                   QString::fromLatin1(f));
+        const QString data = QString::fromLatin1(f);
+        inputFormatCombo_->addItem(data.isEmpty() ? QStringLiteral("自动（三档协商）") : data,
+                                   data);
     }
     form->addRow(QStringLiteral("输入格式"), inputFormatCombo_);
 

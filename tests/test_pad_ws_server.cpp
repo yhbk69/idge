@@ -5,40 +5,35 @@
 // 不用 Qt5::Test（板端没装），收发节奏靠"等到第 N 帧或超时"的事件循环判据。
 //
 // 为什么值得单独钉：§12.1 的十条验收全是"对端行为"，纸面实现最容易在这儿翻车——
-//   · hello_ack 迟于 5 秒 = Pad 直接判协议不兼容；
 //   · 未知 type 崩掉 = 现场一个对端版本差就把整机搞挂；
 //   · sync_result 省略 alarms 键（而不是给 []）会让 Pad 保留旧缓存、看起来"补漏成功"；
 //   · Origin 不判 = 局域网里任何网页的 JS 都能连进来收报警、按 taskId 拉历史。
 //
-// 覆盖十七条契约：
+// 覆盖契约（2026-11-25 起按 edge-pad-v1.md 2026-11-04 版：**无 hello 握手**）：
 //   1) 端口占用/重复 start 的幂等（第二次 start 直接 true，不把已连的 Pad 踢掉）
-//   2) hello → hello_ack：serverTime 带偏移、protocolVersion=1、capabilities 只有 alarm、
-//      detectionBoxes 恒 false（v1 硬要求）
-//   3) protocolVersion 不匹配 → hello_ack 带 code=1001 且连接被关闭
-//   4) ping → pong，pong 带 type/ts/code/message（§3.2 服务端消息必须带 code，P3-1 修正）
-//   5) sync_request（带 taskId）→ **恰好一个** sync_result，含 alarms:[] 与 cursor 两个键
-//   6) sync_result 的 alarms 是数组而不是缺键（缺键对端=保留旧缓存）
-//   7) 数据库未初始化时不崩、返回空数组 + 回显请求游标
-//   8) 未知 type → error 2001（code/message 在信封层，data.detail 带上那个 type）
-//   9) alarm_ack **不回复**（用"紧接着的 ping 的 pong 是下一帧"来证明中间没有插话）
-//  10) AlarmManager 发 alarmGenerated → 连接上收到 type=alarm 的完整快照
-//  11) 没有媒体底址时 alarm 顶层 evidenceSnapshotUrl 是空串（键按 §13.2.1 必填，但不臆造地址）
-//  12) 配置 device_id 留空时 hello_ack 仍带必填 deviceId（口径 A17）
-//  13) hello 缺 deviceId/token/clientVersion → error 2001 且**不关连接**，补齐后同一条连接
-//      还能握手成功（P3-2：参数错与版本不兼容必须分开判，混了就等于给对端假方向）
-//  14) sync_request 的 taskId 为空 → error 2001，不再返回所有计划的报警（P3-3，§13.1.5 必填）
-//  15) Origin 白名单：http(s):// 的浏览器页被拒（连不上、不计入 clients_），
+//   2) ping → pong，pong 带 type/ts/code/message（§3.2 服务端消息必须带 code，P3-1 修正）
+//   3) sync_request（带 taskId）→ **恰好一个** sync_result，含 alarms:[] 与 cursor 两个键
+//   4) sync_result 的 alarms 是数组而不是缺键（缺键对端=保留旧缓存）
+//   5) 数据库未初始化时不崩、返回空数组 + 回显请求游标
+//   6) 未知 type → error 2001（code/message 在信封层，data.detail 带上那个 type）
+//   7) alarm_ack **不回复**（用"紧接着的 ping 的 pong 是下一帧"来证明中间没有插话）
+//   8) AlarmManager 发 alarmGenerated → 连接上收到 type=alarm 的完整快照
+//   9) 没有媒体底址时 alarm 顶层 evidenceSnapshotUrl 是空串（键按 §13.2.1 必填，但不臆造地址）
+//  10) 旧客户端发 hello → 按未知 type 回 error 2001，**不关连接**，同一条连接后续消息照常
+//      （edge-pad-v1.md 2026-11-04 删除 hello/hello_ack；审计 P2-6 把残留实装摘掉）
+//  11) sync_request 的 taskId 为空 → error 2001，不再返回所有计划的报警（P3-3，§13.1.5 必填）
+//  12) Origin 白名单：http(s):// 的浏览器页被拒（连不上、不计入 clients_），
 //      空 Origin 与 android-app://* 放行（P2-3）
-//  16) 确认/误报 → 立刻推一帧 alarm_update，带 alarmId/status/readAt/updatedAt
+//  13) 确认/误报 → 立刻推一帧 alarm_update，带 alarmId/status/readAt/updatedAt
 //      （P1-1：以前 pushAlarmUpdate 零调用方，Pad 那条只能等重连才拉平）
-//  17) 片段落盘 → **只推 alarm_update**（不再是重发整条 alarm）：有底址时带 clipUrl，
+//  14) 片段落盘 → **只推 alarm_update**（不再是重发整条 alarm）：有底址时带 clipUrl，
 //      没底址时缺键而不是 null（2026-11-05 现场流程）
 //
 // 仓库根运行：./build/build_rk3588_linux/test_pad_ws_server，rc 0=PASS 1=FAIL
 // ============================================================================
 
 #include "pad_ws_server.h"
-#include "pad_wire.h"      // defaultDeviceId()：契约 12 要比对派生值
+#include "pad_wire.h"      // 出站信封组装口径与线上帧一致，改动前先对照
 #include "alarm_manager.h"
 #include "database_manager.h"
 #include "alarm_dao.h"
@@ -229,43 +224,15 @@ try {
         check(!pad::PadWsServer::instance().start(bad, &err3), "端口 0 要判失败而不是默认乱起");
     }
 
-    // ── 2/4/5/8/9/10/11：一条正常连接走完消息面 ─────────────────────────────
+    // ── 2/3/6/7/8/9：一条正常连接走完消息面（无握手，连上直接发）─────────────
     {
         QWebSocket *socket = connectTo(kPort);
         Recorder recorder(socket);
 
-        // hello
-        QJsonObject helloData;
-        helloData.insert(QStringLiteral("deviceId"), QStringLiteral("Redmi Pad 2 Pro"));
-        helloData.insert(QStringLiteral("token"), QString());
-        helloData.insert(QStringLiteral("clientVersion"), QStringLiteral("1.0.0"));
-        helloData.insert(QStringLiteral("protocolVersion"), 1);
-        check(sendJson(socket, envelopeOf(QStringLiteral("hello"), helloData)).isEmpty(),
-              "hello 发送失败");
-        check(recorder.waitFor(1) >= 1, "5 秒内要收到 hello_ack（超时 Pad 会判协议不兼容）");
-        const QJsonObject ack = recorder.lastOfType(QStringLiteral("hello_ack"));
-        check(ack.value(QLatin1String("code")).toInt() == 0, "hello_ack 的 code 应为 0");
-        const QJsonObject ackData = ack.value(QLatin1String("data")).toObject();
-        check(ackData.value(QLatin1String("protocolVersion")).toInt() == 1,
-              "hello_ack 要回显 protocolVersion=1");
-        check(ackData.value(QLatin1String("serverTime")).toString().contains(QLatin1Char('+')),
-              "serverTime 必须带时区偏移（Pad 用它校时钟）");
-        check(ackData.value(QLatin1String("deviceId")).toString() == QLatin1String("EDGE-TEST-01"),
-              "配置里的 device_id 要出现在 hello_ack");
-        const QJsonObject caps = ackData.value(QLatin1String("capabilities")).toObject();
-        check(caps.size() == 1 && caps.contains(QLatin1String("alarm")),
-              "capabilities 只声明 alarm（§3.5：非报警能力放 /api/health）");
-        const QJsonObject alarmCap = caps.value(QLatin1String("alarm")).toObject();
-        check(alarmCap.value(QLatin1String("detectionBoxes")).toBool() == false,
-              "detectionBoxes 必须是 false（v1 硬要求）");
-        check(alarmCap.value(QLatin1String("push")).toBool() == true, "push 为真");
-        check(alarmCap.value(QLatin1String("evidenceUrl")).toBool() == false,
-              "没配媒体底址时 evidenceUrl 要据实报 false");
-
         // ping → pong
         check(sendJson(socket, envelopeOf(QStringLiteral("ping"), QJsonObject())).isEmpty(),
               "ping 发送失败");
-        check(recorder.waitFor(2) >= 2, "30 秒内要回 pong（这里用 2 秒上限）");
+        check(recorder.waitFor(1) >= 1, "2 秒内要回 pong");
         const QJsonObject pong = recorder.lastOfType(QStringLiteral("pong"));
         // P3-1（2026-11-03 修）：§3.2 要求服务端→Pad 的消息必须带 code/message，pong 不例外。
         // 这条以前钉的是"pong 不必塞 code"——那是把偏离钉成契约。
@@ -360,67 +327,34 @@ try {
         QCoreApplication::processEvents();
     }
 
-    // ── 3：协议版本不兼容 → code=1001 且被关闭 ───────────────────────────────
+    // ── 10：旧客户端的 hello → 按未知 type 回 2001，且不关连接（审计 P2-6）────
+    // edge-pad-v1.md（2026-11-04）删除了 hello/hello_ack：本机不再实装握手，
+    // 收到 hello 与收到任何未知类型同判——回 error 2001、连接保留，其余消息面照常。
     {
         QWebSocket *socket = connectTo(kPort);
         Recorder recorder(socket);
         QJsonObject helloData;
-        // 必填项齐全，只把 protocolVersion 改坏——否则会被 P3-2 的参数检查先拦掉，
-        // 测不到"版本不兼容"这条分支（那条分支的判据在参数检查之后）。
         helloData.insert(QStringLiteral("deviceId"), QStringLiteral("Old Pad"));
         helloData.insert(QStringLiteral("token"), QString());
-        helloData.insert(QStringLiteral("clientVersion"), QStringLiteral("0.9.0"));
-        helloData.insert(QStringLiteral("protocolVersion"), 2);
+        helloData.insert(QStringLiteral("clientVersion"), QStringLiteral("1.0.0"));
+        helloData.insert(QStringLiteral("protocolVersion"), 2);   // 旧版还会带版本，一律按未知处理
         check(sendJson(socket, envelopeOf(QStringLiteral("hello"), helloData)).isEmpty(),
-              "hello(v2) 发送失败");
-        check(recorder.waitFor(1) >= 1, "版本不兼容也要先回一帧再关闭");
-        const QJsonObject ack = recorder.lastOfType(QStringLiteral("hello_ack"));
-        check(ack.value(QLatin1String("code")).toInt() == 1001,
-              "protocolVersion 不匹配 → hello_ack 带 code=1001（§3.5）");
-
-        QElapsedTimer clock;
-        clock.start();
-        while (socket->state() != QAbstractSocket::UnconnectedState && clock.elapsed() < 2000) {
-            QCoreApplication::processEvents();
-        }
-        check(socket->state() == QAbstractSocket::UnconnectedState, "不兼容的连接要被关闭");
-        socket->deleteLater();
-        QCoreApplication::processEvents();
-    }
-
-    // ── 13：hello 缺必填项 → error 2001，且不关连接（P3-2）──────────────────
-    {
-        QWebSocket *socket = connectTo(kPort);
-        Recorder recorder(socket);
-        QJsonObject broken;
-        broken.insert(QStringLiteral("protocolVersion"), 1);   // 只有版本，其余全缺
-        check(sendJson(socket, envelopeOf(QStringLiteral("hello"), broken)).isEmpty(),
-              "缺字段的 hello 发送失败");
-        check(recorder.waitFor(1) >= 1, "缺必填项要回 error");
+              "hello 发送失败");
+        check(recorder.waitFor(1) >= 1, "hello 要回一帧 error 2001");
         const QJsonObject err = recorder.lastOfType(QStringLiteral("error"));
         check(err.value(QLatin1String("code")).toInt() == 2001,
-              "缺必填项是 2001（§2.6），不是 1001——两个判据不能混");
-        check(err.value(QLatin1String("data")).toObject()
-                  .value(QLatin1String("detail")).toString().contains(QStringLiteral("deviceId")),
-              "detail 要点名缺的是哪个键");
-        // 参数错**不关连接**：补齐后重发 hello 应当还能握手成功
-        QJsonObject full;
-        full.insert(QStringLiteral("deviceId"), QStringLiteral("Redmi Pad 2 Pro"));
-        full.insert(QStringLiteral("token"), QString());
-        full.insert(QStringLiteral("clientVersion"), QStringLiteral("1.0.0"));
-        full.insert(QStringLiteral("protocolVersion"), 1);
-        check(sendJson(socket, envelopeOf(QStringLiteral("hello"), full)).isEmpty(),
-              "补全后的 hello 发送失败");
-        check(recorder.waitFor(2) >= 2, "同一条连接补齐参数后要能握手");
-        check(recorder.lastOfType(QStringLiteral("hello_ack"))
-                  .value(QLatin1String("code")).toInt() == 0,
-              "第二条 hello 应拿到 code=0 的 hello_ack");
-        check(socket->state() == QAbstractSocket::ConnectedState, "参数错误不该关连接");
+              "hello 按未知 type 判 2001（协议 2026-11-04 修订：不握手、不关闭）");
+        check(socket->state() == QAbstractSocket::ConnectedState,
+              "收到 hello 不该关连接（旧客户端还能用其余消息面）");
+        // 同一条连接随后照常服务：ping → pong
+        check(sendJson(socket, envelopeOf(QStringLiteral("ping"), QJsonObject())).isEmpty(),
+              "hello 之后的 ping 发送失败");
+        check(recorder.waitFor(2) >= 2, "hello 之后同一条连接要能正常收 pong");
         socket->close();
         QCoreApplication::processEvents();
     }
 
-    // ── 14：sync_request 空 taskId → error 2001（P3-3）───────────────────────
+    // ── 11：sync_request 空 taskId → error 2001（P3-3）───────────────────────
     {
         QWebSocket *socket = connectTo(kPort);
         Recorder recorder(socket);
@@ -649,37 +583,13 @@ try {
           qPrintable(QStringLiteral("stop 后应能再 start：") + reopenErr));
     pad::PadWsServer::instance().stop();
 
-    // ── 12：device_id 留空也要出必填的 deviceId（口径 A17，报告 P2-1 的半条）──
-    {
-        pad::ServerConfig autoId = cfg;
-        autoId.deviceId.clear();
-        autoId.port = static_cast<quint16>(kPort + 1);
-        QString err;
-        check(pad::PadWsServer::instance().start(autoId, &err),
-              qPrintable(QStringLiteral("空 device_id 也要能起服务：") + err));
-
-        const QJsonObject ackData = pad::PadWsServer::instance().helloAckData();
-        const QString id = ackData.value(QLatin1String("deviceId")).toString();
-        check(ackData.contains(QLatin1String("deviceId")) && !id.isEmpty(),
-              "§13.1.3 的 deviceId 是必填：配置留空也必须插一个值，不能整键省略");
-        check(id == pad::defaultDeviceId(), "空配置时 hello_ack 用的就是派生值");
-        check(ackData.value(QLatin1String("capabilities")).toObject()
-                  .value(QLatin1String("alarm")).toObject()
-                  .value(QLatin1String("detectionBoxes")).toBool() == false,
-              "派生分支没动 capabilities");
-
-        pad::PadWsServer::instance().stop();
-    }
-
-    std::cout << "pad ws server contracts passed: idempotent start / hello_ack shape "
-                 "(detectionBoxes=false, serverTime with offset) / 1001 + close on version "
-                 "mismatch / pong carries code+message / exactly one sync_result with "
-                 "alarms+cursor / error 2001 on unknown type / alarm_ack gets no reply / "
+    std::cout << "pad ws server contracts passed: idempotent start / pong carries code+message "
+                 "/ exactly one sync_result with alarms+cursor / error 2001 on unknown type "
+                 "/ legacy hello -> 2001 without closing / alarm_ack gets no reply / "
                  "alarmGenerated broadcasts a full snapshot / no media base url means no "
-                 "evidence url / empty device_id still yields the required deviceId / "
-                 "hello missing required fields -> 2001 without closing / "
-                 "empty taskId rejected with 2001 / origin allow-list (browser rejected, "
-                 "empty + android-app accepted) / ack + false-positive both push alarm_update\n";
+                 "evidence url / empty taskId rejected with 2001 / origin allow-list "
+                 "(browser rejected, empty + android-app accepted) / ack + false-positive "
+                 "both push alarm_update / clip attach pushes update only\n";
     return 0;
 } catch (const std::exception &e) {
     std::cerr << "FAIL: " << e.what() << '\n';

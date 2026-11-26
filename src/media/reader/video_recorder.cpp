@@ -121,7 +121,15 @@ bool VideoRecorder::openEncoder(const char *name)
 bool VideoRecorder::init(int width, int height)
 {
     if (initialized_) {
-        return true;
+        if (width == width_ && height == height_) {
+            return true;
+        }
+        // 重连后分辨率变了必须重建（审计 P2-15）：旧实现直接 return true，
+        // encodeFrame 里 w!=width_ 静默 return，录制从此无声死亡，
+        // 而 RTSP 直播源却按新尺寸建着，参数与码流不符。
+        qInfo() << "VideoRecorder: 分辨率变化" << width_ << "x" << height_
+                << "→" << width << "x" << height << "，重建编码器";
+        releaseEncoder();
     }
     if (width <= 0 || height <= 0) {
         qWarning() << "VideoRecorder: invalid size" << width << "x" << height;
@@ -424,6 +432,7 @@ bool VideoRecorder::dumpAnnexB(const QString &filePath, qint64 center_ms,
         if (written < 0) {
             qWarning() << "VideoRecorder: write failed" << filePath << f.errorString();
             f.close();
+            QFile::remove(filePath);   // 与注释"不留残档"对齐（审计 P3-5）
             return false;
         }
         bytes += written;
@@ -513,6 +522,7 @@ bool VideoRecorder::dumpMp4(const QString &filePath, qint64 center_ms,
         const qint64 baseWallMs = window.front().wall_ms;
         qint64 lastOutPts = -1;
         int index = 0;
+        bool wroteAll = true;
         for (const BufferedPacket &bp : window) {
             qint64 outPts = (bp.wall_ms - baseWallMs) * frameBase.den / 1000;
             if (outPts <= lastOutPts) {
@@ -533,12 +543,26 @@ bool VideoRecorder::dumpMp4(const QString &filePath, qint64 center_ms,
             ++index;
             if (ret < 0) {
                 qWarning() << "VideoRecorder: write packet failed at" << index << "ret =" << ret;
+                wroteAll = false;
                 break;
             }
         }
 
-        av_write_trailer(fmtCtx);
-        ok = true;
+        // 写包失败（磁盘满最常见）不能照样 trailer+ok（审计 P2-16）：
+        // 截断的 MP4 会被 ClipWriter 当成功回填进 alarms.video_path，
+        // Pad/详情框拿到一个放不出来的"证据"。失败=返回 false，出口统一删残档。
+        // 审计 P1-5（原报告）：trailer 自身也要判——moov 原样写盘正是它在做，
+        // 磁盘满时它失败，包虽写全了文件依旧放不出来。
+        if (wroteAll) {
+            const int tr = av_write_trailer(fmtCtx);
+            if (tr < 0) {
+                char trBuf[128];
+                av_strerror(tr, trBuf, sizeof(trBuf));
+                qWarning() << "VideoRecorder: write trailer failed:" << trBuf;
+            }
+            wroteAll = (tr >= 0);
+        }
+        ok = wroteAll;
     } while (false);
 
     if (pkt) {
@@ -553,6 +577,8 @@ bool VideoRecorder::dumpMp4(const QString &filePath, qint64 center_ms,
         qInfo() << "VideoRecorder: MP4" << filePath
                 << static_cast<int>(window.size()) << "pkts"
                 << (window.back().wall_ms - window.front().wall_ms) / 1000.0 << "s";
+    } else {
+        QFile::remove(filePath);   // 半截文件不留（含 header 阶段失败已 avio_open 的情况）
     }
     return ok;
 }

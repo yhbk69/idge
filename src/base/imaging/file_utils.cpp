@@ -12,6 +12,11 @@
 // ============================================================================
 int read_data_from_file(const char *path, char **out_data)
 {
+    // 失败路径也必须写空 out_data：调用方多以 *out_data==NULL 判失败，
+    // 不写的话栈上指针是随机值，判空挡不住野指针进 rknn_init（审计 P0-1）。
+    if (out_data) {
+        *out_data = NULL;
+    }
     FILE *fp = fopen(path, "rb");
     if(fp == NULL) {
         printf("fopen %s fail!\n", path);
@@ -24,6 +29,11 @@ int read_data_from_file(const char *path, char **out_data)
 
     // 分配内存（+1用于存放字符串结束符）
     char *data = (char *)malloc(file_size+1);
+    if (data == NULL) {
+        printf("malloc %d bytes fail!\n", file_size + 1);
+        fclose(fp);
+        return -1;
+    }
     data[file_size] = 0;
 
     // 回到文件开头并读取全部数据

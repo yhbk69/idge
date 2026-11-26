@@ -120,7 +120,7 @@ private:
     // 本次现拍但没提交的照片从盘上删掉，删完清空列表。
     void discardUnsubmittedPhotos();
     // 右上那一格：封面（默认）/ 播放画面两层，点封面才起第二路解码。
-    void setupVideoPane(QHBoxLayout *topRow);
+    void setupVideoPane(QVBoxLayout *mediaCol);
     // 能播的那份是同名 .mp4（库里 video_path 存的是 Annex-B 裸流，浏览器和 Qt 都放不了）。
     // 不存在/没回填 → 空串，封面就显示"未生成/已清理"并且点了没反应。
     QString playableClipPath() const;

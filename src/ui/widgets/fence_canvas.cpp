@@ -31,8 +31,10 @@
 namespace geofence {
 namespace {
 
-// 锚点命中半径（widget 像素）。12px 是手指能稳定点中、又不至于"点旁边就动"的折中。
-constexpr double kAnchorHitRadius = 12.0;
+// 锚点命中半径（widget 像素）。触屏命中目标按本项目口径 ≥40px 直径
+// （审计 P2-21：12px 半径在 226PPI 屏上只有 2.7mm，戴手套点不中）。
+// 只放大命中区，视觉锚点尺寸不变。
+constexpr double kAnchorHitRadius = 20.0;
 // 矩形绘制的最小尺寸（widget 像素）。防误触：轻点不该落一个零面积区域。
 constexpr double kMinRectPixels = 3.0;
 // "单击"与"拖动"的分界（widget 像素）：Edit 态空白处按下到松手位移不超过它
@@ -611,13 +613,15 @@ void FenceCanvas::drawRegion(QPainter &painter, const PadRegion &region, int ind
     centroid /= widgetPoints.size();
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(0, 0, 0, 190));
-    painter.drawEllipse(centroid, 7, 7);
+    // 触屏小屏可读性（审计 P3-2）：编号圆盘 7px→9px、字 11px→14px，
+    // 226PPI 下约 1.1mm 字高抬到 1.5mm，两位数也不顶出圆盘。
+    painter.drawEllipse(centroid, 9, 9);
     QFont labelFont = painter.font();
-    labelFont.setPixelSize(11);
+    labelFont.setPixelSize(14);
     labelFont.setBold(true);
     painter.setFont(labelFont);
     painter.setPen(color.lighter(170));
-    painter.drawText(QRectF(centroid.x() - 7, centroid.y() - 7, 14, 14),
+    painter.drawText(QRectF(centroid.x() - 9, centroid.y() - 9, 18, 18),
                      Qt::AlignCenter, QString::number(index + 1));
 }
 
@@ -625,7 +629,7 @@ void FenceCanvas::drawAnchors(QPainter &painter)
 {
     const QRect canvas = contentRect();
     QFont numFont = painter.font();
-    numFont.setPixelSize(10);
+    numFont.setPixelSize(14);   // P3-2：10px 在 226PPI 屏上看不清，抬到 14（锚点序号是两位数，盘同步加大）
     numFont.setBold(true);
     for (int r = 0; r < regions_.size(); ++r) {
         const QColor color = ruleColor(regions_.at(r).ruleType);
@@ -637,13 +641,13 @@ void FenceCanvas::drawAnchors(QPainter &painter)
             painter.drawEllipse(points.at(v), hot ? 6 : 4.5, hot ? 6 : 4.5);
             // 顶点序号 = 存储点序（RECT 为 左上1→右上2→右下3→左下4），
             // 拖锚点时能对上号；黑底白字小圆盘，与区域编号同款。
-            const QPointF label = points.at(v) + QPointF(10, -10);
+            const QPointF label = points.at(v) + QPointF(13, -13);
             painter.setPen(Qt::NoPen);
             painter.setBrush(QColor(0, 0, 0, 190));
-            painter.drawEllipse(label, 7, 7);
+            painter.drawEllipse(label, 9, 9);
             painter.setFont(numFont);
             painter.setPen(Qt::white);
-            painter.drawText(QRectF(label.x() - 7, label.y() - 7, 14, 14),
+            painter.drawText(QRectF(label.x() - 9, label.y() - 9, 18, 18),
                              Qt::AlignCenter, QString::number(v + 1));
         }
     }
@@ -685,20 +689,20 @@ void FenceCanvas::drawTempPolygon(QPainter &painter)
     // 顶点圆点加大到 6px 并描白边：暗背景上 4px 纯色点几乎看不见。
     // 每个点带序号（落笔顺序 = 存储点序），与区域编号圆盘同款黑底白字。
     QFont numFont = painter.font();
-    numFont.setPixelSize(11);
+    numFont.setPixelSize(14);   // P3-2：与锚点/编号圆盘同档
     numFont.setBold(true);
     for (int i = 0; i < polyPoints_.size(); ++i) {
         const QPointF &point = polyPoints_.at(i);
         painter.setPen(QPen(Qt::white, 1));
         painter.setBrush(QColor(color.red(), color.green(), color.blue(), 200));
         painter.drawEllipse(point, 6, 6);
-        const QPointF label = point + QPointF(11, -11);
+        const QPointF label = point + QPointF(13, -13);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(0, 0, 0, 190));
-        painter.drawEllipse(label, 8, 8);
+        painter.drawEllipse(label, 9, 9);
         painter.setFont(numFont);
         painter.setPen(Qt::white);
-        painter.drawText(QRectF(label.x() - 8, label.y() - 8, 16, 16),
+        painter.drawText(QRectF(label.x() - 9, label.y() - 9, 18, 18),
                          Qt::AlignCenter, QString::number(i + 1));
     }
 }

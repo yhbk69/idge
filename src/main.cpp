@@ -26,6 +26,10 @@
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/signal.h>
+#include <sys/stat.h>   // mkdir（崩溃落盘 data/logs）
+#include <fcntl.h>      // open（崩溃栈写入 crash.log）
+#include <execinfo.h>   // backtrace / backtrace_symbols_fd（审计 P2-25）
+#include <cerrno>
 #include <algorithm>
 #include <map>
 #include <thread>
@@ -53,12 +57,57 @@
 // 收到信号后设置标志位，让主循环优雅退出
 // ============================================================================
 static volatile sig_atomic_t g_shutdownRequested = 0;
+static volatile sig_atomic_t g_shutdownSignal = 0;
 
+// 审计 P2-25：handler 内不得调用 qInfo——Qt 日志要走互斥锁和堆分配，
+// 信号恰好打断持锁线程时直接死锁在退出前。这里只置 async-signal-safe
+// 的标志位，"收到退出信号"的日志由 shutdownCheckTimer（主线程）补打。
 static void signalHandler(int signum)
 {
-    Q_UNUSED(signum);
+    g_shutdownSignal = signum;
     g_shutdownRequested = 1;
-    qInfo() << "Shutdown signal received, cleaning up...";
+}
+
+// 崩溃现场（审计 P2-25：全工程原先无任何崩溃信号捕获）：
+// backtrace_symbols_fd 直写 fd，不经 mallocprintf，是 backtrace 系列里唯一
+// async-signal-safe 的输出路径；另附纯十进制 PC 列表，离线
+// `addr2line -e ./idge 0x... 0x...` 可还原源码行（symbols_fd 行在 PIE 下可能 demangle 失败）。
+static void crashHandler(int signum)
+{
+    static const char kMsg[] = "\n[idge] fatal signal, backtrace:\n";
+    static const char kHex[] = "0123456789abcdef";
+    (void)!write(STDERR_FILENO, kMsg, sizeof(kMsg) - 1);
+
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, n, STDERR_FILENO);
+    for (int i = 0; i < n; ++i) {
+        unsigned long pc = (unsigned long)frames[i];
+        char buf[18] = {"0x"};
+        for (int k = 0; k < 16; ++k) buf[2 + k] = kHex[(pc >> ((15 - k) * 4)) & 0xF];
+        buf[17] = '\n';
+        (void)!write(STDERR_FILENO, buf, sizeof(buf));
+    }
+
+    const char *dir = "data/logs";
+    if (mkdir(dir, 0755) == 0 || errno == EEXIST) {
+        const char *path = "data/logs/crash.log";
+        int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            static const char kTag[] = "sig ";
+            (void)!write(fd, kTag, sizeof(kTag) - 1);
+            char num[4];
+            int len = 0;
+            int v = signum;
+            do { num[len++] = (char)('0' + v % 10); v /= 10; } while (v);
+            for (int k = len - 1; k >= 0; --k) (void)!write(fd, &num[k], 1);
+            (void)!write(fd, kMsg, sizeof(kMsg) - 1);
+            backtrace_symbols_fd(frames, n, fd);
+            close(fd);
+        }
+    }
+
+    _exit(128 + signum);  // 不回默认 handler：避免媒体线程再触发一次二次崩溃刷屏
 }
 
 // ============================================================================
@@ -101,7 +150,7 @@ int main(int argc, char *argv[])
     AppInit::Instance()->start();
 
     // 设置字体和编码
-    QtHelper::setFont(16);  // 统一基础字号 16px（字阶：12角标/13提示/14导航/16正文/18卡片标题/22页面标题/30大数字）
+    QtHelper::setFont(24);  // 统一基础字号 24px（字阶：20角标/21提示/22导航/24正文/26卡片标题/34页面标题/40大数字）
     QtHelper::setCode();
 
     // Qt 自带控件的内置文案汉化（文件对话框的 Look in / File name / Files of type
@@ -144,6 +193,10 @@ int main(int argc, char *argv[])
     // 注册信号处理（优雅关闭）
     signal(SIGTERM, signalHandler);  // kill 命令
     signal(SIGINT, signalHandler);   // Ctrl+C
+    // 崩溃信号：只留现场再退出，不试图"带病续跑"（审计 P2-25）
+    signal(SIGSEGV, crashHandler);
+    signal(SIGABRT, crashHandler);
+    signal(SIGBUS, crashHandler);
 
     // 主窗口收进内层作用域：退出事件循环后先析构窗口（连带停掉 4 路解码线程），
     // 再进入程序末尾清理。这一段整体包在一个作用域里，不要往外挪。
@@ -152,31 +205,51 @@ int main(int argc, char *argv[])
     frmMain w;
 
     // 定时备份数据库（每天凌晨 3 点）
-    // 使用 QTimer 定期检查是否需要备份
+    // 审计 P3-20 两处修正：
+    //  1) 旧判据 hour==3 && minute==0 的窗口只有一分钟——QtTimer 在负载下漂移
+    //     很容易整跳过去，当天就 no backup；改为"过了 3 点且今日未备"即补。
+    //  2) 启动不再无条件备份覆盖当日文件：库已损坏时（如 P1-9 修复前的半截写），
+    //     开机一备份就把昨天以前存的好备份盖掉。启动仅在今日无备份时补一份。
+    static QDate s_lastBackupDate;
     QTimer backupTimer;
     QObject::connect(&backupTimer, &QTimer::timeout, []() {
-        QDateTime now = QDateTime::currentDateTime();
-        // 每天凌晨 3 点执行备份
-        if (now.time().hour() == 3 && now.time().minute() == 0) {
-            QString backupPath = RuntimePaths::backupFile(now.toString("yyyyMMdd"));
-            if (DatabaseManager::instance().backup(backupPath)) {
-                qInfo() << "Daily backup completed:" << backupPath;
-            }
+        const QDateTime now = QDateTime::currentDateTime();
+        if (s_lastBackupDate == now.date() || now.time().hour() < 3) return;
+        const QString backupPath = RuntimePaths::backupFile(now.toString("yyyyMMdd"));
+        if (DatabaseManager::instance().backup(backupPath)) {
+            s_lastBackupDate = now.date();
+            qInfo() << "Daily backup completed:" << backupPath;
         }
     });
     backupTimer.start(60000);  // 每分钟检查一次
 
-    // 启动时立即执行一次备份（确保有备份）
+    // 启动时补一次备份（仅当今日还没有：既保住旧备份，又保证开机留痕）
     {
-        QString backupPath = RuntimePaths::backupFile(
-            QDateTime::currentDateTime().toString("yyyyMMdd"));
-        DatabaseManager::instance().backup(backupPath);
+        const QDateTime now = QDateTime::currentDateTime();
+        const QString backupPath = RuntimePaths::backupFile(now.toString("yyyyMMdd"));
+        if (!QFileInfo::exists(backupPath) &&
+            DatabaseManager::instance().backup(backupPath)) {
+            s_lastBackupDate = now.date();
+            qInfo() << "Startup backup completed:" << backupPath;
+        }
     }
 
+    // 报警数据/媒体保留策略（审计 P1-5）：此前只有 exec() 返回后的那一次调用，
+    // 而 4GB 媒体闸门的注释自述"报警密集一天就能写几十 GB"——长期不重启的现场
+    // 永远轮不到清理，断电/kill 场景更是。启动先清一次，此后每小时一次。
+    AlarmManager::instance().cleanOldData(30);
+    QTimer mediaCleanupTimer;
+    QObject::connect(&mediaCleanupTimer, &QTimer::timeout, []() {
+        AlarmManager::instance().cleanOldData(30);
+    });
+    mediaCleanupTimer.start(3600 * 1000);  // 每小时
+
     // 定时检查关闭信号（收到 SIGTERM/SIGINT 时优雅退出）
+    // 日志在这里补而非 handler 内打：主线程环境，Qt 日志可安全走锁（P2-25）
     QTimer shutdownCheckTimer;
     QObject::connect(&shutdownCheckTimer, &QTimer::timeout, []() {
         if (g_shutdownRequested) {
+            qInfo() << "Shutdown signal" << (int)g_shutdownSignal << "received, cleaning up...";
             qApp->quit();
         }
     });

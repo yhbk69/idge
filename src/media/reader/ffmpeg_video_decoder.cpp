@@ -395,7 +395,13 @@ public:
 
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            if ((int)q_.size() >= kMaxPending) q_.pop();   // 满了丢最旧
+            if ((int)q_.size() >= kMaxPending) {
+                // 满了丢最旧要留声（审计 P3-5）：ClipWriter 的丢弃有
+                // reportVideoClipSkipped，这里此前是彻底静默——抓拍没了而
+                // alarms.image_path 照回填，现场只能对着一张不存在的文件猜。
+                q_.pop();
+                qWarning() << "[SNAP] 抓拍队列满，丢弃最旧一张（本条报警将没有大图）";
+            }
             q_.push(std::move(job));
         }
         cv_.notify_one();
@@ -518,7 +524,11 @@ private:
                 draw_line(&img, a.x(), a.y(), b.x(), b.y(), fence.color, 3);
             }
         }
-        write_image(job.path.toUtf8().constData(), &img);
+        // 写盘失败同样要留名（审计 P3-5）：磁盘满/路径失效时 image_path 已成悬空引用。
+        // 缩略图照写——面板优先读 sidecar，大图没了至少小图还在。
+        const int writeRc = write_image(job.path.toUtf8().constData(), &img);
+        if (writeRc != 0)
+            qWarning() << "[SNAP] 抓拍写盘失败:" << job.path << "rc=" << writeRc;
         writeThumb(job);
     }
 
@@ -580,6 +590,11 @@ static constexpr qint64 kClipPostMs = 2000;
 //   又短到"走出去再回来"能被认成新事件。
 static constexpr float kFenceTrackIouThr = 0.3f;
 static constexpr long long kFenceTrackKeepNs = 1500LL * 1000000LL;
+
+// 守护跨槽配对容差（审计 P1-4）：两槽最新一批的 od.time 差在此窗口内即可推进
+// 状态机。推理每 3 帧一批，CSI ~7.5fps 时一批 ~400ms，1 秒覆盖"慢一侧落后一批"，
+// 又远小于 grace 宽限（≥2s），错帧配对的框位偏差可接受。
+static constexpr long kGuardPairToleranceNs = 1000000000L;
 
 struct ClipJob {
     std::shared_ptr<VideoRecorder> recorder;   // 持有引用计数：解码器已停止也不会悬垂
@@ -929,6 +944,32 @@ int openInterruptCallback(void *ctx)
     return 0;
 }
 
+// ============================================================================
+// 读帧阶段的中断回调：running_ + "无包看门狗"（审计 P2-10）
+// ============================================================================
+// 4653e63 撤掉读帧墙上时钟是对的（"摄像头 10 秒没数据"不是断流），但它把读帧阶段
+// 留成了完全无超时：TCP 连接存活、对端固件挂死不再发任何包时，av_read_frame 会
+// 无限阻塞，外环"只在 Failed 时重连"永远等不到失败。看门狗只判**间隔**不判总量：
+// 连续 stallMs 没有任何成功读取才算卡死，正常间歇出流不受影响。
+// 参数包（ReadInterrupt）是 FFmpegVideoDecoder 的嵌套类型，成员常驻，栈上回调
+// 结构活不过 decodeOnce 的教训见 OpenInterrupt 那段的注释。
+// ============================================================================
+int readInterruptCallback(void *ctx)
+{
+    auto *r = static_cast<FFmpegVideoDecoder::ReadInterrupt *>(ctx);
+    if (!r->running->load()) {
+        return 1;
+    }
+    if (r->stallMs > 0) {
+        const qint64 last = r->lastPacketMs->load();
+        if (last > 0 && QDateTime::currentMSecsSinceEpoch() - last >= r->stallMs) {
+            r->stallTripped->store(true);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // 一条流到底算不算"实时采集节点"：注册表写了 type=camera 就按它，
 // 没写（内联 source 的旧口径）才退回 /dev/video 前缀嗅探。
 bool isCaptureNode(const VideoSourceCfg &s)
@@ -1178,9 +1219,15 @@ void FFmpegVideoDecoder::releaseTasks()
         return;
     }
 
-    // 换模型列表后旧梯子身份/计时不再有意义（槽位类名表都换了）
+    // 换模型列表后旧梯子身份/计时不再有意义（槽位类名表都换了），
+    // 跨槽缓存与推进游标一并清（审计 P1-4 配套）。
     ladderGuard_.reset();
     fireGuard_.reset();
+    guardLadderCache_ = GuardCache{};
+    guardPersonCache_ = GuardCache{};
+    guardFireCache_ = GuardCache{};
+    guardAdvancedTs_ = -1;
+    fireAdvancedTs_ = -1;
 
     int freed = 0;
     for (PpeTask *task : tasks_) {
@@ -1274,9 +1321,29 @@ void FFmpegVideoDecoder::start(const VideoSourceCfg &source)
     if (inferenceEnabled_)
         buildCascadeTasks();
 
-    // 启动所有级联推理任务（每个模型一个线程）
+    // 启动所有级联推理任务（每个模型一个线程）。
+    // 模型加载失败（文件损坏/缺失）在 PpeTask::start 里抛异常——这里必须接住：
+    // start() 由 GUI 槽调用，异常穿出 Qt 槽就是 terminate，一路坏模型拖死整进程
+    // （审计 P0-2）。降级为"本路只出画面不推理"，其余三路不受影响。
+    bool tasksStarted = true;
+    size_t startedCount = 0;
     for (PpeTask *task : tasks_) {
-        task->start();
+        try {
+            task->start();
+            ++startedCount;
+        } catch (const std::exception &e) {
+            tasksStarted = false;
+            qWarning() << "Decoder channel" << channel_
+                       << "model load failed, inference disabled for this stream:" << e.what();
+            break;
+        }
+    }
+    if (!tasksStarted) {
+        // 只停成功启动的（失败那只 taskQueue_ 未创建，碰它就是踩野指针）；
+        // stopBestEffort 有界等待，不阻塞 GUI。
+        for (size_t i = 0; i < startedCount; ++i)
+            tasks_[i]->stopBestEffort();
+        releaseTasks();
     }
 
     // 创建 Qt 线程，在线程中运行 decodeLoop()
@@ -1634,13 +1701,24 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         return PassEnd::Failed;
     }
 
-    // 打开与探测都过了，现在把超时上限撤掉：读帧阶段只受 stop() 打断。
+    // 打开与探测都过了，现在把超时上限撤掉：读帧阶段不套"开流预算"。
     // 不撤的话，一路"10 秒没有新包"的正常摄像头会被当成断流反复重开（timeoutMs
     // 的本意是"别在 connect 上卡死"，不是"限制源的最长间隔"）。
-    fmt_ctx->interrupt_callback.callback = decodeInterruptCallback;
-    fmt_ctx->interrupt_callback.opaque = &running_;
+    // 但读帧不是完全无超时（审计 P2-10）：实时源挂"无包看门狗"，连续
+    // kReadStallMs 没有任何成功的 av_read_frame 就打断重连——TCP 半开、对端固件
+    // 僵死这类"连接在、包没了"的场景，旧实现会永久卡在第一帧不动且永不重连。
+    static const qint64 kReadStallMs = 15000;
+    const bool liveSource = isRtspSource(source_) || isCaptureNode(source_);
+    readCtx_.running = &running_;
+    readCtx_.lastPacketMs = &lastPacketMs_;
+    readCtx_.stallTripped = &readStallTripped_;
+    readCtx_.stallMs = liveSource ? kReadStallMs : 0;
+    lastPacketMs_.store(QDateTime::currentMSecsSinceEpoch());
+    readStallTripped_.store(false);
+    fmt_ctx->interrupt_callback.callback = readInterruptCallback;
+    fmt_ctx->interrupt_callback.opaque = &readCtx_;
     // 只换 fmt_ctx 上的回调够不着内层：rtsp 解复用器与它的 tcp 上下文在 open 时各留了
-    // 一份回调拷贝，opaque 仍指向 openCtx。预算不清零，读帧阶段每到 timeoutMs 就被
+    // 一份回调拷贝，opaque 仍指向 openCtx。开流预算不清零，读帧阶段每到 timeoutMs 就被
     // 判成 AVERROR_EXIT 当断流重连（实测 8000ms 的流每 7 秒断一次）。
     openCtx.budgetMs = 0;
 
@@ -1667,7 +1745,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     // v4l2 裸流走的就是这条路，所以不需要新通路，只需要别再强行要 DRM_PRIME。
     enum AVCodecID codec_id = fmt_ctx->streams[vidx]->codecpar->codec_id;
     const AVCodec *codec = nullptr;
-    const bool wantHw = source_.hardwareDecode;
+    bool wantHw = source_.hardwareDecode;
 
     // 按 codec_id 选择对应的 rkmpp 硬件解码器
     if (wantHw) {
@@ -1702,10 +1780,6 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     avcodec_parameters_to_context(dec_ctx, fmt_ctx->streams[vidx]->codecpar);
 
     if (wantHw) {
-        // 设置硬件像素格式回调：告诉解码器"我需要 DRM_PRIME (DMA-BUF) 输出"
-        // 这个回调在 avcodec_open2() 内部被调用
-        dec_ctx->get_format = GetHWFormat;
-
         // ===== 创建硬件设备上下文 (rkmpp) =====
         // 这一步初始化 Rockchip MPP 硬件加速器
         // type = "rkmpp" 对应 Rockchip 的 MPP (Media Process Platform)
@@ -1718,20 +1792,39 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         int err = 0;
         if ((err = av_hwdevice_ctx_create(&pHWDeviceCtx, type,
                                           NULL, NULL, 0)) < 0) {
-            qWarning() << "Failed to create DRM HW device context";
+            // 审计 P1-4：设备创建失败不再整路 Failed。MPP/DRM 被占或驱动异常时，
+            // 同一路退回软解（4.5 的 CPU 帧 + sws 转 RGBA 分支接得住）比黑屏无检测好；
+            // 与下面 avcodec_open2 失败的软解回落（P3-7）同一条退路，只是发生得更早。
             char errrbuf[256];
             av_strerror(err, errrbuf, sizeof(errrbuf));
-            qWarning() << "failed" << errrbuf;
+            qWarning() << "ch" << channel_ << "创建 rkmpp 硬件设备上下文失败，本路回落软解:" << errrbuf;
             avcodec_free_context(&dec_ctx);
-            avformat_close_input(&fmt_ctx);
-            return PassEnd::Failed;
+            dec_ctx = nullptr;
+            const AVCodec *swCodec = avcodec_find_decoder(codec_id);
+            if (swCodec) {
+                dec_ctx = avcodec_alloc_context3(swCodec);
+                if (dec_ctx) {
+                    avcodec_parameters_to_context(dec_ctx, fmt_ctx->streams[vidx]->codecpar);
+                    codec = swCodec;
+                }
+            }
+            if (!dec_ctx) {
+                qCritical() << "ch" << channel_ << "软解上下文也分配失败（OOM），本路终止";
+                avformat_close_input(&fmt_ctx);
+                return PassEnd::Failed;
+            }
+            wantHw = false;   // 跳过 hw_device_ctx 绑定与 open2 的硬件重试分支
+        } else {
+            // 设置硬件像素格式回调：告诉解码器"我需要 DRM_PRIME (DMA-BUF) 输出"。
+            // 放在设备创建成功之后：回落软解的新上下文若还带这个回调，
+            // 软解不支持 DRM_PRIME 时 open2 会直接失败。
+            dec_ctx->get_format = GetHWFormat;
+            // 将硬件设备上下文绑定到解码器上下文
+            // 之后 avcodec_open2() 会使用这个硬件设备进行解码
+            dec_ctx->hw_device_ctx = av_buffer_ref(pHWDeviceCtx);
+            // 释放本地引用（dec_ctx->hw_device_ctx 持有自己的引用，avcodec_free_context 会释放）
+            av_buffer_unref(&pHWDeviceCtx);
         }
-
-        // 将硬件设备上下文绑定到解码器上下文
-        // 之后 avcodec_open2() 会使用这个硬件设备进行解码
-        dec_ctx->hw_device_ctx = av_buffer_ref(pHWDeviceCtx);
-        // 释放本地引用（dec_ctx->hw_device_ctx 持有自己的引用，avcodec_free_context 会释放）
-        av_buffer_unref(&pHWDeviceCtx);
     } else {
         qInfo() << "ch" << channel_ << "hardwareDecode=false，本路走软解（CPU 帧 + sws 转 RGBA）";
     }
@@ -1742,13 +1835,38 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     // 通常带 B 帧，默认要等齐参考帧才输出，平白多几帧延迟。文件源也无副作用。
     dec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
 
-    // 打开解码器：此时解码器会初始化 MPP 硬件
-    // 打开失败必须终止：继续跑 receive_frame 恒为错误，表现为"无画面但不崩溃"，
-    // 不如立即报错释放（此前该返回值未检查）。
-    if ((ret = avcodec_open2(dec_ctx, codec, nullptr)) < 0) {
-        qCritical() << "avcodec_open2 failed, ret =" << ret;
-        emit error("Cannot open decoder");
+    // 打开解码器：此时解码器会初始化 MPP 硬件。
+    // 打开失败重试（审计 P3-7）：找得到 rkmpp 解码器不等于开得起来（MPP 被占满、
+    // DRM 设备异常时 avcodec_open2 直接失败），旧实现在这里整路 Failed——而 4.5
+    // 本来就有 hardwareDecode=false 的软件分支接得住，同一路退回软解比黑屏好。
+    // 软解也开不起来才终止：继续跑 receive_frame 恒为错误，表现为"无画面但不崩溃"，
+    // 不如立即报错释放。
+    int openRet = avcodec_open2(dec_ctx, codec, nullptr);
+    if (openRet < 0 && wantHw) {
+        qWarning() << "ch" << channel_ << "硬件解码器打开失败，本路回落软解重试, ret =" << openRet;
         avcodec_free_context(&dec_ctx);
+        dec_ctx = nullptr;
+        const AVCodec *swCodec = avcodec_find_decoder(codec_id);
+        if (swCodec) {
+            dec_ctx = avcodec_alloc_context3(swCodec);
+            if (dec_ctx) {
+                avcodec_parameters_to_context(dec_ctx, fmt_ctx->streams[vidx]->codecpar);
+                dec_ctx->thread_count = 1;
+                dec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                codec = swCodec;
+                openRet = avcodec_open2(dec_ctx, codec, nullptr);
+                if (openRet == 0)
+                    qInfo() << "ch" << channel_ << "软解回落成功，本路帧走 CPU + sws 转 RGBA";
+            }
+        }
+    }
+
+    // 软解也开不起来才终止（此前该返回值未检查过就继续跑）
+    if (openRet < 0) {
+        qCritical() << "avcodec_open2 failed, ret =" << openRet;
+        emit error("Cannot open decoder");
+        if (dec_ctx)
+            avcodec_free_context(&dec_ctx);
         avformat_close_input(&fmt_ctx);
         return PassEnd::Failed;
     }
@@ -1768,7 +1886,11 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             fr = fmt_ctx->streams[vidx]->r_frame_rate;
         }
         if (fr.den != 0 && fr.num != 0) {
-            rc.fps = qBound(1, qRound(av_q2d(fr)), 120);
+            // 与 4.4 节拍器同口径（审计 P2-13）：采集节点上报 0.0333fps 这类失真
+            // 元数据（代码注释内板端实测记录）时 qRound 会得 0→夹成 1，
+            // 环形缓冲只剩 buffer_seconds×1 包、直播时间戳 1 秒/帧。低于 5fps 一律不信，退 25。
+            const double reported = av_q2d(fr);
+            rc.fps = (reported < 5.0) ? 25 : qBound(1, qRound(reported), 120);
         }
         if (!videoRecorder_) {
             // shared_ptr：ClipWriter 的延迟 dump 任务各持一份引用，
@@ -1782,14 +1904,19 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         } else {
             // ===== 把"已画检测框"的码流挂到 RTSP 直播服务（Pad 看带框画面）=====
             // streamId 与 §6.1 /api/streams 完全一致：CH1..CH4 = 通道号+1。
-            // createSource 用的是编码器快照的参数（codec/宽高/fps/码率），
-            // 这些在 init() 里已确定；onPacket 每帧推给 RtspLiveService。
+            // 参数必须取编码器**实际用起来的那份**（审计 P2-14）：hevc 起不来会
+            // 退档 h264（VideoRecorder::init 的 primary/secondary），照配置快照建源
+            // 就会出现"H264 字节喂 pushH265 / 直播 codec 标签不符"。片段路径早就用
+            // encoderName() 修过这个坑（见 dump 处注释），直播侧同一口径。
             const QString streamId = QStringLiteral("CH%1").arg(channel_ + 1);
-            const RecorderConfig &rc = recordingCfg_;
+            const QString liveCodec = videoRecorder_->encoderName();
+            const int liveFps = videoRecorder_->fps() > 0
+                                    ? videoRecorder_->fps()
+                                    : recordingCfg_.fps;
             RtspLiveService::instance().createSource(
-                streamId, rc.codec, vid_w, vid_h, rc.fps, rc.bitRate);
+                streamId, liveCodec, vid_w, vid_h, liveFps, recordingCfg_.bitRate);
             videoRecorder_->onPacket =
-                [streamId, codec = rc.codec](const uint8_t *data, int len,
+                [streamId, codec = liveCodec](const uint8_t *data, int len,
                                              uint64_t pts_ms, bool /*keyFrame*/) {
                     if (codec.compare(QStringLiteral("hevc"), Qt::CaseInsensitive) == 0) {
                         RtspLiveService::instance().pushH265(streamId, data, len, pts_ms);
@@ -2029,6 +2156,11 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     const AVRational liveTb = fmt_ctx->streams[vidx]->time_base;
     int64_t liveFirstPts = AV_NOPTS_VALUE;
     qint64 liveFirstWallMs = 0;
+    // PTS 跳变重锚判据（审计 P2-11）：连续跳过这么多帧就把锚点搬到当前帧。
+    // 按 25fps 算约 0.5 秒——正常排积压远到不了（积压总会缩短），能到的一定是
+    // "每帧都超龄"的跳变死局。
+    static const int kLiveSkipReanchor = 12;
+    int lastReanchorSkip = 0;   // 上次重锚时的 liveSkippedFrames 读数
     int liveSkippedFrames = 0;
     const int kMaxLiveLatencyMs = 800;
 
@@ -2049,6 +2181,8 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         // 对于 RTSP 流，这里可能会阻塞等待网络数据
         // 返回 0 表示成功，AVERROR_EOF 表示流结束
         ret = av_read_frame(fmt_ctx, pkt);
+        if (ret == 0)
+            lastPacketMs_.store(QDateTime::currentMSecsSinceEpoch());
         if (ret == AVERROR_EOF && source_.loop && !isV4l2Node) {
             // 文件播完回到开头：与 GB28181 的 loop 同一手法（seek 0 + flush 解码器）。
             // 只给文件源用——摄像头/网络流没有"结尾"，对它们做 seek 只会得到又一次失败。
@@ -2064,6 +2198,11 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         }
         if (ret < 0)
         {
+            // 看门狗打断要留名：不然日志里只有"流结束→重连"，现场分不清是
+            // 真断网线还是对端僵死（审计 P2-10 的排查口径）。
+            if (readStallTripped_.exchange(false))
+                qWarning() << "ch" << channel_
+                           << "读帧看门狗触发：连续无数据包，主动断流重连";
             // 流已结束（文件播放完毕或连接断开）
             // 发送 NULL packet 通知解码器"没有更多数据了，输出剩余帧"
             // 审查点：drain 出的尾帧只做 unref 直接丢弃，并未走下方完整的
@@ -2117,7 +2256,6 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
         while (running_ && avcodec_receive_frame(dec_ctx, frame) == 0)
         {
             t.tik();  // 计时开始
-            frame_count++;
             mark("A enter");
             ds.add(ds.recv);
             ds.stage.restart();
@@ -2126,14 +2264,17 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             // 节拍器关掉后，积压只靠这里排。用帧的 PTS 换算出采集墙钟，跟当前墙钟
             // 比：差超过 kMaxLiveLatencyMs 说明这帧已经太旧，跳过 RGA/推理/绘制/emit，
             // 只 unref 继续收下一帧。解码器仍按序喂帧（参考链不断），丢的只是显示。
-            // frame_count 已自增，推理的 frame_count%3 节拍仍按解码帧走，不会乱。
+            // frame_count 的自增在本判据之后（P2-12），推理 %3 节拍与录制窗口只数上屏帧。
             if (liveLowLatency && frame->pts != AV_NOPTS_VALUE) {
                 const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                 if (liveFirstPts == AV_NOPTS_VALUE) {
                     liveFirstPts = frame->pts;
                     liveFirstWallMs = nowMs;
                 } else {
-                    const int64_t ptsDelta = frame->pts - liveFirstPts;
+                    const int64_t pts = frame->pts != AV_NOPTS_VALUE
+                                            ? frame->pts
+                                            : frame->best_effort_timestamp;   // 直接读成员：本仓 FFmpeg6 已删 av_frame_get_best_effort_timestamp()
+                    const int64_t ptsDelta = pts - liveFirstPts;
                     // ptsDelta * 1000 * num / den：秒级精度足够，int64 不会溢出
                     // （25fps 流跑 24 小时 ptsDelta 约 2.16M，乘 1000 后仍在 int64 内）。
                     const qint64 captureMs = liveFirstWallMs +
@@ -2141,16 +2282,35 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                     const qint64 ageMs = nowMs - captureMs;
                     if (ageMs > kMaxLiveLatencyMs) {
                         ++liveSkippedFrames;
-                        // 每跳过 120 帧打一行，方便核对积压是否在排
-                        if (liveSkippedFrames % 120 == 0)
+                        // 重锚（审计 P2-11）：源 PTS 大幅前跳（时钟回跳/重连后时间基变了）
+                        // 时所有帧恒判"太旧"，而 av_read_frame 持续成功不会触发重连——
+                        // 画面冻结+推理停摆且永不自愈。连续跳过一屏（kLiveSkipReanchor）
+                        // 就把锚点搬到这一帧，后续帧立刻可播。
+                        if (liveSkippedFrames - lastReanchorSkip >= kLiveSkipReanchor) {
+                            lastReanchorSkip = liveSkippedFrames;
+                            liveFirstPts = pts;
+                            liveFirstWallMs = nowMs;
                             qWarning() << "[LOWLAT] ch" << channel_
-                                       << "skipped stale frames" << liveSkippedFrames
-                                       << "ageMs=" << ageMs;
-                        av_frame_unref(frame);
-                        continue;   // 回 avcodec_receive_frame 拿下一帧
+                                       << "连续跳过" << kLiveSkipReanchor
+                                       << "帧，PTS 锚点重挂（源时间戳疑似跳变）";
+                            // 这一帧按新锚点 age=0 处理：不 skip，落到下面正常渲染
+                        } else {
+                            // 每跳过 120 帧打一行，方便核对积压是否在排
+                            if (liveSkippedFrames % 120 == 0)
+                                qWarning() << "[LOWLAT] ch" << channel_
+                                           << "skipped stale frames" << liveSkippedFrames
+                                           << "ageMs=" << ageMs;
+                            av_frame_unref(frame);
+                            continue;   // 回 avcodec_receive_frame 拿下一帧
+                        }
                     }
                 }
             }
+
+            // 节拍按"真正上屏的帧"计（审计 P2-12）：被 4.3b 跳过的陈旧帧不计数。
+            // 此前自增在循环顶，跳 1 渲 1 时 frame_count%3 只有一半存活帧命中，
+            // 排积压窗口里推理/报警被同步降频、片段内容变稀。
+            frame_count++;
 
             // 不在这里丢帧：解码帧率由循环末尾的"睡眠到点 + 落后重锚"节拍器整体限住
             // （见 4.12）。若在此丢弃超前的解码帧，解码线程仍会全速把源抽到 ~250fps，
@@ -2495,15 +2655,21 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                     const bool fireGuardActive = fireGuardScan && fireSlotCount > 0
                                                  && personSlotCount > 0;
                     // 不激活即清状态：否则停用期间 noSpotterSince 一直挂着，
-                    // 重新启用会拿停用前就走满的旧计时器立刻误报。
-                    if (!guardActive)
+                    // 重新启用会拿停用前就走满的旧计时器立刻误报。跨槽缓存与
+                    // 推进游标同清（审计 P1-4 的配套；person 缓存两侧共用，
+                    // 只在两个守护都停用时才清）。
+                    if (!guardActive) {
                         ladderGuard_.reset();
-                    if (!fireGuardActive)
+                        guardLadderCache_ = GuardCache{};
+                        guardAdvancedTs_ = -1;
+                    }
+                    if (!fireGuardActive) {
                         fireGuard_.reset();
-                    std::vector<ladderguard::Box> guardLadders, guardPersons;
-                    std::vector<fireguard::Box> guardFires, guardFirePersons;
-                    long guardLadderTs = -1, guardPersonTs = -1, guardFireTs = -1;
-                    int fireSlot = -1;
+                        guardFireCache_ = GuardCache{};
+                        fireAdvancedTs_ = -1;
+                    }
+                    if (!guardActive && !fireGuardActive)
+                        guardPersonCache_ = GuardCache{};
                     auto guardBoxOf = [](const object_detect_result &d) {
                         return ladderguard::Box{(float)d.box.left, (float)d.box.top,
                                                 (float)d.box.right, (float)d.box.bottom,
@@ -2523,34 +2689,45 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                         memset(&od, 0, sizeof(od));
                         bool hasNewResult = slotQueues_[k]->tryPop(od);
 
-                        // 登高守护候选：跨槽对齐靠 od.time（两槽结果来自同一批 TaskData；
-                        // tryPop 拿到的可能是上一轮旧结果，时间戳不等就不配对）。
-                        // count==0 也要记时间戳：本帧"没梯子/没人"本身就是状态机的输入。
+                        // 登高守护候选：每个角色缓存**最新一批**结果（审计 P1-4）。
+                        // 旧口径把结果存进本迭代局部变量、要求两槽在同一迭代弹出
+                        // 且时间戳严格相等，错帧批次消费即丢、状态机永不推进。
+                        // 现在：od.time 比缓存新就整批替换（count==0 也要替换——
+                        // 本批"没梯子/没人"本身就是状态机的输入），配对判据见 4.10c。
                         if ((guardActive || fireGuardActive) && hasNewResult) {
                             if (slotIsLadder[k] && guardActive) {
-                                guardLadderTs = od.time;
+                                if (guardLadderCache_.ts != od.time) {
+                                    guardLadderCache_.ts = od.time;
+                                    guardLadderCache_.ladders.clear();
+                                }
                                 for (int i = 0; i < od.count; ++i)
                                     if (classRole(slotClassNameAt(slotCtxs[k].classNames,
                                                                   od.results[i].cls_id)) == 1)
-                                        guardLadders.push_back(guardBoxOf(od.results[i]));
+                                        guardLadderCache_.ladders.push_back(guardBoxOf(od.results[i]));
                             }
                             if (slotIsFire[k] && fireGuardActive) {
-                                guardFireTs = od.time;
-                                fireSlot = (int)k;
+                                if (guardFireCache_.ts != od.time) {
+                                    guardFireCache_.ts = od.time;
+                                    guardFireCache_.fires.clear();
+                                }
                                 for (int i = 0; i < od.count; ++i)
                                     if (classRole(slotClassNameAt(slotCtxs[k].classNames,
                                                                   od.results[i].cls_id)) == 3)
-                                        guardFires.push_back(fireBoxOf(od.results[i]));
+                                        guardFireCache_.fires.push_back(fireBoxOf(od.results[i]));
                             }
                             if (slotIsPerson[k]) {
-                                guardPersonTs = od.time;
+                                if (guardPersonCache_.ts != od.time) {
+                                    guardPersonCache_.ts = od.time;
+                                    guardPersonCache_.persons.clear();
+                                    guardPersonCache_.firePersons.clear();
+                                }
                                 for (int i = 0; i < od.count; ++i) {
                                     if (classRole(slotClassNameAt(slotCtxs[k].classNames,
                                                                   od.results[i].cls_id)) != 2)
                                         continue;
-                                    guardPersons.push_back(guardBoxOf(od.results[i]));
+                                    guardPersonCache_.persons.push_back(guardBoxOf(od.results[i]));
                                     // 动火监护用的是 fireguard::Box（与登高守护的 Box 不同命名空间）
-                                    guardFirePersons.push_back(fireBoxOf(od.results[i]));
+                                    guardPersonCache_.firePersons.push_back(fireBoxOf(od.results[i]));
                                 }
                             }
                         }
@@ -2884,9 +3061,14 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                     // 与围栏同款位置（槽位循环后、frameReady 前）：梯框/人框已跨槽收齐，
                     // 截图要用同一帧带框画面。违规 = 状态机**进入 ALARM**（grace 宽限已
                     // 走完），不是"单帧没扶梯人"；消警后再次进入算新事件。
-                    // 两槽时间戳不等（某一槽还是上一轮旧结果）时本帧不推进，宁可少判
-                    // 一帧也不拿错帧的人框配梯框。
-                    if (guardActive && guardLadderTs >= 0 && guardLadderTs == guardPersonTs) {
+                    // 配对口径（审计 P1-4）：两侧各取缓存里最新一批，时间戳差在容差内
+                    // 即推进，推进游标挡住同一批重复步进。旧口径"同一迭代且时间戳严格
+                    // 相等"在两槽延迟错帧时永不推进——宁可少判的初衷反而变成静默漏判。
+                    const long ladderPairTs = qMax(guardLadderCache_.ts, guardPersonCache_.ts);
+                    if (guardActive && guardLadderCache_.ts >= 0 && guardPersonCache_.ts >= 0
+                        && std::llabs(guardLadderCache_.ts - guardPersonCache_.ts)
+                               <= kGuardPairToleranceNs
+                        && ladderPairTs != guardAdvancedTs_) {
                         ladderguard::Params gp;
                         gp.climberDx = (float)lgCfg["climberDx"].toDouble(0.20);
                         gp.climberDy = (float)lgCfg["climberDy"].toDouble(0.20);
@@ -2901,7 +3083,9 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count() / 1e9;
                         const auto views = ladderGuard_.step(
-                            ladderguard::mergeLadders(guardLadders), guardPersons, nowSec);
+                            ladderguard::mergeLadders(guardLadderCache_.ladders),
+                            guardPersonCache_.persons, nowSec);
+                        guardAdvancedTs_ = ladderPairTs;
 
                         int personSlot = -1;
                         for (size_t k = 0; k < slotIsPerson.size(); ++k)
@@ -2953,7 +3137,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                 AlarmManager::SlotContext ctx = slotCtxs[personSlot];
                                 ctx.classNames = QStringList{QStringLiteral("ladder_no_spotter")};
                                 guardAlarms += AlarmManager::instance().ingestLadderAlarm(
-                                    channel_, det, ctx, guardLadderTs, v.id);
+                                    channel_, det, ctx, guardLadderCache_.ts, v.id);
                                 qInfo() << "[LadderGuard] 通道" << channel_ + 1 << "梯#" << v.id
                                         << "有人登高、无人看护超宽限 → 报警";
                             }
@@ -2966,7 +3150,12 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                     // 与登高守护并列：明火框/人框跨槽收齐后推进通道级状态机。
                     // 报的是 fire_no_watcher（动火无人监护），与 fire/smoke 的普通
                     // 检测报警分开，Pad/列表能看出是"作业无人监护"而非"发现明火"。
-                    if (fireGuardActive && guardFireTs >= 0 && guardFireTs == guardPersonTs) {
+                    // 配对口径与 4.10c 同款（审计 P1-4）。
+                    const long firePairTs = qMax(guardFireCache_.ts, guardPersonCache_.ts);
+                    if (fireGuardActive && guardFireCache_.ts >= 0 && guardPersonCache_.ts >= 0
+                        && std::llabs(guardFireCache_.ts - guardPersonCache_.ts)
+                               <= kGuardPairToleranceNs
+                        && firePairTs != fireAdvancedTs_) {
                         fireguard::Params fp;
                         // 现读配置也要夹一遍：手改出 0 会让"人数不足"永远不成立（等于静默停用）
                         fp.minPersons = qMax(1, fgCfg["minPersons"].toInt(2));
@@ -2974,10 +3163,21 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                         fp.clearSec = qMax(0.1, fgCfg["clearSeconds"].toDouble(1.0));
                         fp.lostSec = qMax(0.1, fgCfg["lostSeconds"].toDouble(1.0));
                         fireGuard_.setParams(fp);
+                        // 审计 P0-1：旧实现 fireSlot 是帧级局部、只在"明火槽本帧有结果"
+                        // 时赋值，而本分支靠跨帧缓存配对——火槽这帧没出结果、person 侧刚
+                        // 推进时 slotCtxs[-1] 越界读。与登高侧同款：分支内按 slotIsFire
+                        // 现扫，扫不到直接跳过本帧推进。
+                        int fireSlot = -1;
+                        for (size_t k = 0; k < slotQueues_.size(); ++k) {
+                            if (slotIsFire[k]) { fireSlot = (int)k; break; }
+                        }
+                        if (fireSlot < 0) continue;
                         const double nowSec =
                             std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count() / 1e9;
-                        const auto views = fireGuard_.step(guardFires, guardFirePersons, nowSec);
+                        const auto views = fireGuard_.step(guardFireCache_.fires,
+                                                           guardPersonCache_.firePersons, nowSec);
+                        fireAdvancedTs_ = firePairTs;
 
                         QVector<AlarmRecord> guardAlarms;
                         for (const auto &v : views) {
@@ -3006,7 +3206,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                 AlarmManager::SlotContext ctx = slotCtxs[fireSlot];
                                 ctx.classNames = QStringList{QStringLiteral("fire_no_watcher")};
                                 guardAlarms += AlarmManager::instance().ingestFireAlarm(
-                                    channel_, det, ctx, guardFireTs);
+                                    channel_, det, ctx, guardFireCache_.ts);
                                 qInfo() << "[FireGuard] 通道" << channel_ + 1
                                         << "明火在场、人数" << v.personCount << "<" << fp.minPersons
                                         << "超宽限 → 动火无人监护报警";

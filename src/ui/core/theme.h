@@ -47,34 +47,38 @@ constexpr const char *DANGER_PRESSED      = "#B91C1C";  ///< 危险按钮按下
 constexpr const char *SUCCESS_HOVER       = "#34D399";  ///< 成功按钮悬停（亮）
 
 // ========== 字阶（px，ARM 上 QtHelper 不再强制放大） ==========
-constexpr int FS_BADGE = 12;  ///< 角标
-constexpr int FS_HINT  = 13;  ///< 提示文字
-constexpr int FS_NAV   = 14;  ///< 顶部/左侧导航按钮标题
-constexpr int FS_BODY  = 16;  ///< 正文基础
-constexpr int FS_CARD  = 18;  ///< 卡片/分组标题
-constexpr int FS_PAGE  = 22;  ///< 页面标题
-constexpr int FS_KPI   = 30;  ///< KPI 大数字
+// 2026-11-26 全局可读性批次：基础正文 20→24，其余字阶同档上调；
+// 与 main.cpp::QtHelper::setFont(24) 和 blacksoft.css 全局 24px 保持一致。
+constexpr int FS_BADGE = 20;  ///< 角标
+constexpr int FS_HINT  = 21;  ///< 提示文字
+constexpr int FS_NAV   = 22;  ///< 顶部/左侧导航按钮标题
+constexpr int FS_BODY  = 24;  ///< 正文基础
+constexpr int FS_CARD  = 26;  ///< 卡片/分组标题
+constexpr int FS_PAGE  = 34;  ///< 页面标题
+constexpr int FS_KPI   = 40;  ///< KPI 大数字
 
 // ========== 触屏命中区档（2026-10-29 触屏批次） ==========
 // 目标硬件实测：DSI-1 1920x1200、goodix-ts 十寸面板、≈226PPI（1mm ≈ 8.9 逻辑 px），
 // 且工程未启用 HiDPI 缩放 → 这里的数字就是毫米换算的直接输入。
 // Qt QSS 的 min-height 不含 padding 与 border：总高 = min-height + 2*padding_v + 2*border。
-// 本轮原则：字号一律不动（锚在 blacksoft.css 末尾的全局 16px），只长命中区 —— 这是不截字的前提。
-constexpr int TOUCH_MAIN_MIN_H  = 54;  ///< T1 主操作/导航：54 + 2*8 + 2*1 = 72px ≈ 8.1mm
-constexpr int TOUCH_FIELD_MIN_H = 42;  ///< T2 输入件：42 + 2*6 + 2*1 = 56px ≈ 6.3mm
-constexpr int TOUCH_ROW_MIN_H   = 30;  ///< T3 表格内次级钮：30 + 2*8 + 2*1 = 48px ≈ 5.4mm
-constexpr int TOUCH_ICON_BTN    = 48;  ///< T4 纯图标钮边长（代码 setFixedSize 直接用）
-constexpr int TOUCH_TABLE_ROW   = 56;  ///< 表格行高：CSS 的 ::item padding 管不到，只能 setDefaultSectionSize
+// 本轮（2026-11-23 小屏放大批次）：字号与命中区**同步放大**（字阶 +4、标题 +6），
+// 保持字号/命中区比例，既防截字又进一步易点击。纯图标钮（TOUCH_ICON_BTN）不随字号走。
+constexpr int TOUCH_MAIN_MIN_H  = 58;  ///< T1 主操作/导航：58 + 2*8 + 2*1 = 76px ≈ 8.5mm
+constexpr int TOUCH_FIELD_MIN_H = 46;  ///< T2 输入件：46 + 2*6 + 2*1 = 60px ≈ 6.7mm
+constexpr int TOUCH_ROW_MIN_H   = 34;  ///< T3 表格内次级钮：34 + 2*8 + 2*1 = 52px ≈ 5.8mm
+constexpr int TOUCH_ICON_BTN    = 64;  ///< T4 纯图标钮边长：64px ≈ 7.2mm（P0 放大批次）
+constexpr int TOUCH_TABLE_ROW   = 72;  ///< 表格行高：72px ≈ 8.1mm（P0 放大批次）
+constexpr int TOUCH_PRIMARY_MIN_H = 88; ///< T0 一级动作：88 + 2*8 + 2*1 = 106px ≈ 11.9mm，仅用于卡片/确认框主钮
 // TOUCH_FIELD_H 是 T2 的**总高**，给代码里 setMinimumHeight 用（皮肤对 QCheckBox 没有高度档，
-// indicator 就是全部命中区，只能自己抬）。与 TOUCH_TABLE_ROW 数值相同但语义不同：
+// indicator 就是全部命中区，只能自己抬）。与 TOUCH_TABLE_ROW 是两个独立口径：
 // 一个是"输入件要多高"，一个是"表格一行要多高"，改任意一个都不该连带另一个。
-constexpr int TOUCH_FIELD_H     = 56;  ///< T2 总高（setMinimumHeight 直接可用）
-constexpr int TOUCH_MAIN_H      = 72;  ///< T1 总高（弹窗关闭钮这类代码里定尺寸的场合）
+constexpr int TOUCH_FIELD_H     = 60;  ///< T2 总高（setMinimumHeight 直接可用）
+constexpr int TOUCH_MAIN_H      = 76;  ///< T1 总高（弹窗关闭钮这类代码里定尺寸的场合）
 
-// ========== 顶部导航字号（去 icon 后唯一被调大的一档） ==========
-// 导航钮从"图上字下"变"只有字"，横向不再被 22px 图标占位，才敢从 FS_NAV 抬到 18。
-// 只给导航行用，别处不要引用 —— 其余字阶本轮刻意不动。
-constexpr int FS_NAV_TOUCH = 18;
+// ========== 顶部导航字号（去 icon 后单独调大的一档） ==========
+// 导航钮从"图上字下"变"只有字"，横向不再被 22px 图标占位，才敢抬到比正文更大。
+// 只给导航行用，别处不要引用。
+constexpr int FS_NAV_TOUCH = 26;
 
 // ========== 常用样式构造器 ==========
 

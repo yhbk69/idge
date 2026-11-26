@@ -698,6 +698,13 @@ PadFenceStore::ApplyOutcome PadFenceStore::applyDraft(const QString &fenceId, in
         return ApplyOutcome::NotADraft;
 
     const QString now = internalNow();
+    // 降级/提升/推主行必须一起成败：此前分步独立执行，进程崩在两步之间会留下
+    // "无 ACTIVE"的围栏（审计 P2-1 同型）。
+    if (!db.transaction()) {
+        if (detail)
+            *detail = QStringLiteral("开事务失败: %1").arg(db.lastError().text());
+        return ApplyOutcome::StoreError;
+    }
     {
         // 原 ACTIVE 自动转 DISABLED（§5.1"下发新草稿时旧生效版本自动转 DISABLED"）
         QSqlQuery demote(db);
@@ -710,6 +717,7 @@ PadFenceStore::ApplyOutcome PadFenceStore::applyDraft(const QString &fenceId, in
         if (!demote.exec()) {
             if (detail)
                 *detail = QStringLiteral("旧 ACTIVE 转 DISABLED 失败: %1").arg(demote.lastError().text());
+            db.rollback();
             return ApplyOutcome::StoreError;
         }
         demote.finish();
@@ -725,15 +733,14 @@ PadFenceStore::ApplyOutcome PadFenceStore::applyDraft(const QString &fenceId, in
         if (!promote.exec()) {
             if (detail)
                 *detail = QStringLiteral("版本转 ACTIVE 失败: %1").arg(promote.lastError().text());
+            db.rollback();
             return ApplyOutcome::StoreError;
         }
         if (promote.numRowsAffected() <= 0) {
             promote.finish();
-            // 0 行 = 上面那次读之后它已经不是草稿了。这时候**已经执行的那条降级**要退回去吗？
-            // 不退：退回去需要知道原来那条 ACTIVE 的号，而它已经被覆盖成 DISABLED——
-            // 那种恢复比"这一版没下发成功"更容易造成两个 ACTIVE。
-            // 走到这里的真实条件几乎只有并发下发，而本层是单线程 GUI 写，
-            // 留着这段是为了"哪天加了第二个写者"时不静默错下去。
+            // 0 行 = 上面那次读之后它已经不是草稿了（被并发改掉）。回滚整事务，
+            // 刚做的降级一并撤销——库里旧 ACTIVE 原样保留，不会出现"两边都不是 ACTIVE"。
+            db.rollback();
             if (detail)
                 *detail = QStringLiteral("下发时这一版已经不是草稿（被并发改掉了）");
             return ApplyOutcome::NotADraft;
@@ -741,6 +748,12 @@ PadFenceStore::ApplyOutcome PadFenceStore::applyDraft(const QString &fenceId, in
         promote.finish();
     }
     touchFenceUpdated(db, fenceId, now, detail);
+    if (!db.commit()) {
+        if (detail)
+            *detail = QStringLiteral("提交失败: %1").arg(db.lastError().text());
+        db.rollback();
+        return ApplyOutcome::StoreError;
+    }
     if (appliedAtOut)
         *appliedAtOut = now;
     return ApplyOutcome::Applied;

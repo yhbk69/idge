@@ -53,14 +53,14 @@ QString bigButtonQss(const char *bg, const char *fg, const char *pressed)
         .arg(pressed);
 }
 
-// 统一给三颗大按钮上触屏尺寸。72 = T1 档总高（≈8.1mm，岗位戴手套也按得到，
-// 与 theme::TOUCH_MAIN_H 同值；本页这行是改造前写的，值一致就没换常量）。
+// 统一给三颗大按钮上触屏尺寸，直接取 theme::TOUCH_MAIN_H（T1 档总高 76px，
+// ≈8.5mm，岗位戴手套也按得到；审计 P3-2：本页原写死 72，与档位脱节）。
 // 只给**最小高度** + 横向 Expanding，不 setFixedSize：宽度由按钮列那一层
 // （kButtonColumnWidth）定，这里写死就会和列宽互相顶；高度用 minimum 是因为
 // QSS 的 padding 会把内容顶高，固定高反而可能截字。
 void applyBigButton(QPushButton *button)
 {
-    button->setMinimumHeight(72);
+    button->setMinimumHeight(theme::TOUCH_MAIN_H);
     button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     button->setCursor(Qt::PointingHandCursor);
 }
@@ -101,7 +101,7 @@ LoginWidget::LoginWidget(QWidget *parent) : QWidget(parent)
     left->addWidget(kicker);
 
     // 品牌块：与顶部标题同源文案（frmmain.cpp 里 labTitle 写的是"施工行为监测与分析"）。
-    // theme 字阶最高一档是 FS_KPI=30，落地页要能隔着一两米认出这是哪台设备，
+    // theme 字阶最高一档是 FS_KPI=34，落地页要能隔着一两米认出这是哪台设备，
     // 所以这里按 52px 写死——它不是通用文字档，别处不要照抄。
     auto *brand = new QLabel(QString::fromUtf8("施工行为监测与分析"), this);
     brand->setStyleSheet(QString("QLabel { color:%1; font-size:52px; font-weight:700; }")

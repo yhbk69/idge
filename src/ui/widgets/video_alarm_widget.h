@@ -35,7 +35,8 @@ class VideoAlarmWidget : public QWidget
 public:
     explicit VideoAlarmWidget(QWidget *parent = nullptr);
 
-    // 把面板对齐到"最近 kMaxDisplay 条（滤掉误报）"。
+    // 把面板对齐到"最近 kMaxDisplay 条未处理报警"。
+    // 已确认/已处置/误报一律不显示：这块面板是工人的待办，不是历史流水。
     // ⚠ 不可见时直接 return（一次全量重建实测 600~765ms，够挤掉四路 8~10 帧）；
     //   隐藏期间到达的报警由 showEvent 补刷，所以调用方**不需要**判可见性。
     //   外部（frmMain 的 300ms 防抖）只管按时钟调，重复调是廉价的。
@@ -86,6 +87,11 @@ private:
     QScrollArea *scrollArea_ = nullptr;
     QWidget *contentWidget_ = nullptr;
     QVBoxLayout *contentLayout_ = nullptr;
+    // 无报警时替代滚动区的空态（“暂无未处理报警 / 设备运行正常”），避免工人看到
+    // 一片空白误以为界面卡死。有报警时隐藏，不影响卡片增量刷新。
+    QLabel *emptyLabel_ = nullptr;
+    // 按当前可见卡片数切换“空态/列表”，refreshAlarms 与 showEvent 共用。
+    void updateEmptyState();
 
     // 增量刷新用：报警 id -> 已创建的条目 widget，以及当前显示顺序（新->旧）。
     // 面板每秒可能被节流定时器触发刷新好几次，全拆重建会把 GUI 线程占住几百毫秒，

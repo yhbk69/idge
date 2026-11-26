@@ -14,6 +14,7 @@
 // photo_selection_widget.cpp
 #include "photo_selection_widget.h"
 #include "theme.h"
+#include "qthelper.h"
 #include "qt_image_utils.h"
 #include "camera_preview_decoder.h"
 #include "ConfigManager.h"
@@ -201,7 +202,7 @@ void PhotoSelectionDialog::setupUI() {
 
     // 右侧：下一步按钮
     next_btn_ = new QPushButton(QStringLiteral("下一步"), left_widget);
-    next_btn_->setFixedSize(140, 48);
+    next_btn_->setFixedSize(150, 56);  // 48→56：FS_CARD 提到 22px 后 padding 10px 上下会截字
     next_btn_->setEnabled(false);
     next_btn_->setStyleSheet(
         QString("QPushButton {"
@@ -444,11 +445,11 @@ void PhotoSelectionDialog::addPhotoToList(const QString& path, const QImage& ima
     
     card_layout->addWidget(image_label);
     
-    // 删除按钮：触屏档 T4 圆钮 44x44 ≈ 4.9mm（原 28x28 只有 3.1mm，是全站最小的钮）。
+    // P0：删除钮 44x44 → 64x64（≈7.2mm）；删除不可撤销，二次确认走 QtHelper 统一框架。
     // 绝对坐标按卡宽算，别写死 —— 卡宽 280，右边留 8px 内缩。
     auto* delete_btn = new QPushButton(QStringLiteral("×"), card);
-    delete_btn->setFixedSize(44, 44);
-    delete_btn->move(280 - 44 - 8, 8);
+    delete_btn->setFixedSize(64, 64);
+    delete_btn->move(280 - 64 - 8, 8);
     delete_btn->setCursor(Qt::PointingHandCursor);
     delete_btn->setStyleSheet(
         QString("QPushButton {"
@@ -464,10 +465,14 @@ void PhotoSelectionDialog::addPhotoToList(const QString& path, const QImage& ima
         .arg(theme::DANGER));
     
     connect(delete_btn, &QPushButton::clicked, this, [this, path, card]() {
+        if (QtHelper::askConfirm(this, QStringLiteral("删除照片"),
+                                 QStringLiteral("确定移除这张照片吗？")) != QMessageBox::Ok) {
+            return;
+        }
         selected_photos_.removeAll(path);
         card->deleteLater();
         next_btn_->setEnabled(!selected_photos_.isEmpty());
-        
+
         // 如果列表为空，重新添加stretch
         if (selected_photos_.isEmpty()) {
             photo_list_layout_->addStretch();
@@ -496,8 +501,10 @@ void PhotoSelectionDialog::onUploadPhotos() {
         // 验证图片格式
         const QString suffix = file_info.suffix().toLower();
         if (suffix != QStringLiteral("jpg") && suffix != QStringLiteral("jpeg")) {
-            QPixmap test_pixmap(file);
-            if (test_pixmap.isNull()) continue;
+            // 改名 .png 的 JPEG 走 QPixmap(file) 会进 Qt JPEG 插件——
+            // qt_image_utils.h 记录过该路径在板端直接 core dump（libjpeg 62/80 ABI 冲突），
+            // 校验统一走 loadImageSafe（tj* 优先，后缀与真实编码不符也能正确判）
+            if (loadImageSafe(file).isNull()) continue;
         }
         
         if (!selected_photos_.contains(file)) {

@@ -487,8 +487,11 @@ static int crop_and_scale_image_yuv420sp(unsigned char *src, int src_width, int 
         dst_y, dst_width, dst_height, dst_box_x, dst_box_y, dst_box_width, dst_box_height);
     
     // 对UV分量进行缩放（双通道，宽高各为Y的一半）
+    // 审计 P3-20：dst_box 四个参数同样要 /2 —— UV 平面按半分辨率索引，
+    // 传全分辨率的盒会把 UV 写到 (2x,2y) 之后的错误偏移上，轻则色度错位、
+    // 重则越出 dst_uv 尾部（越界写）。
     crop_and_scale_image_c(2, src_uv, src_width / 2, src_height / 2, crop_x / 2, crop_y / 2, crop_width / 2, crop_height / 2,
-        dst_uv, dst_width / 2, dst_height / 2, dst_box_x, dst_box_y, dst_box_width, dst_box_height);
+        dst_uv, dst_width / 2, dst_height / 2, dst_box_x / 2, dst_box_y / 2, dst_box_width / 2, dst_box_height / 2);
 
     return 0;
 }
@@ -508,6 +511,10 @@ static int convert_image_cpu(image_buffer_t *src, image_buffer_t *dst, image_rec
     }
     // CPU转换要求源和目标格式相同
     if (src->format != dst->format) {
+        // 审计 P2-5：RGA 不可用 + 跨格式（典型 NV12→RGBA）时本函数只会无声返 -1，
+        // 调用方各自处理（多数是丢帧）。显式点名，免得"画面没了"只能靠猜。
+        printf("convert_image_cpu: unsupported cross-format %d -> %d (no CPU color-space conversion)\n",
+               src->format, dst->format);
         return -1;
     }
 

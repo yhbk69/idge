@@ -151,6 +151,16 @@ public:
     int insertFaceRecord(const FaceRecord& record);   // 返回新行 rowid，失败返回 -1
     /// 只删 face_records 这一张表的行，不动 tasks，也不动磁盘上的人脸裁剪图
     bool deleteFaceRecordsByTask(int task_id);
+    /**
+     * @brief 点名注册落库原子替换：事务内删旧 face_records + 批量插新 + 回写 tasks 统计
+     * @param unique_index[i] 第 i 条记录的去重序号原值（face.similar_to_id 的映射键，
+     *        与 records 等长；重复脸据此在事务内改写成真实 rowid）
+     * @return false 时整批已 ROLLBACK，库里仍是调用前的样子（审计 P2-27）
+     */
+    bool replaceFaceRecordsForTask(int task_id,
+                                   const std::vector<FaceRecord>& records,
+                                   const std::vector<int>& unique_index,
+                                   int registered_count);
     std::vector<FaceRecord> getFaceRecordsByTask(int task_id);
     std::vector<FaceRecord> getUniqueFacesByTask(int task_id);  // 获取去重后的人脸（is_duplicate=0）
     /// 仅更新三条路径与去重标记，**不改 feature_blob**（特征一旦写入就只读，见上）

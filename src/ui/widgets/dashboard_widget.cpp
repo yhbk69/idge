@@ -9,6 +9,7 @@
 #include <QHideEvent>
 #include "theme.h"
 #include "alarm_manager.h"
+#include "alarm_labels.h"
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -56,15 +57,14 @@ void DashboardWidget::hideEvent(QHideEvent *event)
 /* 
 ====================================================
 作用：创建统计卡片组件
-说明：创建带标题、数值、单位和描述的卡片
+说明：创建带标题、数值、单位的卡片（描述文字已移除，小屏精简）
 参数：titleText - 卡片标题，unit - 单位文本
       valueLabel - 数值标签指针的指针（输出参数）
-      descLabel - 描述标签指针的指针（输出参数）
 返回值：创建的卡片组件
 ====================================================
 */
 QWidget *DashboardWidget::createCard(const QString &titleText, const QString &unit,
-                                      QLabel **valueLabel, QLabel **descLabel)
+                                      QLabel **valueLabel)
 {
     // 创建卡片框架
     QFrame *card = new QFrame();
@@ -72,7 +72,7 @@ QWidget *DashboardWidget::createCard(const QString &titleText, const QString &un
     card->setStyleSheet(
         QString("QFrame { background: %1; border-radius: 8px; padding: 6px; }").arg(theme::PANEL)
     );
-    card->setMinimumHeight(135);  // 最小高度
+    card->setMinimumHeight(150);  // 最小高度（FS_KPI 放大到 34 后需要更高）
     card->setMinimumWidth(240);   // 最小宽度
 
     // 创建垂直布局
@@ -102,12 +102,6 @@ QWidget *DashboardWidget::createCard(const QString &titleText, const QString &un
     }
     valLay->addStretch();  // 添加弹性空间
     lay->addLayout(valLay);
-
-    // 创建描述标签
-    *descLabel = new QLabel("");
-    (*descLabel)->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
-    (*descLabel)->setWordWrap(true);  // 启用自动换行
-    lay->addWidget(*descLabel);
 
     return card;
 }
@@ -141,13 +135,13 @@ void DashboardWidget::setupUi()
 
     // 添加四个统计卡片
     cardGrid->addWidget(
-        createCard("检测总数", "次", &lblDetections_, &lblDetectionsDesc_), 0, 0);
+        createCard("检测总数", "次", &lblDetections_), 0, 0);
     cardGrid->addWidget(
-        createCard("报警次数", "条", &lblAlarms_, &lblAlarmsDesc_), 0, 1);
+        createCard("报警次数", "条", &lblAlarms_), 0, 1);
     cardGrid->addWidget(
-        createCard("在线通道", "路", &lblChannels_, &lblChannelsDesc_), 0, 2);
+        createCard("在线通道", "路", &lblChannels_), 0, 2);
     cardGrid->addWidget(
-        createCard("运行时长", "", &lblUptime_, &lblUptimeDesc_), 0, 3);
+        createCard("运行时长", "", &lblUptime_), 0, 3);
     
     // 设置列拉伸因子，使四列等宽
     cardGrid->setColumnStretch(0, 1);
@@ -176,7 +170,7 @@ void DashboardWidget::setupUi()
         frame->setFrameShape(QFrame::StyledPanel);
         frame->setStyleSheet(
             QString("QFrame { background: %1; border-radius: 6px; padding: 12px; }").arg(theme::PANEL));
-        frame->setMinimumHeight(52);
+        frame->setMinimumHeight(60);
         QHBoxLayout *h = new QHBoxLayout(frame);
         h->setContentsMargins(14, 6, 14, 6);
         QLabel *lbl = new QLabel(label);
@@ -189,11 +183,9 @@ void DashboardWidget::setupUi()
         sysGrid->addWidget(frame, row, col);
     };
 
-    // 创建四个系统状态卡片
+    // 系统状态精简：只保留 CPU / 内存两项核心资源，温度/NPU 移除（小屏腾空间）
     makeStatusCard("CPU 使用率", &lblCpu_, 0, 0);
     makeStatusCard("内存使用率", &lblMem_, 0, 1);
-    makeStatusCard("芯片温度", &lblTemp_, 1, 0);
-    makeStatusCard("NPU 状态", &lblNpu_, 1, 1);
 
     mainLay->addLayout(sysGrid);
 
@@ -266,18 +258,14 @@ void DashboardWidget::refreshStats()
 
     // 更新检测总数
     lblDetections_->setText(QString::number(mgr.totalDetections()));
-    lblDetectionsDesc_->setText("本次运行累计检测目标数");
 
     // 更新报警次数
     int alarmCnt = mgr.alarmCount();
     lblAlarms_->setText(QString::number(alarmCnt));
-    int unack = mgr.unacknowledgedCount();  // 获取未确认告警数
-    lblAlarmsDesc_->setText(unack > 0 ? QString("其中 %1 条未确认").arg(unack) : "全部已确认");
 
     // 更新在线通道数
     int online = mgr.onlineChannelCount();
     lblChannels_->setText(QString::number(online));
-    lblChannelsDesc_->setText(online > 0 ? "正在解码的视频通道" : "暂无通道在线");
 
     // 计算并显示运行时长
     qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - startTime_;
@@ -289,12 +277,11 @@ void DashboardWidget::refreshStats()
         .arg(hr, 2, 10, QChar('0'))   // 小时，两位数，前导零
         .arg(min, 2, 10, QChar('0'))  // 分钟，两位数，前导零
         .arg(sec, 2, 10, QChar('0'))); // 秒，两位数，前导零
-    lblUptimeDesc_->setText("自程序启动以来");
 
     /* 
     ====================================================
     系统状态监控
-    说明：读取Linux系统文件获取CPU、内存、温度信息
+    说明：读取Linux系统文件获取CPU、内存信息
     ====================================================
     */
     
@@ -351,20 +338,7 @@ void DashboardWidget::refreshStats()
         }
     }
 
-    // 温度监控
-    // 通过读取sysfs文件获取芯片温度
-    QFile tempFile("/sys/class/thermal/thermal_zone0/temp");
-    if (tempFile.open(QIODevice::ReadOnly)) {
-        int temp = tempFile.readAll().trimmed().toInt();  // 读取温度值（毫摄氏度）
-        tempFile.close();
-        // 转换为摄氏度并格式化显示
-        lblTemp_->setText(QString("%1°C").arg(temp / 1000.0, 0, 'f', 1));
-    }
-
-    // NPU状态（硬编码为3核在线）
-    // ⚠ 展示值非实测：未读取 /sys/rknpu 或 rvdbg 节点，仅静态文案占位，
-    //   排查"看板显示 3 核在线但 NPU 实际异常"时勿被误导。
-    lblNpu_->setText("3 核在线");
+    // 温度监控已移除（小屏精简，只保留 CPU/内存）；NPU 展示值本就为静态占位，一并移除。
 
     /* 
     ====================================================
@@ -403,10 +377,10 @@ void DashboardWidget::refreshStats()
             QHBoxLayout *h = new QHBoxLayout(row);
             h->setContentsMargins(0, 2, 0, 2);
 
-            // 类别名称标签
-            QLabel *nameLbl = new QLabel(pair.first);
+            // 类别名称标签：统计键是英文 class_name，展示统一走中文映射
+            QLabel *nameLbl = new QLabel(alarm_labels::classNameZh(pair.first));
             nameLbl->setStyleSheet(theme::text(theme::TEXT, theme::FS_HINT));
-            nameLbl->setFixedWidth(120);
+            nameLbl->setFixedWidth(140);
             h->addWidget(nameLbl);
 
             // 文本进度条（使用█字符）
@@ -422,7 +396,7 @@ void DashboardWidget::refreshStats()
             // 数量标签
             QLabel *countLbl = new QLabel(QString::number(pair.second));
             countLbl->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-            countLbl->setFixedWidth(60);
+            countLbl->setFixedWidth(72);
             countLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
             h->addWidget(countLbl);
 

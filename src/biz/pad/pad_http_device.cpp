@@ -164,9 +164,10 @@ void registerDeviceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                      });
 
     // ── §7.2 GET /api/health ───────────────────────────────────────────
+    // 不捕获 ctx：它是 registerPadHttpRoutes 的**栈参数**，引用捕获会在注册函数
+    // 返回后悬垂（audit P3：当前 lambda 没用 ctx 所以没炸，但谁往里加一行就是野引用）。
     server->addRoute(QStringLiteral("GET"), QStringLiteral("/api/health"),
-                     [&ctx](const padhttp::Request &) -> padhttp::Reply {
-                         Q_UNUSED(ctx);
+                     [](const padhttp::Request &) -> padhttp::Reply {
                          QJsonObject data;
                          data.insert(QStringLiteral("ok"), true);
                          data.insert(QStringLiteral("serverTime"), pad::wireNow());

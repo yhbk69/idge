@@ -22,6 +22,7 @@
 #include <ctime>
 #include <sstream>
 #include <iomanip>
+#include <map>
 #include <utility>
 
 BusinessDBManager::BusinessDBManager() : db_(nullptr), initialized_(false) {}
@@ -454,6 +455,89 @@ bool BusinessDBManager::deleteFaceRecordsByTask(int task_id) {
     sqlite3_finalize(stmt);
     
     return success;
+}
+
+// 点名注册落库原子化（审计 P2-27）：删旧 + 批量插新 + 任务统计在同一个
+// BEGIN IMMEDIATE 事务里完成，任一步失败整体 ROLLBACK——掉电不再出现
+// "旧记录已删、新记录只插了一半"的半更新态（与 replaceCancellationData 同一口径）。
+// unique_index 是每条记录对应的"去重序号"原值（face.similar_to_index）：
+// is_duplicate=0 时以落库 rowid 登记进映射；is_duplicate=1 时按映射改写 similar_to_id。
+// 顺序敏感：唯一脸必须先于指向它的重复脸入库（服务层按照片序构造，天然满足）。
+bool BusinessDBManager::replaceFaceRecordsForTask(
+    int task_id,
+    const std::vector<FaceRecord>& records,
+    const std::vector<int>& unique_index,
+    int registered_count) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!initialized_) return false;
+    if (unique_index.size() != records.size()) return false;
+
+    if (sqlite3_exec(db_, "BEGIN IMMEDIATE TRANSACTION;", nullptr, nullptr, nullptr) != SQLITE_OK)
+        return false;
+    auto rollback = [this]() { sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr); };
+
+    std::map<int, int> index_to_record_id;
+    const char* delSql = "DELETE FROM face_records WHERE task_id = ?;";
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, delSql, -1, &stmt, nullptr) != SQLITE_OK) { rollback(); return false; }
+        sqlite3_bind_int(stmt, 1, task_id);
+        bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_finalize(stmt);
+        if (!ok) { rollback(); return false; }
+    }
+
+    const char* insSql = R"(
+        INSERT INTO face_records
+        (task_id, feature_blob, original_photo_path, processed_photo_path,
+         face_photo_path, face_index, is_duplicate, similar_to_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    )";
+    for (size_t i = 0; i < records.size(); ++i) {
+        FaceRecord rec = records[i];
+        if (rec.is_duplicate) {
+            auto it = index_to_record_id.find(unique_index[i]);
+            // 映射缺失 = 重复脸先于唯一脸入库或序号越界，属脏数据 → 整批回滚，
+            // 而不是静默写 similar_to_id=0 把溯源关系弄丢。
+            if (it == index_to_record_id.end()) { rollback(); return false; }
+            rec.similar_to_id = it->second;
+        }
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, insSql, -1, &stmt, nullptr) != SQLITE_OK) { rollback(); return false; }
+        std::vector<uint8_t> blob = featureToBlob(rec.feature);
+        sqlite3_bind_int(stmt, 1, rec.task_id);
+        sqlite3_bind_blob(stmt, 2, blob.data(), static_cast<int>(blob.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, rec.original_photo_path.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, rec.processed_photo_path.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, rec.face_photo_path.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 6, rec.face_index);
+        sqlite3_bind_int(stmt, 7, rec.is_duplicate);
+        sqlite3_bind_int(stmt, 8, rec.similar_to_id);
+        bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        int record_id = ok ? sqlite3_last_insert_rowid(db_) : -1;
+        sqlite3_finalize(stmt);
+        if (!ok) { rollback(); return false; }
+        if (!rec.is_duplicate) index_to_record_id[unique_index[i]] = record_id;
+    }
+
+    const char* updSql = "UPDATE tasks SET registered_count = ?, cancelled_count = ?, is_cancelled = ? WHERE id = ?;";
+    {
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, updSql, -1, &stmt, nullptr) != SQLITE_OK) { rollback(); return false; }
+        sqlite3_bind_int(stmt, 1, registered_count);
+        sqlite3_bind_int(stmt, 2, 0);
+        sqlite3_bind_int(stmt, 3, 0);
+        sqlite3_bind_int(stmt, 4, task_id);
+        bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_finalize(stmt);
+        if (!ok) { rollback(); return false; }
+    }
+
+    if (sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        rollback();
+        return false;
+    }
+    return true;
 }
 
 // 按 task 取全部人脸（含 is_duplicate=1 的那些，比对页要显示"谁和谁撞脸"就得拿全集）。

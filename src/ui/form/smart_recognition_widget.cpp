@@ -2,9 +2,11 @@
 
 /**
  * @file smart_recognition_widget.cpp
- * @brief 智能识别页实现 —— 二维码 + OCR 铭牌 + 人员点名 + 设备盘点（四卡片入口）
+ * @brief 智能识别页实现 —— 人员点名 + 设备盘点（二维码 / OCR 卡片已暂时从 UI 移除）
  *
- * 页面本身只是一张四卡片的入口页（setupUi）。前两张是识别工具：
+ * 页面当前只有两张业务卡片（setupUi），二维码 / OCR 两条识别链路的逻辑仍保留在
+ * 本文件中（openQrScanner / openOcrScanner 及 OCR 辅助方法），恢复界面时重新加回
+ * 第一行卡片即可。以下说明保留给恢复后的识别工具：
  *   1. 二维码：本文件只剩一行 `QrScanDialog::openFullScanner(this)`。
  *      预览、实时扫描（窗格打开即扫，没有快门键）、ZBar 解码、结果区（单码直显内容、
  *      多码在冻结图上叠圆点按钮点选）都在共用模块 src/ui/widgets/qr_scan_dialog.cpp 里
@@ -66,6 +68,7 @@
 #include <QPainter>
 #include <QMouseEvent>
 #include <QImage>
+#include <QStyle>
 
 #include <opencv2/opencv.hpp>
 
@@ -233,12 +236,36 @@ public:
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override {
-        if (event->type() == QEvent::MouseButtonRelease) {
-            auto* frame = qobject_cast<QFrame*>(obj);
-            if (frame && frame->cursor() == Qt::PointingHandCursor) {
+        auto* frame = qobject_cast<QFrame*>(obj);
+        if (!frame)
+            return QObject::eventFilter(obj, event);
+
+        const bool clickable = frame->cursor() == Qt::PointingHandCursor;
+        const auto setPressed = [frame](bool pressed) {
+            if (frame->property("pressed").toBool() == pressed)
+                return;
+            frame->setProperty("pressed", pressed);
+            frame->style()->unpolish(frame);
+            frame->style()->polish(frame);
+        };
+
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+            if (clickable)
+                setPressed(true);   // 触屏没有 hover，按下时用压暗反馈确认已命中
+            break;
+        case QEvent::MouseButtonRelease:
+            setPressed(false);
+            if (clickable) {
                 if (handler_) handler_();
                 return true;
             }
+            break;
+        case QEvent::Leave:
+            setPressed(false);
+            break;
+        default:
+            break;
         }
         return QObject::eventFilter(obj, event);
     }
@@ -268,7 +295,7 @@ SmartRecognitionWidget::SmartRecognitionWidget(const std::string& workspace,
     header->setSpacing(8);
 
     header->addWidget(textLabel(QStringLiteral("智能识别"), theme::FS_PAGE, theme::TEXT, this, true));
-    header->addWidget(textLabel(QStringLiteral("识别工具与现场业务入口：二维码 / OCR / 人员点名 / 设备盘点"),
+    header->addWidget(textLabel(QStringLiteral("现场业务入口：人员点名 / 设备盘点"),
                                 theme::FS_HINT, theme::TEXT_MUTED, this));
 
     root->addLayout(header);
@@ -280,32 +307,8 @@ SmartRecognitionWidget::SmartRecognitionWidget(const std::string& workspace,
     auto* buttonGrid = new QVBoxLayout;
     buttonGrid->setSpacing(28);
 
-    auto* row1 = new QHBoxLayout;
-    row1->setSpacing(36);
-
-#ifdef HAS_ZBAR
-    auto* qrBtn = createLargeButton(
-        QStringLiteral("二维码识别"),
-        QStringLiteral("拍摄画面中的二维码并解析内容"),
-        theme::ACCENT, true);
-#else
-    auto* qrBtn = createLargeButton(
-        QStringLiteral("二维码识别"),
-        QStringLiteral("本机构建未启用 ZBar，无法使用"),
-        theme::ACCENT, false);
-#endif
-
-    const bool modelsReady = ocrModelsReady();
-    auto* ocrBtn = createLargeButton(
-        QStringLiteral("OCR 识别"),
-        modelsReady ? QStringLiteral("拍摄设备铭牌照片提取文字")
-                    : QStringLiteral("模型文件未部署"),
-        theme::SKY, modelsReady);
-
-    row1->addWidget(qrBtn);
-    row1->addWidget(ocrBtn);
-    buttonGrid->addLayout(row1);
-
+    // 二维码 / OCR 卡片暂时从界面移除（openQrScanner / openOcrScanner 及相关逻辑保留），
+    // 恢复时把 row1 重新 addLayout 到这里即可。
     auto* row2 = new QHBoxLayout;
     row2->setSpacing(36);
     auto* rollCallBtn = createLargeButton(
@@ -341,8 +344,9 @@ QWidget* SmartRecognitionWidget::createLargeButton(const QString& title, const Q
     btn->setStyleSheet(QString(
         "QFrame#smartRecognitionCard { background: %1; border: 2px solid %2; border-radius: 12px; }"
         "QFrame#smartRecognitionCard:hover { border-color: %3; }"
+        "QFrame#smartRecognitionCard[pressed=\"true\"] { background: %4; border-color: %3; }"
         "QFrame#smartRecognitionCard QLabel { background: transparent; border: none; border-radius: 0; }")
-        .arg(theme::PANEL, theme::BORDER, enabled ? accent : theme::BORDER));
+        .arg(theme::PANEL, theme::BORDER, enabled ? accent : theme::BORDER, theme::HOVER));
 
     auto* layout = new QVBoxLayout(btn);
     layout->setContentsMargins(36, 30, 36, 30);

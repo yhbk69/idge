@@ -80,8 +80,8 @@ void VideoAlarmWidget::setupUi()
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    // 标题
-    QLabel *title = new QLabel("报警信息");
+    // 标题：明确是"待办"而不是历史流水，处置完会自动从这里消失。
+    QLabel *title = new QLabel(QStringLiteral("未处理报警"));
     title->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: bold; padding: 8px 12px; background: %3;")
                              .arg(theme::TEXT).arg(theme::FS_BODY).arg(theme::PANEL));
     mainLayout->addWidget(title);
@@ -110,6 +110,25 @@ void VideoAlarmWidget::setupUi()
 
     scrollArea_->setWidget(contentWidget_);
     mainLayout->addWidget(scrollArea_, 1);
+
+    // 空态：无报警时盖住滚动区，给工人一个明确结论，而不是空白。
+    emptyLabel_ = new QLabel(QStringLiteral("暂无未处理报警\n设备运行正常"), this);
+    emptyLabel_->setObjectName("alarmEmpty");
+    emptyLabel_->setAlignment(Qt::AlignCenter);
+    emptyLabel_->setWordWrap(true);
+    emptyLabel_->setStyleSheet(QString("color: %1; font-size:%2px; padding: 24px;")
+                                   .arg(theme::TEXT_MUTED)
+                                   .arg(theme::FS_BODY));
+    emptyLabel_->hide();
+    mainLayout->addWidget(emptyLabel_, 1);
+}
+
+void VideoAlarmWidget::updateEmptyState()
+{
+    if (!emptyLabel_ || !scrollArea_) return;
+    const bool empty = items_.isEmpty();
+    emptyLabel_->setVisible(empty);
+    scrollArea_->setVisible(!empty);
 }
 
 // 增量对齐（详见文件头【一条不变式】）。三步的顺序不能换：
@@ -127,7 +146,9 @@ void VideoAlarmWidget::refreshAlarms()
     QElapsedTimer probe;
     probe.start();
 
-    // 权威集合：过滤误报后取最近 20 条，新→旧（与历史显示语义一致）
+    // 权威集合：只取待处理（pending），最近 20 条，新→旧。
+    // 已确认/已处置/误报都不进这块面板——它是工人的待办，不是历史流水；
+    // 历史查询在「报警数据」页。
     const QVector<AlarmRecord> alarms = AlarmManager::instance().alarms();
     const qint64 fetchMs = probe.elapsed();
     QVector<AlarmRecord> wantedRecords;
@@ -135,10 +156,14 @@ void VideoAlarmWidget::refreshAlarms()
     QStringList wantedIds;
     wantedIds.reserve(kMaxDisplay);
     for (int i = alarms.size() - 1; i >= 0 && wantedRecords.size() < kMaxDisplay; --i) {
-        if (alarms[i].status == "false_alarm") continue;
+        if (alarms[i].status != "pending") continue;
         wantedRecords.append(alarms[i]);
         wantedIds.append(alarms[i].id);
     }
+
+    // 空态/列表切换放在判重之前：首帧与“最后一条被确认/处置”这两种情况
+    // 都可能集合不变或直接走到下面的 return，漏掉这里就会一直停在上一个状态。
+    updateEmptyState();
 
     // 集合与顺序都没变 → 直接返回。没有新报警的刷新只剩上面那次 alarms() 拷贝
     // （1000 条内存记录，实测 1~3ms），这条路径是稳态下的绝大多数。
@@ -193,6 +218,8 @@ void VideoAlarmWidget::showEvent(QShowEvent *event)
     QWidget::showEvent(event);
     // 隐藏期间的报警不刷新，回到本页时补一次
     refreshAlarms();
+    // 补一次空态判定：refreshAlarms 在“集合未变”时会提前返回，不能指望它每次都刷。
+    updateEmptyState();
     // 隐藏期间补读定时器会直接返回（见 retryPendingThumbs），回页时重新接上
     if (!thumbRetryLeft_.isEmpty())
         scheduleThumbRetry();
@@ -262,10 +289,9 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     // 及其后代），子控件上不要再 setStyleSheet —— 应用级才画得出卡片底（见 setupUi 注释）
     QWidget *itemWidget = new QWidget();
     itemWidget->setObjectName("alarmItem");
-    // 104→72：撤掉「详情」钮后卡片只剩两行文字，竖向再没有别的东西要地方。
-    // 侧栏列宽被 .ui 锁死 280px，横向才是稀缺的；竖向省下来的是"一屏能看几条"，
-    // 实测同一块侧栏从 ~8 条抬到 ~12 条。
-    itemWidget->setFixedHeight(72);
+    // P0 触屏批次：80→110，侧栏报警卡整卡就是入口，戴手套时 80px 偏窄。
+    // 侧栏列宽仍被 .ui 锁 280px；竖向让给命中区，宁可一屏少看几条。
+    itemWidget->setFixedHeight(110);
     // 整张卡片就是入口：光标 + 悬停变色。:hover 对普通 QWidget 要 WA_Hover 才发事件。
     itemWidget->setCursor(Qt::PointingHandCursor);
     itemWidget->setAttribute(Qt::WA_Hover, true);
@@ -330,7 +356,7 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     infoLayout->addWidget(classLabel);
 
     QDateTime dt = QDateTime::fromString(alarm.alarmTime, Qt::ISODate);
-    QLabel *metaLabel = new QLabel(QString("%1 · 通道%2")
+    QLabel *metaLabel = new QLabel(QString("%1 · 摄像头%2")
                                        .arg(dt.toString("HH:mm:ss"))
                                        .arg(alarm.channel + 1));
     metaLabel->setObjectName("alarmChannel");   // 与原来同一档字号/颜色，不新增样式

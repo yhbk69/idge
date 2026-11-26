@@ -37,7 +37,7 @@ struct PhotoProcessResult {
     std::string processed_path;           // 绘制人脸框后的“后处理图”保存路径（保存失败时为空串）
     std::vector<ProcessedFace> faces;     // 该照片上检出的全部人脸（含去重标记）
     int unique_count;                     // 该照片贡献的“唯一（非重复）”人脸数
-    std::vector<std::string> face_image_paths; // 本照片裁剪出的人脸小图路径（仅唯一人脸会裁剪保存）
+    std::vector<std::string> face_image_paths; // 本照片唯一人脸裁剪图（保存失败补空串占位，与唯一脸数等长）
 };
 
 // 一个注册任务的全量处理结果（照片结果聚合 + 人脸裁剪图清单）

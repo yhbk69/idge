@@ -9,6 +9,13 @@
 
 #include <QFileInfo>
 #include <QDebug>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QFont>
+#include <QFontMetrics>
+#include <QImage>
+#include <QPainter>
+#include <QPen>
 
 #include <cstdlib>
 #include <fstream>
@@ -23,6 +30,7 @@
 #include "task_manager.h"
 #include "qt_image_utils.h"
 #include "model_registry.h"   // 阈值回落链的唯一解析点（与主检测流水线同源）
+#include "alarm_labels.h"     // 标签中文映射（与视频叠加/报警展示同一份 label_zh.txt）
 #include "easy_timer.h"   // yolo11_model.hpp 依赖 TIMER（与 ppe_task/frmmain 同序）
 #include "yolo11_model.hpp"
 
@@ -227,9 +235,11 @@ EquipmentPhotoResult EquipmentInventoryService::processSinglePhoto(
     return result;
 }
 
-// 画框回显：与注册流程共用 loadPixmapSafe 解码（OpenCV 解码失败退回 ImageMagick）。
-// 像素流向：QPixmap -> QImage(RGB888) -> cv::Mat 视图(以 bytesPerLine 作行距) -> 转 BGR 再画。
-// cv::Mat 只是 rgb 缓冲的浅层视图（constBits 去 const），cvtColor 立即深拷贝到 image，
+// 画框回显：安全解码走 loadImageSafe（OpenCV 解码失败退回 ImageMagick）。
+// 审计 P2-28：本函数在盘点工作线程里跑，全程只碰 QImage——QPixmap 必须 GUI 线程
+// 构造（qt_image_utils.h 文件头线程约定），旧实现经 loadPixmapSafe 违反该约定。
+// 像素流向：QImage(RGB888) -> cv::Mat 视图(以 bytesPerLine 作行距) -> 转 BGR 再画。
+// cv::Mat 只是 rgb 缓冲的浅层视图（bits() 去 const），cvtColor 立即深拷贝到 image，
 // rgb 出作用域前完成物化，无悬垂指针风险
 std::string EquipmentInventoryService::drawAndSave(
     const EquipmentPhotoResult& result, const std::string& task_folder) const {
@@ -237,31 +247,65 @@ std::string EquipmentInventoryService::drawAndSave(
         std::cerr << "[equipment] draw input=" << result.original_path << std::endl;
         // Match the registration flow's image loading path. Some board images
         // cannot be decoded by OpenCV's JPEG backend, while Qt/ImageMagick can.
-        const QPixmap decoded = loadPixmapSafe(QString::fromUtf8(result.original_path.c_str()));
-        cv::Mat image;
-        if (!decoded.isNull()) {
-            const QImage rgb = decoded.toImage().convertToFormat(QImage::Format_RGB888);
-            cv::Mat rgb_view(rgb.height(), rgb.width(), CV_8UC3,
-                             const_cast<uchar*>(rgb.constBits()), rgb.bytesPerLine());
-            cv::cvtColor(rgb_view, image, cv::COLOR_RGB2BGR);
-        }
-        std::cerr << "[equipment] draw decoded image empty=" << image.empty();
-        if (!image.empty()) std::cerr << " size=" << image.cols << "x" << image.rows;
-        std::cerr << std::endl;
-        if (image.empty()) return {};   // 解码失败：返回空串，上层判该照片失败
+        const QImage decoded = loadImageSafe(QString::fromUtf8(result.original_path.c_str()));
+        if (decoded.isNull()) return {};   // 解码失败：返回空串，上层判该照片失败
+        QImage canvas = decoded.convertToFormat(QImage::Format_RGB888);
+        if (canvas.isNull()) return {};
+        std::cerr << "[equipment] draw decoded size=" << canvas.width() << "x"
+                  << canvas.height() << std::endl;
 
-        const cv::Rect image_bounds(0, 0, image.cols, image.rows);
-        for (const auto& detection : result.detections) {
-            // 与图像边界求交剔除越界框；求交后非正的宽高说明框完全在图外，跳过
-            const cv::Rect rect = detection.rect & image_bounds;
-            if (rect.width <= 0 || rect.height <= 0) continue;
-            std::ostringstream text;
-            text << detection.label << " " << std::fixed << std::setprecision(2)
-                 << detection.confidence;
-            cv::rectangle(image, rect, cv::Scalar(0, 255, 0), 3);
-            // 标签文字画框上方 8px；max(20,·) 防框贴顶时文字被裁出画面
-            cv::putText(image, text.str(), cv::Point(rect.x, std::max(20, rect.y - 8)),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
+        // 中文标签用 QPainter 绘制：cv::putText 只支持 ASCII，中文会整段丢失。
+        // 无 QGuiApplication（字体环境缺失）或 QPainter 起不来时回落英文 + cv::putText。
+        bool drewZh = false;
+        if (qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr) {
+            QPainter painter(&canvas);
+            QFont font;
+            font.setPixelSize(20);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.setPen(QPen(QColor(0, 255, 0), 3));
+            const QFontMetrics fm(font);
+            const QRect image_bounds(0, 0, canvas.width(), canvas.height());
+            for (const auto& detection : result.detections) {
+                const cv::Rect cv_rect = detection.rect & cv::Rect(
+                    0, 0, canvas.width(), canvas.height());
+                if (cv_rect.width <= 0 || cv_rect.height <= 0) continue;
+                const QRect rect(cv_rect.x, cv_rect.y, cv_rect.width, cv_rect.height);
+                const QString labelZh = alarm_labels::classNameZh(
+                    QString::fromUtf8(detection.label.c_str()));
+                const QString text = QStringLiteral("%1 %2").arg(labelZh)
+                    .arg(detection.confidence, 0, 'f', 2);
+                painter.drawRect(rect.intersected(image_bounds));
+                // 文字画在框上方；贴顶时以升部为基线，保证不被裁出画面
+                painter.drawText(QPoint(rect.left(), std::max(fm.ascent() + 2, rect.top() - 6)),
+                                 text);
+            }
+            // begin 失败时所有绘制调用静默 no-op（P3-19）：以 isActive 为准，
+            // 画不上就按 false 回落 cv::putText 英文，不能无条件置真。
+            // ⚠ 必须在 end() 之前取值——end() 后 isActive 恒 false。
+            drewZh = painter.isActive();
+            painter.end();
+        }
+
+        // QImage(RGB888) -> cv::Mat(BGR)，仍用 cv::imwrite 落盘，避免依赖板端 Qt 图片保存插件
+        cv::Mat rgb_view(canvas.height(), canvas.width(), CV_8UC3,
+                         canvas.bits(), canvas.bytesPerLine());
+        cv::Mat image;
+        cv::cvtColor(rgb_view, image, cv::COLOR_RGB2BGR);
+        if (!drewZh) {
+            const cv::Rect image_bounds(0, 0, image.cols, image.rows);
+            for (const auto& detection : result.detections) {
+                // 与图像边界求交剔除越界框；求交后非正的宽高说明框完全在图外，跳过
+                const cv::Rect rect = detection.rect & image_bounds;
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                std::ostringstream text;
+                text << detection.label << " " << std::fixed << std::setprecision(2)
+                     << detection.confidence;
+                cv::rectangle(image, rect, cv::Scalar(0, 255, 0), 3);
+                // 标签文字画框上方 8px；max(20,·) 防框贴顶时文字被裁出画面
+                cv::putText(image, text.str(), cv::Point(rect.x, std::max(20, rect.y - 8)),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 0), 2);
+            }
         }
 
         const std::string filename = TaskManager::generateUniqueFilename("processed_equipment", "png");
@@ -294,8 +338,12 @@ EquipmentTaskResult EquipmentInventoryService::processPhotos(
 
     for (const auto& path : photo_paths) {
         EquipmentPhotoResult photo = processSinglePhoto(path, task.folder_path);
-        // 各照片直方图并入任务级 total_counts（同标签跨照片累加=品类总数）
-        for (const auto& item : photo.counts) result.total_counts[item.first] += item.second;
+        // 各照片直方图并入任务级 total_counts（同标签跨照片累加=品类总数）。
+        // 只并成功的照片（P3-19）：失败照虽已检出 detections，但画框回显/归档
+        // 都没走完，计入会让页面合计与明细对不上。
+        if (photo.success) {
+            for (const auto& item : photo.counts) result.total_counts[item.first] += item.second;
+        }
         if (!photo.success && result.error_message.empty()) result.error_message = photo.error_message;
         result.photos.push_back(std::move(photo));
     }

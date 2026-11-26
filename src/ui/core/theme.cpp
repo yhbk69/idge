@@ -73,7 +73,7 @@ QString chip(const char *fg, const char *bg, int px, int radius)
 
 QString field(const char *bg)
 {
-    // T2：min-height 不含 padding/border → 总高 42 + 2*6 + 2*1 = 56px ≈ 6.3mm。
+    // T2：min-height 不含 padding/border → 总高 46 + 2*6 + 2*1 = 60px ≈ 6.7mm。
     // 不写这一句，blacksoft.css 的输入件档位会被每一处内联 field() 打穿。
     return QString("color:%1;background:%2;border:1px solid %3;border-radius:4px;"
                    "min-height:%4px;padding:6px 10px;")
@@ -91,19 +91,28 @@ QString panel(const char *bg)
 
 QString miniButton(const char *bg)
 {
-    // T3：30 + 2*8 + 2*1 = 48px ≈ 5.4mm（原来是 3px 上下 padding ≈ 24px，只有 2.7mm）。
-    return QString("color:%1;background:%2;border-radius:4px;"
-                   "min-height:%3px;padding:8px 14px;")
+    // T3：34 + 2*8 + 2*1 = 52px ≈ 5.8mm（原来是 3px 上下 padding ≈ 24px，只有 2.7mm）。
+    // 带选择器 = 只作用于按钮自身：内联裸声明会压过应用级 :hover/:pressed，
+    // 导致这些按钮在触屏上点按毫无反馈；这里连同两态一起给出。
+    return QString(
+               "QPushButton,QToolButton{color:%1;background:%2;border-radius:4px;"
+               "min-height:%3px;padding:8px 14px;border:1px solid #3d3d4d;}"
+               "QPushButton:hover,QToolButton:hover{border-color:#4fc3f7;}"
+               "QPushButton:pressed,QToolButton:pressed{background:%2;border:2px solid #4fc3f7;}")
         .arg(TEXT, bg)
         .arg(TOUCH_ROW_MIN_H);
 }
 
 QString mainButton(const char *bg)
 {
-    // T1：54 + 2*8 + 2*1 = 72px ≈ 8.1mm。padding 与 miniButton 同值，只有 min-height 差档，
+    // T1：58 + 2*8 + 2*1 = 76px ≈ 8.5mm。padding 与 miniButton 同值，只有 min-height 差档，
     // 这样同一批按钮换档时横向留白一致，不会出现"高度变了宽度没变"的错位。
-    return QString("color:%1;background:%2;border-radius:4px;"
-                   "min-height:%3px;padding:8px 14px;")
+    // hover/pressed 一并写进选择器，理由同 miniButton。
+    return QString(
+               "QPushButton,QToolButton{color:%1;background:%2;border-radius:4px;"
+               "min-height:%3px;padding:8px 14px;border:1px solid #3d3d4d;}"
+               "QPushButton:hover,QToolButton:hover{border-color:#4fc3f7;}"
+               "QPushButton:pressed,QToolButton:pressed{background:%2;border:2px solid #4fc3f7;}")
         .arg(TEXT, bg)
         .arg(TOUCH_MAIN_MIN_H);
 }

@@ -87,6 +87,22 @@ public:
             std::cerr << "[YOLO11Model] 模型加载失败: " << modelPath << std::endl;
             throw std::runtime_error("Failed to load model: " + modelPath);
         }
+        // 防线（审计 P0-3）：解码按 numClasses 遍历 score 通道，labels/meta 给的数
+        // 大于模型输出通道就是越界读 NPU 缓冲。以第一个 score 输出（NCHW 的 dims[1]）
+        // 为准夹住；不一致单独告警，便于现场发现"标签文件与权重不匹配"。
+        if (app_ctx.io_num.n_output >= 3) {
+            const int modelClasses = static_cast<int>(app_ctx.output_attrs[1].dims[1]);
+            if (modelClasses > 0 && this->numClasses > modelClasses) {
+                std::cerr << "[YOLO11Model] numClasses=" << this->numClasses
+                          << " 超出模型输出通道 " << modelClasses << "，按输出通道夹取: "
+                          << modelPath << std::endl;
+                this->numClasses = modelClasses;
+            } else if (modelClasses > 0 && this->numClasses < modelClasses) {
+                std::cerr << "[YOLO11Model] 警告：numClasses=" << this->numClasses
+                          << " 少于模型输出通道 " << modelClasses << "（尾部类别不会被解码）: "
+                          << modelPath << std::endl;
+            }
+        }
     }
 
     /**
@@ -124,13 +140,13 @@ public:
     {
         int ret;
         int model_len = 0;
-        char *model;
+        char *model = NULL;
         rknn_context ctx = 0;
 
         memset(app_ctx, 0, sizeof(rknn_app_context_t));
         // Load RKNN Model
         model_len = read_data_from_file(model_path, &model);
-        if (model == NULL)
+        if (model == NULL || model_len <= 0)
         {
             printf("read model file fail!\n");
             return -1;
@@ -159,6 +175,7 @@ public:
         if (ret != RKNN_SUCC)
         {
             printf("rknn_query fail! ret=%d\n", ret);
+            rknn_destroy(ctx);
             return -1;
         }
         printf("model input num: %d, output num: %d\n", io_num.n_input, io_num.n_output);
@@ -174,6 +191,7 @@ public:
             if (ret != RKNN_SUCC)
             {
                 printf("rknn_query fail! ret=%d\n", ret);
+                rknn_destroy(ctx);
                 return -1;
             }
             dump_tensor_attr(&(input_native_attrs[i]));
@@ -189,6 +207,7 @@ public:
         if (ret < 0)
         {
             printf("input_mems rknn_set_io_mem fail! ret=%d\n", ret);
+            rknn_destroy(ctx);
             return -1;
         }
 
@@ -203,6 +222,7 @@ public:
             if (ret != RKNN_SUCC)
             {
                 printf("rknn_query fail! ret=%d\n", ret);
+                rknn_destroy(ctx);
                 return -1;
             }
             dump_tensor_attr(&(output_native_attrs[i]));
@@ -212,6 +232,7 @@ public:
         // 边界检查：output_mems 数组固定大小为 9，超出会越界
         if (io_num.n_output > 9) {
             printf("init_yolo11_model: output count %u exceeds max 9\n", io_num.n_output);
+            rknn_destroy(ctx);
             return -1;
         }
         for (uint32_t i = 0; i < io_num.n_output; ++i)
@@ -221,6 +242,7 @@ public:
             if (ret < 0)
             {
                 printf("output_mems rknn_set_io_mem fail! ret=%d\n", ret);
+                rknn_destroy(ctx);
                 return -1;
             }
         }
@@ -247,6 +269,7 @@ public:
             if (ret != RKNN_SUCC)
             {
                 printf("rknn_query fail! ret=%d\n", ret);
+                rknn_destroy(ctx);
                 return -1;
             }
         }
@@ -260,6 +283,7 @@ public:
             if (ret != RKNN_SUCC)
             {
                 printf("rknn_query fail! ret=%d\n", ret);
+                rknn_destroy(ctx);
                 return -1;
             }
         }

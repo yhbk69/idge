@@ -470,8 +470,10 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                                          return padhttp::replyNotFound(
                                              QString::fromUtf8("本机没有这条围栏"), detail);
                                      if (outcome == geofence::PadFenceStore::ApplyOutcome::WrongVersion)
-                                         return padhttp::replyNotFound(
-                                             QString::fromUtf8("这条围栏里没有那个版本"), detail);
+                                         // 与上面的预检同档（本文件头映射表：版本不存在 → 409/2005，
+                                         // 审计 P3：此前这里回 404，同一件事两种判法）
+                                         return padhttp::replyConflictCode(
+                                             2005, QString::fromUtf8("这条围栏里没有那个版本"), detail);
                                      if (outcome == geofence::PadFenceStore::ApplyOutcome::NotADraft)
                                          return padhttp::replyConflictCode(
                                              2005, QString::fromUtf8("只有草稿能下发"), detail);

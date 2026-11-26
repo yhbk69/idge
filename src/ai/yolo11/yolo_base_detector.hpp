@@ -175,6 +175,10 @@ protected:
                 // 移除回车符以实现跨平台兼容性（Windows \r\n → Linux \n）
                 if (!line.empty() && line.back() == '\r')
                     line.pop_back();
+                // 空行跳过：与 ModelRegistry::readLabelLines 同一口径，
+                // 否则带尾空行的 labels.txt 会让"按标签行数取 numClasses"多 1。
+                if (line.empty())
+                    continue;
                 classNames.emplace_back(line);
             }
         }

@@ -177,20 +177,32 @@ void FenceManager::loadFromConfig()
     currentTaskId_ = currentTaskId();
 
     NativeFenceStore store;
-    const bool dbEmpty = (store.fenceCount() == 0);
 
-    // ── 一次性迁移：DB 空但 config.json 有形状 → 灌进 DB（taskId="" 作为全局历史）──
-    if (dbEmpty) {
+    // ── 迁移：config.json 有形状 → 灌进 DB（taskId="" 作为全局历史）──
+    // 审计 P0-2：判据不再是「全库为空」。旧口径只要本轮有一个通道先写成功，
+    // 下次启动 fenceCount()>0 就整体跳过，失败通道的 shapes 永久滞留 config，
+    // 而判定链只读 DB → 该通道区域侵入再也不报警。现在按通道幂等：
+    // config 仍有 shapes 且该 cameraId 在库里还没有活跃围栏，就迁这一路。
+    {
         QJsonObject channels = cfg.geofenceChannels();
         const QString legacyMode = cfg.geofenceMode();
-        bool migrationOk = true;
-        int migratedCount = 0;
+        QStringList migratedKeys;   // 成功入库（或库里已有）的通道，循环后只清这些
+        bool anyPending = false;
         for (auto it = channels.begin(); it != channels.end(); ++it) {
             const int ch = it.key().toInt();
             const QJsonObject chObj = it.value().toObject();
             const QJsonArray shapesArr = chObj["shapes"].toArray();
             if (shapesArr.isEmpty())
                 continue;
+            anyPending = true;
+
+            const QString cameraId = QStringLiteral("CH%1").arg(ch);
+            PadFence existing;
+            if (store.loadActiveFence(QString(), cameraId, &existing)) {
+                // 库里这一路已有围栏：视为迁移已完成，直接进入清理，不重复入库
+                migratedKeys.append(it.key());
+                continue;
+            }
 
             ChannelFence cf;
             cf.enabled = chObj["enabled"].toBool(true);
@@ -218,6 +230,13 @@ void FenceManager::loadFromConfig()
                             p.x = normFromPixel(p.x, 0, ow);
                             p.y = normFromPixel(p.y, 0, oh);
                         }
+                    } else {
+                        // 像素坐标却没有 overlay_w/h：原样落库等于把像素值当万分比
+                        // （640px → 6.4%），围栏缩到画面左上角、闯入大面积漏报
+                        // （审计 P0-4）。宁可跳过并告警，也不静默落一个坏形状。
+                        qWarning() << "[Fence] 通道" << ch
+                                   << "旧围栏为像素坐标且缺 overlay_w/h，无法换算，跳过该形状迁移";
+                        continue;
                     }
                 }
                 if (!shape.points.empty())
@@ -226,34 +245,35 @@ void FenceManager::loadFromConfig()
 
             if (!cf.shapes.empty()) {
                 // 迁移到 DB（taskId="" 作为全局历史；登录后按 task 另画）
-                const QString cameraId = QStringLiteral("CH%1").arg(ch);
                 const QString name = QStringLiteral("通道%1围栏").arg(ch);
                 const QString fid = store.saveActiveVersion(QString(), cameraId, QString(), name,
                                                             shapesToRegions(cf.shapes));
                 if (fid.isEmpty()) {
-                    qWarning() << "[Fence] 通道" << ch << "围栏迁移到 DB 失败，保留 config.json 原值下次重试";
-                    migrationOk = false;
+                    // 只失败这一路：保留它的 config shapes，下次启动仍会重试（P0-2）
+                    qWarning() << "[Fence] 通道" << ch << "围栏迁移到 DB 失败，保留该通道 config 原值下次重试";
                 } else {
-                    ++migratedCount;
+                    migratedKeys.append(it.key());
                 }
             }
         }
 
-        // 只在迁移全部成功后才清 config.json 里的 shapes（保留 enabled/alarmClass/throttle）。
-        // 任一通道失败就保留 config，下次启动重试——绝不丢数据。
-        if (migrationOk && migratedCount > 0) {
-            QJsonObject cleaned;
-            for (auto it = channels.begin(); it != channels.end(); ++it) {
-                QJsonObject chObj = it.value().toObject();
+        // 只清"已成功入库"的通道那几份 shapes（保留 enabled/alarmClass/throttle 等其余键）。
+        // 失败/未涉及的通道原样留在 config，下次启动按通道幂等重试——绝不丢数据。
+        if (!migratedKeys.isEmpty()) {
+            for (const QString &key : migratedKeys) {
+                QJsonObject chObj = channels[key].toObject();
                 chObj.remove("shapes");
                 chObj.remove("coord");
                 chObj.remove("overlay_w");
                 chObj.remove("overlay_h");
-                cleaned[it.key()] = chObj;
+                channels[key] = chObj;
             }
-            cfg.setGeofenceChannels(cleaned);
+            cfg.setGeofenceChannels(channels);
             cfg.save();
-            qInfo() << "[Fence] 已将 config.json 围栏形状迁移到 DB（native_fences），config 仅保留全局参数";
+            qInfo() << "[Fence] 已将" << migratedKeys.size()
+                    << "路 config.json 围栏形状迁移到 DB（native_fences），config 仅保留全局参数";
+        } else if (anyPending) {
+            qWarning() << "[Fence] 存在待迁移围栏但无一成功入库，下次启动继续重试";
         }
     }
 
@@ -362,9 +382,10 @@ void FenceManager::refreshFromStoresLocked()
     purgeLegacyGlobalIfPadManagedLocked();
     loadNativeFencesLocked();
     mergePadFencesLocked();
-    // 内存里有形状就允许判定（与 loadFromConfig/reloadForTask 同一口径）：
-    // config 的 geofence.enabled 可能是模板默认的 false，而围栏是刚生效的。
-    if (!fences_.empty())
+    // 内存里有形状是否允许越过 config 的开关，取决于现场有没有**显式**写过 enabled：
+    //   - 老配置没有这个键（模板默认 false 也不算显式）→ 兜底启用，围栏画了就该报；
+    //   - 现场明确写了 false → 尊重它，运维必须能用一条配置停掉围栏报警（审计 P2-3）。
+    if (!fences_.empty() && !ConfigManager::instance().geofenceEnabledExplicit())
         enabled_ = true;
     // 通知所有通道的显示层重读快照（含"清空"：没围栏的通道也要发，overlay 才会擦掉旧线框）。
     // ⚠ 这里持有 mutex_，订阅方必须用 Qt::QueuedConnection——直连会在槽里调
@@ -506,6 +527,14 @@ void FenceManager::addShape(int channel, const FenceShape &shape)
     fences_[channel].shapes.push_back(shape);
     fences_[channel].enabled = true;
     enabled_ = true;
+    // 画围栏是明确的用户意图：把全局开关一并写成 true 落盘。
+    // 否则现场若显式配着 enabled:false，本次运行判定开着、重启后又静默关掉，
+    // 表现为"围栏画了过阵子不报了"（配合 refreshFromStoresLocked 的显式值尊重）。
+    {
+        ConfigManager &cfg = ConfigManager::instance();
+        cfg.setGeofenceEnabled(true);
+        cfg.save();
+    }
     persistChannelLocked(channel);
     locker.unlock();
     emit fenceChanged(channel);

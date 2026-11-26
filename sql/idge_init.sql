@@ -26,7 +26,7 @@ PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS alarms (
     id              TEXT PRIMARY KEY,                  -- 32 位十六进制 UUID（去花括号去横线，makeAlarmRecord 生成）。报警的对外身份：v1 的 alarmId、抓拍文件名对齐、UPDATE 的 WHERE 都靠它，绝不复用
     alarm_type      TEXT NOT NULL,                     -- 现在只产出三种值：detection / fence_in（闯入禁区）/ fence_out（离岗）。⚠ 历史值 `fence`（不带后缀）才是多数：实测两份库 `data/idge.db` 是 fence 933 / detection 2499、**fence_in/fence_out 零行**，`build/build_rk3588_linux/data/idge.db`（run.sh 实际加载那份）是 fence 25862 / detection 10682 / fence_in 1739 / fence_out 11。下游按 "fence" **前缀**认三代（`alarm_dao.cpp:480`、`:1243`、`alarm_list_widget.cpp:778`），精确匹配 fence_in/fence_out 的新代码都会漏掉老行——`pad_wire.cpp:148` 已经踩了（审查报告 §八 P2-4）
-    alarm_level     INTEGER NOT NULL DEFAULT 3,        -- 报警级别：1 紧急 / 2 重要 / 3 一般 / 4 提示。当前硬编码只有两档产出：普通检测=3、围栏=2；1/4 级没有产出路径（级别映射表未做）。v1 按 int 传，level 1/2 触发 Pad 全屏强提醒
+    alarm_level     INTEGER NOT NULL DEFAULT 3,        -- 报警级别：1 紧急 / 2 重要 / 3 一般 / 4 提示。级别映射已配置化（config `alarm.levels`，出厂模板含四档）：detection=3 / fence_in·fence_out=1 / fire_no_watcher=2 / ladder_no_spotter=2，产出路径齐全，不再是"硬编码两档"。v1 按 int 传，level 1/2 触发 Pad 全屏强提醒
     alarm_time      TEXT NOT NULL,                     -- 报警**发生**时间，取自推理结果的帧时刻（异常时回落当前墙钟）。定宽无偏移，见上面那段口径
     channel         INTEGER NOT NULL,                  -- 视频通道编号，0-based（0~3）；对外出数是 1-based，UI 列名"通道N"也是 +1
     class_id        INTEGER NOT NULL,                  -- 触发报警的类别在**该槽位模型** labels.txt 里的行号；跨模型不可比，去重限流用的是它不是 class_name
@@ -35,14 +35,14 @@ CREATE TABLE IF NOT EXISTS alarms (
     image_path      TEXT,                              -- 抓拍图**相对路径** data/alarms/yyyyMMdd/ch{N+1}_{类别}_{HHmmss_zzz}.jpg。入库前就填好（解码线程 deliverAlarms 先写 imagePath 再 storeAndNotify），所以报警一落地就有图可对外。⚠ 老行可能是迁移前的 "alarms/..." 前缀，读取时过 RuntimePaths::resolveStoredPath 重写
     video_path      TEXT,                              -- insert 时**必为空**：片段要"报警后约 2 秒"才由 ClipWriter 写出来，事后 updateVideoPath 回填。存的是 Annex-B 裸流（.h265/.h264）；网页/Pad 要播的同名 .mp4 副本不入库（入库会让本地详情框找不到那段视频）
     status          TEXT NOT NULL DEFAULT 'pending',   -- pending / rectified / disposed / false_alarm。⚠ `rectified` 是本机"已确认"的语义 = **我看过了**，不是"已处置"；`disposed` 只由 AlarmDAO::dispose() 写，是 v1 §3.10 里 DISPOSED 的唯一来源。出站映射：disposed→DISPOSED、false_alarm→FALSE_ALARM、其余（含 rectified）→PENDING
-    dispose_result  TEXT,                              -- 处置措施文本（v1 的 dispose.measure）。**全仓零写入方**：AlarmDAO::dispose() 有实现无调用，等 /api/alarms/{id}/dispose
+    dispose_result  TEXT,                              -- 处置措施文本（v1 的 dispose.measure）。写入方：POST /api/alarms/{id}/dispose（pad_http_alarms，经 AlarmDAO::dispose）与本机详情框"提交处置"
         dispose_user_id INTEGER,                           -- 处置人 ID（数字档）。⚠ v1 的 personId 是字符串工号（"05-0101"/"P-001"），装不进这一列，所以原文落在下面的 dispose_person_id；这一列只保留历史语义，HTTP 处置写入时能解析成整数才写，否则落 0
     dispose_user_name TEXT,                            -- 处置人/误报人姓名（同 dispose_result，无写入方）
     dispose_person_id TEXT,                            -- 处置人/误报人的**工号原文**（v1 的 dispose.personId）。与 dispose_user_id 分两列的原因就是上一行那条类型冲突（口径确认单 N5 的落地选择：保原文、旧列照旧）。老库由 ensureColumns 补这一列
     dispose_time    TEXT,                              -- 处置时间（同 alarm_time 口径；v1 的 disposedAt，终态时必填）
     dispose_photo   TEXT,                              -- 处置整改照片路径的 **JSON 数组文本**（0~5 个相对路径，v1 的 dispose.photoUrls）。⚠ 老行可能是**单张裸路径**（这一列原本的口径就是单张），所以读侧两种形状都要认：以 '[' 开头按数组解，否则当单元素。写入方是 POST /api/alarms/{id}/dispose
     remark          TEXT,                              -- 补充说明（v1 的 dispose.remark）；AlarmDAO::updateRemark() 有实现，写入方待处置表单
-    read_time       TEXT,                              -- **最早**已读时间。markRead() 现在保证"保留最早 + 必推 update_time"（含墙钟回拨），但调用方还没有：v1 的 POST /alarms/{id}/read 未实现
+    read_time       TEXT,                              -- **最早**已读时间。markRead() 保证"保留最早 + 必推 update_time"（含墙钟回拨）；写入方：POST /api/alarms/{id}/read（pad_http_alarms）与详情框"确认误报/已读"路径
     create_time     TEXT NOT NULL,                     -- 入库时间。建行那一刻由 makeAlarmRecord 写死（现等于 alarm_time）；早期版本留空、靠 DAO 兜底当前时间，所以老行可能是 NULL
     update_time     TEXT,                              -- 最后变更时间：状态/误报/已读/备注/图片/片段每条 UPDATE 都推它（`alarm_dao.cpp:785/811/840/869/900/923/944/965`）。⚠ **v1 的断线补漏游标就是它**（`AlarmDAO::queryUpdatedSince` 按 `>= 游标` 过滤），所以建行即写不能留空——空串会让刚产生的报警被增量整批漏掉。实测两份库的空串行数差两个量级：`data/idge.db` 1992/3432 为空，`build/build_rk3588_linux/data/idge.db` 只有 136/38294 为空（片段回填顺带 bump 了绝大多数行）→ `COALESCE(NULLIF(update_time,''),alarm_time)` 这条兜底在哪份库上真正生效，取决于跑的是哪一个
     worker_name     TEXT,                              -- 施工负责人姓名，扫码登录会话定死后在**产生这一刻**盖上（不等到显示/上行再回查）。报警列表那一列与"按负责人"筛选用它——为这个才单独成列，省掉每行解析 JSON

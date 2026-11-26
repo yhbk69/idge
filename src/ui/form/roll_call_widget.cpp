@@ -22,7 +22,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
-#include <QInputDialog>
+#include <QDialog>
+#include <QPushButton>
 #include <QDateTime>
 #include <QPixmap>
 #include <QGroupBox>
@@ -64,7 +65,7 @@ void RollCallWidget::setupUI() {
     
     auto* title = new QLabel("签到点名", this);
     QFont title_font;
-    title_font.setPixelSize(22);
+    title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
     title->setStyleSheet(QString("color: %1;").arg(theme::TEXT));
@@ -204,7 +205,7 @@ void RollCallWidget::loadTasks() {
         auto* name_item = new QTableWidgetItem(QString::fromStdString(task.name));
         name_item->setForeground(QBrush(QColor(theme::TEXT)));
         QFont name_font = name_item->font();
-        name_font.setPixelSize(16);
+        name_font.setPixelSize(20);
         name_font.setBold(true);
         name_item->setFont(name_font);
         task_table_->setItem(row, 0, name_item);
@@ -218,7 +219,7 @@ void RollCallWidget::loadTasks() {
         auto* count_item = new QTableWidgetItem(
             QStringLiteral("%1 人").arg(task.registered_count));
         QFont count_font;
-        count_font.setPixelSize(18);
+        count_font.setPixelSize(22);
         count_font.setBold(true);
         count_item->setFont(count_font);
         count_item->setForeground(QBrush(QColor(theme::SUCCESS)));
@@ -233,7 +234,7 @@ void RollCallWidget::loadTasks() {
             ? QString(theme::SUCCESS) : QString(theme::WARNING);
         auto* status_item = new QTableWidgetItem(task_status);
         QFont status_font = status_item->font();
-        status_font.setPixelSize(16);
+        status_font.setPixelSize(20);
         status_font.setBold(true);
         status_item->setFont(status_font);
         status_item->setForeground(QBrush(QColor(status_color)));
@@ -318,27 +319,41 @@ void RollCallWidget::onCreateTask() {
         return;
     }
     
-    // 生成默认任务名
-    // 大字号样式（28px/900x260）是RK3588 触摸屏可读性要求，非随意取值
-    const QString default_name = QString("签到点名_%1")
-        .arg(QDateTime::currentDateTime().toString("yyyy年MM月dd日 hh时mm分"));
-    QInputDialog input_dialog(this);
-    input_dialog.setWindowTitle("创建任务");
-    input_dialog.setLabelText("任务名称");
-    input_dialog.setInputMode(QInputDialog::TextInput);
-    input_dialog.setTextValue(default_name);
-    input_dialog.setStyleSheet(QString(
-        "QInputDialog QLabel { font-size:%1px; }"
-        "QInputDialog QLineEdit { min-width: 720px; min-height: 84px; padding: 12px 20px; font-size:%1px; }"
-        "QInputDialog QPushButton { min-width: 152px; min-height: 68px; font-size:%1px; }")
-        .arg(theme::FS_KPI));
-    input_dialog.resize(900, 260);
-    const bool ok = input_dialog.exec() == QDialog::Accepted;
-    const QString task_name = input_dialog.textValue();
-    
-    if (!ok || task_name.trimmed().isEmpty()) {
+    // P2：工地触摸屏无虚拟键盘，任务名改为模板点选。仍保留“班前/班后/临时”
+    // 三种现场口径，必要时日期时间由本机生成，工人不需要打字。
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("MM月dd日_hh时mm分"));
+    QDialog nameDlg(this);
+    nameDlg.setWindowTitle(QStringLiteral("选择任务类型"));
+    nameDlg.setMinimumWidth(720);
+    auto *nameLay = new QVBoxLayout(&nameDlg);
+    nameLay->setContentsMargins(24, 24, 24, 24);
+    nameLay->setSpacing(12);
+
+    QString selectedName;
+    auto addTemplate = [&](const QString &label, const QString &name) {
+        auto *b = new QPushButton(label, &nameDlg);
+        b->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
+        b->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+        nameLay->addWidget(b);
+        connect(b, &QPushButton::clicked, &nameDlg, [&nameDlg, &selectedName, name]() {
+            selectedName = name;
+            nameDlg.accept();
+        });
+    };
+    addTemplate(QStringLiteral("班前签到"), QStringLiteral("班前签到_%1").arg(stamp));
+    addTemplate(QStringLiteral("班后点名"), QStringLiteral("班后点名_%1").arg(stamp));
+    addTemplate(QStringLiteral("临时点名"), QStringLiteral("临时点名_%1").arg(stamp));
+
+    auto *btnCancel = new QPushButton(QStringLiteral("取消"), &nameDlg);
+    btnCancel->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
+    btnCancel->setStyleSheet(theme::mainButton(theme::HOVER));
+    connect(btnCancel, &QPushButton::clicked, &nameDlg, &QDialog::reject);
+    nameLay->addWidget(btnCancel);
+
+    if (nameDlg.exec() != QDialog::Accepted || selectedName.trimmed().isEmpty()) {
         return;
     }
+    const QString task_name = selectedName;
     
     // 创建任务
     int task_id = service_->createRegistrationTask(task_name.toStdString());

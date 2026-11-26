@@ -87,6 +87,7 @@
 #include <QTableWidget>
 #include <QProcess>
 #include <QComboBox>
+#include <QHash>
 
 // ==========================================
 // 构造 / 析构
@@ -206,6 +207,26 @@ QString frmMain::currentTimestamp()
     return QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
 }
 
+namespace {
+// 日志类别在界面上显示中文；内部仍用英文 key 决定颜色/过滤，不影响已有调用
+QString logCategoryLabel(const QString &category)
+{
+    static const QHash<QString, QString> kLabels = {
+        {QStringLiteral("alarm"), QStringLiteral("报警")},
+        {QStringLiteral("error"), QStringLiteral("错误")},
+        {QStringLiteral("warning"), QStringLiteral("警告")},
+        {QStringLiteral("warn"), QStringLiteral("警告")},
+        {QStringLiteral("system"), QStringLiteral("系统")},
+        {QStringLiteral("info"), QStringLiteral("信息")},
+        {QStringLiteral("fence"), QStringLiteral("围栏")},
+        {QStringLiteral("model"), QStringLiteral("模型")},
+        {QStringLiteral("ladderguard"), QStringLiteral("登高监护")},
+        {QStringLiteral("fireguard"), QStringLiteral("动火监护")},
+    };
+    return kLabels.value(category.toLower(), QStringLiteral("其他"));
+}
+} // namespace
+
 /**
  * @brief 添加日志消息（根据类别自动选择颜色）
  *
@@ -274,7 +295,7 @@ void frmMain::logWithColor(const QString &category, const QString &message, cons
     QTextCharFormat catFormat;
     catFormat.setForeground(color);
     catFormat.setFontWeight(QFont::Bold);
-    cursor.insertText(QString("[%1] ").arg(category), catFormat);
+    cursor.insertText(QString("[%1] ").arg(logCategoryLabel(category)), catFormat);
 
     // 消息内容（带颜色）
     QTextCharFormat msgFormat;
@@ -327,7 +348,7 @@ void frmMain::initForm()
 
     // 4. 设置标题文字
     QFont font;
-    font.setPixelSize(18);
+    font.setPixelSize(30);
     font.setBold(true);
     ui->labTitle->setFont(font);
     ui->labTitle->setText("施工行为监测与分析");
@@ -337,15 +358,14 @@ void frmMain::initForm()
     ui->stackedWidget->setStyleSheet(QString("QLabel{font-size:%1px;}").arg(theme::FS_BODY));
 
     // 6. 配置顶部导航按钮
-    // 触屏改造：去掉图标。图标占掉 22px 横向 + 让"图上字下"叠成两行，
-    // 是导航字号不敢往上调的直接原因。只剩文字后横向腾出空间，字号才敢 14→18。
-    // 竖向 padding 由 blacksoft.css 的 QWidget[nav="top"] QAbstractButton 给（8px），
-    // 所以 min-height 54 + 2*8 = 72px 总高，正好是 T1 档。
+    // 触屏改造：去掉图标后横向留出空间；2026-11-26 全局可读性批次把导航字号
+    // 抬到 FS_NAV_TOUCH=26px，最小宽度同步给到 160px，避免四字标签被截。
+    // 竖向 padding 由 blacksoft.css 的 QWidget[nav="top"] QAbstractButton 给（8px）。
     QList<QAbstractButton *> tbtns = ui->widgetTop->findChildren<QAbstractButton *>();
     foreach (QAbstractButton *btn, tbtns) {
         QToolButton *tbtn = qobject_cast<QToolButton *>(btn);
         btn->setIcon(QIcon());
-        btn->setMinimumWidth(112);
+        btn->setMinimumWidth(160);
         btn->setCheckable(true);
         if (tbtn) {
             tbtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -357,10 +377,10 @@ void frmMain::initForm()
         connect(btn, SIGNAL(clicked()), this, SLOT(buttonClick()));
     }
 
-    // 标题栏三钮区在 .ui 里被锁成 100px 宽（每人 33px，鼠标够用、手指不够）。
-    // .ui 不手改（见 src/ui/form/README.md 的既有约定），这里用代码覆盖上下限。
-    ui->widgetMenu->setMinimumWidth(160);
-    ui->widgetMenu->setMaximumWidth(160);
+    // 标题栏三钮区在 .ui 里被锁成 100px 宽；上一轮把三钮放大到 64px 后
+    // 160px 已经不够放，本轮随全局字号/标题栏调整一并抬到 220px。
+    ui->widgetMenu->setMinimumWidth(220);
+    ui->widgetMenu->setMaximumWidth(220);
 
     // 6.5 登录人角标：插在 spacer 与三钮区之间 ⇒ 贴着标题栏右上角，未登录时整颗隐藏。
     //     它是 widgetTitle 的直接子件、不在 widgetTop 里，所以第 6 步那句
@@ -494,18 +514,33 @@ void frmMain::initNewPages()
     qRegisterMetaType<object_detect_result_list>("object_detect_result_list");
     qRegisterMetaType<AlarmRecord>("AlarmRecord");
 
-    // ===== 顶部导航：视频监控 / 数据看板 / 报警数据 / 调试设置 / 退出 =====
-    // （人员点名、设备盘点、智能识别三项在下方及 initBusinessPages() 补齐，共 8 项）
+    // ===== 顶部导航：视频监控 / 报警数据 / 调试设置 / 退出 =====
+    // （数据看板暂从 UI 移除，页面与刷新逻辑保留；人员点名、设备盘点、智能识别
+    //  三项在下方及 initBusinessPages() 补齐）
     // 只设标签、不设图标：initForm() 已把导航钮切成 ToolButtonTextOnly 并清空 icon，
     // 触屏档下图标不显示（.ui 里遗留的原始语义图标也一并作废）。
     ui->btnMain->setText("视频监控");
     ui->btnRoll->setText("数据看板");
+    ui->btnRoll->hide();   // 数据看板暂不上界面（DashboardWidget 及其逻辑保留）
     ui->btnEquipCheck->setText("报警数据");
     ui->btnHelp->setText("调试设置");
     // 「退出」改成「退出登录」：进程不死，只回到扫码页并停流。
     // 真正的退出程序入口在登录页那颗按钮与标题栏 ×（buttonClick 里按对象身份分派，
     // 不再按文字 —— 改文字不改分派会让这颗钮静默失效）。
     ui->btnExit->setText("退出登录");
+    // 与页面切换钮做视觉分隔：竖线在「退出登录」左侧（.ui 不手改，运行时插入布局）。
+    if (QHBoxLayout *topLayout = qobject_cast<QHBoxLayout *>(ui->widgetTop->layout())) {
+        const int exitIdx = topLayout->indexOf(ui->btnExit);
+        if (exitIdx > 0) {
+            auto *divider = new QLabel(QStringLiteral("|"), ui->widgetTop);
+            divider->setObjectName(QStringLiteral("navDivider"));
+            divider->setAlignment(Qt::AlignCenter);
+            divider->setStyleSheet(QString("color:%1; font-size:%2px; padding:0 6px;")
+                                       .arg(theme::BORDER)
+                                       .arg(theme::FS_NAV_TOUCH));
+            topLayout->insertWidget(exitIdx, divider);
+        }
+    }
     // 隐藏多余的占位按钮（人员点名/设备盘点原义、系统设置）。
     // btnData 复用为「电子围栏」导航项：.ui 不手改（src/ui/form/README.md 约定），
     // 它已被 initForm 的 findChildren 循环连进 buttonClick()，改文字即接入文字分派。
@@ -522,14 +557,44 @@ void frmMain::initNewPages()
     ui->stackedWidget->insertWidget(1, dashboardWidget_);
     ui->stackedWidget->insertWidget(2, alarmListWidget_);
 
-    // 切页强制整页重绘：QStackedWidget 只把页面显隐涉及的**区域**标脏，被遮挡
-    // 期间没有任何控件再绘制的像素会原样留在帧缓冲里。视频页右侧报警栏与「报警
-    // 数据」页的工具栏/详情列同处一列，一旦那块区域没被整页重绘，上一页的按钮
-    // 就会从报警栏里透出来（2026-11-17 现场截图：橙色「打开截图目录」、绿色「截图」
-    // 和成列的蓝色「详情」）。面板底色的不透明化在 VideoAlarmWidget 里做，这里
-    // 再兜一道全量重绘，保证任何页面组合都从干净的一帧开始。
+    // 切页残像的根因只有一个：Qt 只重绘**脏区**，任何没人绘制的像素都会保留上一帧的
+    // 内容。本页面上"没人绘制"的地方比想象的多——frmmain.ui 的 pageMonitor /
+    // widgetLeftMain / widgetRightMain / pageSettings 全是裸 QWidget（无 autoFillBackground、
+    // 应用级 QSS 也没给它们底色），视频页右栏又与「报警数据」页的工具栏/详情列同处一列，
+    // 于是上一页的按钮会从这些空白里露出来（2026-11-17 现场截图：橙色「打开截图目录」、
+    // 绿色「截图」和成列的蓝色「详情」）。
+    //
+    // 2026-11-24 两步修法（缺一都会残留）：
+    //   1) 栈容器与所有页面/页面容器统一铺不透明底 —— 空白区至少是纯底色；
+    //   2) 切页时**同步**重绘整窗（不是只刷栈容器，也不是异步 update()）：
+    //      buttonClick 切完页就用 singleShot(0) 排了报警面板重建（实测 600~765ms，
+    //      见 video_alarm_widget.cpp 的耗时口径），而 0 定时器并不保证排在那一帧
+    //      paint 之后——GUI 线程被占住的这几百毫秒里屏幕仍是上一页，表现就是
+    //      "切页时别的界面闪了一下"。repaint() 立即把新页面刷上屏，重活只能在
+    //      干净帧之后跑；范围取整窗是因为标题栏与栈**平级**，切页不会标脏它，
+    //      而登录门期间那条区域还被登录页占过（showLoginGate / onLoginSucceeded）。
+    const auto opaqueBase = [](QWidget *w) {
+        w->setAutoFillBackground(true);
+        QPalette pal = w->palette();
+        pal.setColor(QPalette::Window, QColor(theme::BG));
+        w->setPalette(pal);
+    };
+    opaqueBase(ui->stackedWidget);
+    opaqueBase(ui->pageMonitor);
+    opaqueBase(ui->pageSettings);
+    opaqueBase(ui->widgetLeftMain);
+    opaqueBase(ui->widgetRightMain);
+
     connect(ui->stackedWidget, &QStackedWidget::currentChanged, this, [this](int) {
-        ui->stackedWidget->update();
+        repaint();
+        // 板端实测（2026-11-24 逐帧截图比对）：带 QOpenGLWidget 的窗口走 xcb 的 GL 合成
+        // 上屏时，**一次 flush 不保证覆盖整窗**——切页后上一页的内容会在右栏继续留在屏幕上
+        // 0.5~1.5s，直到下一次报警刷新把那块区域重新推上屏才消失（关掉 QT_XCB_GL_INTEGRATION
+        // 就没有，说明问题在合成上屏这一层，不在控件树：当时控件树里跨页可见控件数为 0）。
+        // repaint() 只修 backing store，修不了没被 flush 的那块屏幕，所以这里在切页后的
+        // 短窗口内再补三次整窗上屏，把残留压到一帧以内。
+        for (int delayMs : {0, 80, 240})
+            QTimer::singleShot(delayMs, this, [this] { repaint(); });
     });
 
     // 电子围栏管理页：尾追加（切页按控件指针，不依赖索引）。背景帧从视频页
@@ -565,7 +630,8 @@ void frmMain::initNewPages()
     // 代码里 insertWidget，不碰 .ui（src/ui/form/README.md 的既有约定）。
     // 页面切换全按控件指针（setCurrentWidget），所以插到 0 不会让别处的索引漂移。
     login_ = new LoginWidget();
-    login_->setStyleSheet(QString("background: %1;").arg(theme::BG));
+    // 带类型选择器（P3-2）：裸 background 会沿对象树压住所有子控件并盖掉应用级 QSS
+    login_->setStyleSheet(QString("LoginWidget{background:%1;}").arg(theme::BG));
     ui->stackedWidget->insertWidget(0, login_);
     connect(login_, &LoginWidget::loginSucceeded, this, &frmMain::onLoginSucceeded);
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
@@ -574,8 +640,8 @@ void frmMain::initNewPages()
     connect(login_, &LoginWidget::exitProgramRequested, this, &frmMain::systemExit);
 
     // 设置背景
-    dashboardWidget_->setStyleSheet(QString("background: %1;").arg(theme::BG));
-    alarmListWidget_->setStyleSheet(QString("background: %1;").arg(theme::BG));
+    dashboardWidget_->setStyleSheet(QString("DashboardWidget{background:%1;}").arg(theme::BG));
+    alarmListWidget_->setStyleSheet(QString("AlarmListWidget{background:%1;}").arg(theme::BG));
 
     // ===== 视频监控页面右侧报警列表 =====
     if (ui->widgetRightMain) {
@@ -602,6 +668,14 @@ void frmMain::initNewPages()
                         if (!alarmRefreshTimer_->isActive())
                             alarmRefreshTimer_->start();
                     }
+                });
+
+        // 面板只显示 pending：Pad 处置（disposed）或本机确认（rectified）后要立刻移除。
+        // 这类变更由人工操作触发、频率低，直接刷一次，不必再走 400ms 节流。
+        connect(&AlarmManager::instance(), &AlarmManager::alarmStatusChanged,
+                this, [this](const AlarmRecord &) {
+                    if (videoAlarmWidget_ && ui->stackedWidget->currentWidget() == ui->pageMonitor)
+                        videoAlarmWidget_->refreshAlarms();
                 });
     }
 
@@ -971,7 +1045,7 @@ void frmMain::onWsAlarmReceived(const QJsonObject &data)
     QString imageUrl = data["image_url"].toString();
     QString videoUrl = data["video_url"].toString();
 
-    log("alarm", QString("WebSocket 报警: %1 (ID: %2)").arg(alarmType).arg(alarmId));
+    log("alarm", QString("WebSocket 报警: %1 (编号: %2)").arg(alarmType).arg(alarmId));
 
     if (!imageUrl.isEmpty()) {
         log("info", QString("  截图: %1").arg(imageUrl));
@@ -1076,6 +1150,12 @@ void frmMain::initBusinessPages()
     connect(smartRecognitionWidget_, &SmartRecognitionWidget::equipmentRequested,
             this, &frmMain::showEquipmentDialog);
     smartPage_ = new QWidget();
+    // 这层壳没有样式表，透明底会让切到本页时露出上一帧的像素（口径同 initNewPages
+    // 里那组 opaqueBase：Qt 只重绘脏区，没人绘制的像素不会被清掉）。
+    smartPage_->setAutoFillBackground(true);
+    QPalette smartPal = smartPage_->palette();
+    smartPal.setColor(QPalette::Window, QColor(theme::BG));
+    smartPage_->setPalette(smartPal);
     smartPage_->setLayout(new QVBoxLayout());
     smartPage_->layout()->addWidget(smartRecognitionWidget_);
     ui->stackedWidget->addWidget(smartPage_);
@@ -1242,7 +1322,12 @@ void frmMain::buttonClick()
     // 切换页面
     if (name == "视频监控") {
         ui->stackedWidget->setCurrentWidget(ui->pageMonitor);
-        if (videoAlarmWidget_) videoAlarmWidget_->refreshAlarms();
+        // 先让新页面画出首帧，再重建报警面板：面板全量重建实测 600~765ms，
+        // 同步执行的话这段时间屏幕上还是上一页，看起来就是"切页时闪了一下别的界面"。
+        QTimer::singleShot(0, this, [this] {
+            if (videoAlarmWidget_ && ui->stackedWidget->currentWidget() == ui->pageMonitor)
+                videoAlarmWidget_->refreshAlarms();
+        });
     } else if (name == "数据看板") {
         ui->stackedWidget->setCurrentWidget(dashboardWidget_);
     } else if (name == "报警数据") {
@@ -1251,7 +1336,11 @@ void frmMain::buttonClick()
         ui->stackedWidget->setCurrentWidget(smartPage_);
     } else if (name == "电子围栏") {
         ui->stackedWidget->setCurrentWidget(fenceManageWidget_);
-        if (fenceManageWidget_) fenceManageWidget_->refresh();
+        // 同理：围栏页要读库并抓帧渲染，放到首帧之后再加载。
+        QTimer::singleShot(0, this, [this] {
+            if (fenceManageWidget_ && ui->stackedWidget->currentWidget() == fenceManageWidget_)
+                fenceManageWidget_->refresh();
+        });
     } else if (name == "调试设置") {
         ui->stackedWidget->setCurrentWidget(ui->pageSettings);
     }
@@ -1794,6 +1883,11 @@ void frmMain::initDebugPage()
     ui->labVideoInVal->setText("RTSP / V4L2");
     ui->labMaxChannelsVal->setText("4");
 
+    // 系统信息分组框默认折叠：平台/NPU 核数/视频输入/最大通道数都是固定值，
+    // 首屏不需要常驻占位（小屏放大字号后首屏更宝贵）。需要时点标题展开。
+    ui->grpSystemInfo->setCheckable(true);
+    ui->grpSystemInfo->setChecked(false);
+
     // ========== 为 pageSettings 加子标签：5 个页签，每页各自一个滚动区 ==========
     // 原来 12 个分组框全堆在一条滚动长页上，找一项要一路往下翻；改成顶部一条
     // QTabWidget（不随内容滚动）+ 每个页签页内一个 QScrollArea 独立滚动。
@@ -1840,6 +1934,42 @@ void frmMain::initDebugPage()
 
                 scrollArea->setWidget(scrollContent);
                 pageLayout->addWidget(scrollArea);
+
+                // 页签底部固定操作条：不随表单滚动，始终可见。
+                // 设置项大多在修改时已自动落盘（各控件的 valueChanged/activated 直连
+                // ConfigManager::save），所以这里不伪造 dirty 态，只提供状态提示 +
+                // 「保存全部配置」兜底入口，避免用户滚到页底才发现无处可点。
+                if (t != kTabLog) {
+                    auto *footer = new QWidget(page);
+                    footer->setObjectName(QStringLiteral("settingsFooter"));
+                    footer->setStyleSheet(
+                        QString("QWidget#settingsFooter{background:%1;border-top:1px solid %2;}")
+                            .arg(theme::PANEL, theme::BORDER));
+                    auto *footerLayout = new QHBoxLayout(footer);
+                    footerLayout->setContentsMargins(16, 6, 16, 6);
+                    footerLayout->setSpacing(12);
+
+                    auto *footerStatus =
+                        new QLabel(QStringLiteral("设置项修改后会自动保存"), footer);
+                    footerStatus->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+                    footerLayout->addWidget(footerStatus, 1);
+
+                    auto *btnSaveAll = new QPushButton(QStringLiteral("保存全部配置"), footer);
+                    btnSaveAll->setMinimumWidth(170);
+                    btnSaveAll->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+                    connect(btnSaveAll, &QPushButton::clicked, this, [this, footerStatus]() {
+                        ConfigManager::instance().save();
+                        footerStatus->setText(QStringLiteral("已保存 · %1")
+                                                  .arg(QDateTime::currentDateTime()
+                                                           .toString("HH:mm:ss")));
+                        footerStatus->setStyleSheet(theme::text(theme::SUCCESS, theme::FS_HINT));
+                        log("system", QStringLiteral("设置页：配置已手动保存"));
+                    });
+                    footerLayout->addWidget(btnSaveAll);
+
+                    pageLayout->addWidget(footer);
+                }
+
                 settingsTabLayouts_[t] = contentLayout;
             }
 
@@ -2832,18 +2962,68 @@ void frmMain::initModelParamsUi()
 
     // 特殊模型单独说明：它们不是"按类别直接报警"的普通检测模型，
     // 而是给规则引擎提供触发源，最终产出的是独立的规则报警。
+    // 审计 P3-2：约 150 字常驻提示挤占表格，压成一行短句，全文进长按/悬停 tooltip。
     QLabel *specialHint = new QLabel(
-        QStringLiteral("特殊模型（后处理）：ladder / fire 除普通检测外，还会驱动独立规则。"
-                       "ladder →「报警规则 → 登高守护」（梯上有人时需梯下有人扶梯）；"
-                       "fire →「报警规则 → 动火监护」（动火作业现场需至少两人在场）。"
-                       "规则最终分别产出「登高无人看护」「动火无人监护」报警；"
-                       "若在上表为它们配置了报警类别，普通检测报警仍会照常产生（一般留空）。"));
+        QStringLiteral("特殊模型：ladder / fire 由「报警规则」页的登高守护、动火监护驱动，"
+                       "报警类别一般留空（长按看说明）"));
     specialHint->setWordWrap(true);
     specialHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    specialHint->setToolTip(QStringLiteral(
+        "ladder / fire 除普通检测外，还会驱动独立规则。<br>"
+        "ladder →「报警规则 → 登高守护」（梯上有人时需梯下有人扶梯）；<br>"
+        "fire →「报警规则 → 动火监护」（动火作业现场需至少两人在场）。<br>"
+        "规则最终分别产出「登高无人看护」「动火无人监护」报警；<br>"
+        "若在上表为它们配置了报警类别，普通检测报警仍会照常产生（一般留空）。"));
     v->addWidget(specialHint);
 
     contentLayout->insertWidget(contentLayout->count() - 1, group);
     refreshModelParamsTable();
+}
+
+// 模型任务名中文优先：界面显示"中文（英文 task）"，配置与 labels.txt 仍用英文
+static QString modelTaskDisplayLabel(const QString &task)
+{
+    if (task.isEmpty())
+        return QStringLiteral("—");
+    static const QHash<QString, QString> kTaskLabels = {
+        {QStringLiteral("detect"), QStringLiteral("目标检测")},
+        {QStringLiteral("detection"), QStringLiteral("目标检测")},
+        {QStringLiteral("seg"), QStringLiteral("图像分割")},
+        {QStringLiteral("segmentation"), QStringLiteral("图像分割")},
+        {QStringLiteral("ocr"), QStringLiteral("文字识别")},
+        {QStringLiteral("face"), QStringLiteral("人脸识别")},
+        {QStringLiteral("behavior"), QStringLiteral("行为识别")},
+        {QStringLiteral("ppe"), QStringLiteral("防护装备识别")},
+        {QStringLiteral("fire"), QStringLiteral("明火识别")},
+        {QStringLiteral("smoke"), QStringLiteral("烟雾识别")},
+        {QStringLiteral("ladder"), QStringLiteral("登高识别")},
+        {QStringLiteral("cigarette"), QStringLiteral("吸烟识别")},
+        {QStringLiteral("tools"), QStringLiteral("工器具识别")},
+    };
+    const QString zh = kTaskLabels.value(task.toLower());
+    return zh.isEmpty() ? task : QStringLiteral("%1（%2）").arg(zh, task);
+}
+
+// 报警类别中文优先：显示"中文（英文类名）"，存储/匹配仍用英文类名
+static QString alarmClassDisplayLabel(const QString &cls)
+{
+    const QString zh = alarm_labels::classNameZh(cls);
+    return zh == cls ? cls : QStringLiteral("%1（%2）").arg(zh, cls);
+}
+
+// 表格行内的类别按钮空间小，只显示中文；完整"中文（英文）"放 tooltip
+static QString alarmClassZhLabel(const QString &cls)
+{
+    return alarm_labels::classNameZh(cls);
+}
+
+static QStringList alarmClassDisplayList(const QStringList &classes)
+{
+    QStringList display;
+    display.reserve(classes.size());
+    for (const QString &cls : classes)
+        display << alarmClassDisplayLabel(cls);
+    return display;
 }
 
 // 报警类别按钮的显示文字：空="(不报警)"；≤3 类全列（顿号分隔）；
@@ -2853,10 +3033,14 @@ static QString alarmClassesButtonText(const QStringList &classes)
 {
     if (classes.isEmpty())
         return QStringLiteral("(不报警)");
-    if (classes.size() <= 3)
-        return classes.join(QStringLiteral("、"));
+    QStringList display;
+    display.reserve(classes.size());
+    for (const QString &cls : classes)
+        display << alarmClassZhLabel(cls);
+    if (display.size() <= 3)
+        return display.join(QStringLiteral("、"));
     return QStringLiteral("%1、%2 等%3类")
-        .arg(classes.at(0), classes.at(1)).arg(classes.size());
+        .arg(display.at(0), display.at(1)).arg(display.size());
 }
 
 // ============================================================
@@ -2893,6 +3077,14 @@ void frmMain::refreshModelParamsTable()
         if (!inLib) {
             idItem->setForeground(QColor(theme::DANGER));
             idItem->setToolTip(QStringLiteral("模型不在 model/library 中，导入或删除该条目后即可消除"));
+        } else if (!cfg.modelAlarmClasses(id).isEmpty() && users.isEmpty()
+                   && !id.contains(QStringLiteral("tools"), Qt::CaseInsensitive)) {
+            // 审计 P1-10：配了报警类别却没挂进任何通道 = 死参数，运行态永远不产报警
+            // （tools 例外：盘点按 id 自动探测，本就不需要通道挂载）。
+            idItem->setForeground(QColor(theme::WARNING));
+            idItem->setToolTip(QStringLiteral(
+                "该模型配置了报警类别，但没有任何通道挂载它——报警永远不会产生。\n"
+                "请在下方通道级联（或视频设置页）把它加进至少一路 models。"));
         }
         modelParamTable_->setItem(r, 0, idItem);
 
@@ -2905,7 +3097,9 @@ void frmMain::refreshModelParamsTable()
         clsBtn->setText(alarmClassesButtonText(curClasses));
         clsBtn->setToolTip(curClasses.isEmpty()
                                ? QStringLiteral("点击选择报警类别（可多选）；当前不报警")
-                               : QStringLiteral("已选报警类别：%1").arg(curClasses.join(QStringLiteral("、"))));
+                               : QStringLiteral("已选报警类别：%1")
+                                     .arg(alarmClassDisplayList(curClasses)
+                                              .join(QStringLiteral("、"))));
         connect(clsBtn, &QPushButton::clicked, this, [this, id, clsBtn]() {
             openModelAlarmClassesDialog(id, clsBtn);
         });
@@ -3070,11 +3264,14 @@ void frmMain::openChannelModelsDialog(int channel)
     for (const QString &id : ordered) {
         QListWidgetItem *item = new QListWidgetItem(list);
         const QStringList alarm = cfg.modelAlarmClasses(id);
-        item->setText(QStringLiteral("%1  ·  %2  ·  报警:%3")
+        QStringList alarmZh;
+        for (const QString &cls : alarm)
+            alarmZh << alarmClassZhLabel(cls);
+        item->setText(QStringLiteral("%1  ·  %2  ·  报警：%3")
                           .arg(id,
                                reg.displayName(id),
-                               alarm.isEmpty() ? QStringLiteral("(无)")
-                                               : alarm.join(QStringLiteral("/"))));
+                               alarmZh.isEmpty() ? QStringLiteral("(无)")
+                                                 : alarmZh.join(QStringLiteral("/"))));
         item->setData(Qt::UserRole, id);
         // T1 档行高（54 + 2*8 + 2*1 = 72px ≈ 8.1mm）。列表行高由 sizeHint 定，
         // 不写就还是样式管不到的默认 ~30px —— 触屏上点不中的第二个原因。
@@ -3234,7 +3431,8 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
     for (const QString &c : ordered) {
         QListWidgetItem *item = new QListWidgetItem(list);
         const bool stale = !labels.contains(c);
-        item->setText(stale ? QStringLiteral("%1  (不在标签)").arg(c) : c);
+        item->setText(stale ? QStringLiteral("%1  (不在标签)").arg(alarmClassDisplayLabel(c))
+                            : alarmClassDisplayLabel(c));
         item->setData(Qt::UserRole, c);   // 存原值，显示后缀不进配置
         item->setSizeHint(QSize(0, 72));
         item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
@@ -3259,8 +3457,9 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
         const QStringList picked = pickedClasses();
         summary->setText(QStringLiteral("已选 %1 类：%2")
                              .arg(picked.size())
-                             .arg(picked.isEmpty() ? QStringLiteral("(无，确定后该模型只画框不报警)")
-                                                   : picked.join(QStringLiteral("、"))));
+                             .arg(picked.isEmpty()
+                                      ? QStringLiteral("(无，确定后该模型只画框不报警)")
+                                      : alarmClassDisplayList(picked).join(QStringLiteral("、"))));
     };
     v->addWidget(summary);
 
@@ -3311,15 +3510,17 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
     cfg.setModelAlarmClasses(libId, picked);
     cfg.save();
     log("system", QString("模型 %1 报警类别: %2")
-                    .arg(libId, picked.isEmpty() ? QStringLiteral("(不报警)")
-                                                 : picked.join(QStringLiteral("、"))));
+                    .arg(libId, picked.isEmpty()
+                                    ? QStringLiteral("(不报警)")
+                                    : alarmClassDisplayList(picked).join(QStringLiteral("、"))));
     applyModelParamsNow(libId);
     // 就地回写这颗钮，不重扫整库重建表
     if (btn) {
         btn->setText(alarmClassesButtonText(picked));
         btn->setToolTip(picked.isEmpty()
                             ? QStringLiteral("点击选择报警类别（可多选）；当前不报警")
-                            : QStringLiteral("已选报警类别：%1").arg(picked.join(QStringLiteral("、"))));
+                            : QStringLiteral("已选报警类别：%1")
+                                  .arg(alarmClassDisplayList(picked).join(QStringLiteral("、"))));
     }
 }
 
@@ -3619,7 +3820,7 @@ void frmMain::initModelLibraryUi()
 
     modelLibTable_ = new QTableWidget(0, 7);
     modelLibTable_->setHorizontalHeaderLabels(
-        {"id", "名称", "任务", "类别数", "输入", "被引用", "版本/历史"});
+        {"模型标识", "名称", "任务", "类别数", "输入", "被引用", "版本/历史"});
     modelLibTable_->verticalHeader()->setVisible(false);
     modelLibTable_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
     modelLibTable_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -3674,7 +3875,7 @@ void frmMain::refreshModelLibraryTable()
         const QStringList cols = {
             m.id,
             m.displayName,
-            m.task,
+            modelTaskDisplayLabel(m.task),
             QString::number(m.numClasses),
             QString("%1x%2").arg(m.inputWidth).arg(m.inputHeight),
             QString::number(reg.referenceCount(id)),
@@ -4005,7 +4206,9 @@ void frmMain::testSelectedModel()
         YOLO11Model model(reg.modelPath(id).toStdString(),
                           reg.labelPath(id).toStdString(),
                           RKNN_NPU_CORE_AUTO,
-                          m.numClasses > 0 ? m.numClasses : 80);
+                          // 兜底传 0：构造函数会按标签行数取，再按模型输出通道夹取。
+                          // 写死 80 会让非 COCO 模型（如 1 类 cigarette）越界读 NPU 缓冲。
+                          m.numClasses > 0 ? m.numClasses : 0);
 
         image_buffer_t img{};
         const int rc = read_image(testImage.toUtf8().constData(), &img);

@@ -48,7 +48,7 @@ void EquipmentInventoryWidget::setupUi() {
     auto* header = new QHBoxLayout;
     auto* title = new QLabel(QStringLiteral("设备盘点"), this);
     QFont title_font;
-    title_font.setPixelSize(22);
+    title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
     title->setStyleSheet(QString("color:%1;").arg(theme::TEXT));

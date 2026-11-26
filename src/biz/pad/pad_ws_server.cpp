@@ -19,9 +19,6 @@ namespace pad {
 
 namespace {
 
-// v1 §3.5：协议版本是唯一门禁。Pad 现在发 1，将来加版本只改这一处判据。
-const int kProtocolVersion = 1;
-
 QString peerText(QWebSocket *socket)
 {
     const QHostAddress addr = socket->peerAddress();
@@ -154,10 +151,15 @@ bool PadWsServer::start(const ServerConfig &cfg, QString *err)
  */
 void PadWsServer::stop()
 {
-    for (QWebSocket *socket : clients_) {
-        socket->close();
-    }
+    // 显式 deleteLater 兜底（审计 P3）：异常路径上 disconnected 可能不发，
+    // 只靠 onClientDisconnected 会让 socket 泄漏。deleteLater 可重复调用，
+    // disconnected 后到也不会双重析构。
+    const QList<QWebSocket *> closing = clients_;
     clients_.clear();
+    for (QWebSocket *socket : closing) {
+        socket->close();
+        socket->deleteLater();
+    }
 
     if (server_) {
         server_->close();
@@ -184,38 +186,6 @@ quint16 PadWsServer::port() const
 }
 
 /**
- * @brief 组装 hello_ack 的 data（serverTime / protocolVersion / deviceId / capabilities）
- *
- * 三个"诚实位"是评审定下来的口径，改之前先看 pad/README.md 第 4 条：
- *   - `detectionBoxes` 恒 false：v1 硬要求，本机不通过 WS 传检测框；
- *   - `evidenceUrl` 反映的只是 mediaBaseUrl 配了没有（那台静态服务在不在），
- *     不为了凑规约谎报 true——服务起不来时报 false 是"证据不可用"，不是协议违规（A17b）；
- *   - `deviceId` 配置为空时按 /etc/machine-id 派生（defaultDeviceId()，进程内只算一次），
- *     因为配置文件会被拷到别的板子，写死会撞车。
- * serverTime 走 wireNow()：v1 §2.2 要带时区，这里就是唯一补偏移的地方（落库格式不带）。
- */
-QJsonObject PadWsServer::helloAckData() const
-{
-    QJsonObject alarm;
-    alarm.insert(QStringLiteral("push"), true);
-    alarm.insert(QStringLiteral("detectionBoxes"), false);   // v1 硬要求 false
-    alarm.insert(QStringLiteral("evidenceUrl"), !cfg_.mediaBaseUrl.isEmpty());
-
-    QJsonObject capabilities;
-    capabilities.insert(QStringLiteral("alarm"), alarm);     // §3.5：只声明报警能力
-
-    QJsonObject data;
-    data.insert(QStringLiteral("serverTime"), wireNow());
-    data.insert(QStringLiteral("protocolVersion"), kProtocolVersion);
-    // §13.1.3 把 deviceId 列为必填，所以配置留空也要给一个（口径 A17：按 /etc/machine-id 派生）。
-    // "空就整键不插"这一版实测过后果：Pad 按字段字典校验必填项，直接判这条连接不合规。
-    data.insert(QStringLiteral("deviceId"),
-                cfg_.deviceId.isEmpty() ? defaultDeviceId() : cfg_.deviceId);
-    data.insert(QStringLiteral("capabilities"), capabilities);
-    return data;
-}
-
-/**
  * @brief 把 server_ 的 pending 连接**全部**取干并登记
  *
  * 必须 while 循环：newConnection 每来一根发一次，若一次事件循环里同时到达多根
@@ -234,6 +204,11 @@ void PadWsServer::onNewConnection()
         if (!socket) {
             continue;
         }
+        // 入站报文上限 1MB（审计 P3）：v1 入站只有几百字节的小 JSON，Qt 默认
+        // 256MB 等于让对端一句话顶穿内存；超限 Qt 直接断连，连接表随之回收。
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)   // 5.12（板端 Qt）无此 API，编译期自动跳过
+        socket->setMaxAllowedIncomingMessageSize(1024 * 1024);
+#endif
         // 所有权归本类：Qt 的 echo server 例子就是 disconnected → deleteLater，
         // 不删就是每根连接漏一只 QWebSocket（tests/ws_sink 那种写法只删了自己的包装）。
         connect(socket, &QWebSocket::textMessageReceived, this, &PadWsServer::onTextMessage);
@@ -295,10 +270,9 @@ void PadWsServer::onTextMessage(const QString &text)
     const QString type = env.value(QStringLiteral("type")).toString();
     const QJsonObject data = env.value(QStringLiteral("data")).toObject();
 
-    if (type == QLatin1String("hello")) {
-        handleHello(socket, data);
-        return;
-    }
+    // 没有 hello 握手（edge-pad-v1.md 2026-11-04 删除了 hello/hello_ack）：
+    // 连上即可发 sync_request。收到 hello 落到下面的"未知 type"分支——
+    // 回 error 2001 但**不关连接**，旧客户端还能继续用其余消息面（审计 P2-6）。
     if (type == QLatin1String("ping")) {
         sendText(socket, pongEnvelope());
         return;
@@ -321,52 +295,6 @@ void PadWsServer::onTextMessage(const QString &text)
     emit logMessage(QStringLiteral("pad"), QStringLiteral("未知消息 type=%1，忽略").arg(type));
     sendText(socket, errorEnvelope(2001, QStringLiteral("未知消息类型"),
                                    QStringLiteral("type=%1").arg(type)));
-}
-
-void PadWsServer::handleHello(QWebSocket *socket, const QJsonObject &data)
-{
-    // P3-2：必填项缺失与版本不兼容是两件事，判据必须分开。
-    // 以前缺 deviceId 会因为 toInt(0) 顺带落到 1001，于是 Pad 收到"协议版本不兼容"
-    // 去查版本号，而真正的问题是它没带必填字段——报错方向反了比不报错更难查。
-    // §2.3 不鉴权，所以 token 允许是**空串**，但键必须在（字典校验按必填项判）。
-    QStringList missing;
-    if (data.value(QStringLiteral("deviceId")).toString().trimmed().isEmpty()) {
-        missing << QStringLiteral("deviceId");
-    }
-    if (!data.contains(QStringLiteral("token"))) {
-        missing << QStringLiteral("token");
-    }
-    if (data.value(QStringLiteral("clientVersion")).toString().trimmed().isEmpty()) {
-        missing << QStringLiteral("clientVersion");
-    }
-    if (!missing.isEmpty()) {
-        sendText(socket, errorEnvelope(2001, QStringLiteral("hello 缺少必填项"),
-                                       missing.join(QLatin1Char(','))));
-        emit logMessage(QStringLiteral("pad"),
-                        QStringLiteral("hello 参数错误（%1），已回 2001：%2")
-                            .arg(missing.join(QLatin1Char(',')), peerText(socket)));
-        // 不关连接：参数补齐后重发一次 hello 就行，不必重建 TCP 再走一遍握手。
-        return;
-    }
-
-    const int peerVersion = data.value(QStringLiteral("protocolVersion")).toInt(0);
-    if (peerVersion != kProtocolVersion) {
-        // §3.2：不兼容时 hello_ack 带 code=1001 或直接 close(1000)。这里两个都做，
-        // 让 Pad 那侧无论按哪条判据都能停业务并提示升级。
-        sendText(socket, envelopeWithCode(QStringLiteral("hello_ack"), 1001,
-                                          QStringLiteral("协议版本不兼容"), helloAckData()));
-        emit logMessage(QStringLiteral("pad"),
-                        QStringLiteral("拒绝连接：对端 protocolVersion=%1，本机=%2")
-                            .arg(peerVersion).arg(kProtocolVersion));
-        socket->close();
-        return;
-    }
-    sendText(socket, envelope(QStringLiteral("hello_ack"), helloAckData()));
-    emit logMessage(QStringLiteral("pad"),
-                    QStringLiteral("hello 来自 %1（deviceId=%2 client=%3）")
-                        .arg(peerText(socket),
-                             data.value(QStringLiteral("deviceId")).toString(),
-                             data.value(QStringLiteral("clientVersion")).toString()));
 }
 
 /**

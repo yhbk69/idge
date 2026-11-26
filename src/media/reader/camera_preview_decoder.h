@@ -53,7 +53,8 @@ struct PreviewDetectorConfig {
 
 struct PreviewDetectionBox {
     cv::Rect rect;
-    std::string label;
+    std::string label;      // labels.txt 原文（英文，识别/调试口径）
+    std::string label_zh;   // label_zh.txt 中文，空则回落 label
 };
 
 class CameraPreviewDecoder final : public QObject
@@ -108,8 +109,8 @@ private:
     // 与主流水线不同：这里所有 YOLO 任务共用一条结果队列，靠
     // od_results.id(=TaskConfig.result_id=检测器槽位) 区分来源；
     // 队列容量 12，满时自动淘汰优先级最低(time 最小=最旧)的元素；
-    // 注意 PriorityQueue::tryPop 实为"只读堆顶不移除"（见 queue/README），
-    // 因此每帧都能读到"迄今最新"的那份结果，天然实现结果粘滞显示。
+    // PriorityQueue::tryPop 取走即移除（queue/README 已同步）：本帧无新结果时
+    // tryPop 返回 false，显示侧沿用上一帧结果对象，同样得到"结果粘滞"效果。
     std::shared_ptr<PriorityQueue<object_detect_result_list>> detectResultQueue_;
     // 8 个 640x640 BGR888 DMA 缓冲（借出-归还，shared_ptr 引用计数归零自动回收）
     std::shared_ptr<DmaBufferPool> dmaBufferPool_;
@@ -132,6 +133,8 @@ private:
     std::vector<PreviewDetectorConfig> detector_configs_;
     std::vector<std::vector<PreviewDetectionBox>> detector_boxes_;  // 按检测器槽位分缓存
     std::vector<std::vector<std::string>> detector_labels_;
+    // 与 detector_labels_ 逐行对齐的中文标签（模型目录下的 label_zh.txt）
+    std::vector<std::vector<std::string>> detector_labels_zh_;
     std::vector<PreviewDetectionBox> detected_boxes_;  // 合并后的最新检测框
 };
 

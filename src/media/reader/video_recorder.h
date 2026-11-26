@@ -154,6 +154,8 @@ public:
     qint64 encodedFrameCount() const { return encodedFrames_.load(std::memory_order_relaxed); }
     /** @brief 实际使用的编码器名（init 后有效），便于日志与网页展示 */
     QString encoderName() const { return encoderName_; }
+    /** @brief 编码器 pts 折算用的名义帧率（= 构造时 cfg.fps），直播建源同源 */
+    int fps() const { return cfg_.fps; }
 
     /// 每个编码包（Annex-B，含起始码）的回调。当前用途：把"已画检测框"的码流
     /// 转发给 RtspLiveService，让 Pad 通过 rtsp://... 看到带框画面。

@@ -44,7 +44,32 @@ if [ -z ${TARGET_SOC} ] ; then
   exit -1
 fi
 
-TARGET_SOC="rk3588"
+# 不再无条件覆盖 TARGET_SOC（审计 P3-5）：-t 参数此前形同虚设，
+# 传 rk356x 也会默默按 rk3588 编。只接受白名单内的值。
+case "${TARGET_SOC}" in
+  rk356x|rk3588|rk3576) ;;
+  *)
+    echo "错误: 不支持的 TARGET_SOC='${TARGET_SOC}'（可选 rk356x/rk3588/rk3576）"
+    exit 1
+    ;;
+esac
+
+# Qt 前缀探测（审计 P3-5）：/usr/local/Qt-5.15.18 在开发机与板端都不存在，
+# 旧写法只是"看起来指定了 Qt"。优先级：显式 QT_PREFIX > PATH 里的 qmake > 常见安装点。
+if [[ -z ${QT_PREFIX} ]]; then
+  if command -v qmake >/dev/null 2>&1; then
+    QT_PREFIX=$(qmake -query QT_INSTALL_PREFIX)
+  elif [[ -d /usr/local/Qt-5.15.18 ]]; then
+    QT_PREFIX=/usr/local/Qt-5.15.18
+  elif [[ -d /opt/qt5.12.8 ]]; then
+    QT_PREFIX=/opt/qt5.12.8
+  fi
+fi
+if [[ -z ${QT_PREFIX} || ! -d ${QT_PREFIX} ]]; then
+  echo "错误: 未找到 Qt 安装前缀（设 QT_PREFIX=/path/to/qt 或把 qmake 放进 PATH）"
+  exit 1
+fi
+echo "QT_PREFIX=${QT_PREFIX}"
 
 #RGA2 only support under 4G memory
 if [[ -z ${ENABLE_DMA32} ]];then
@@ -94,13 +119,13 @@ if [[ -d "${INSTALL_DIR}" ]]; then
   rm -rf ${INSTALL_DIR}
 fi
 
-export LD_LIBRARY_PATH=/usr/local/Qt-5.15.18/lib:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=${QT_PREFIX}/lib:$LD_LIBRARY_PATH
 
 cd ${BUILD_DIR}
 cmake ../.. \
     -DTARGET_SOC=${TARGET_SOC} \
     -DCMAKE_SYSTEM_NAME=Linux \
-    -DCMAKE_PREFIX_PATH=/usr/local/Qt-5.15.18 \
+    -DCMAKE_PREFIX_PATH=${QT_PREFIX} \
     -DENABLE_DMA32=${ENABLE_DMA32} \
     -DENABLE_ASAN=${ENABLE_ASAN} \
     -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \

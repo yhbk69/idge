@@ -123,6 +123,10 @@
                 "alarm_class": "un_helmet",
                 "note": "PPE安全装备检测：un_helmet/helmet/person/vest/workWear"
             },
+            "yolo11n-cigarette": {
+                "alarm_class": "cigarette",
+                "note": "吸烟检测：检测到吸烟动作即报警；库内模型为 yolo11n-cigarette，加进需要管控的通道 models 即可，不必四路全挂"
+            },
             "yolo11n-ladder": {
                 "alarm_class": "",
                 "note": "梯子检测（登高守护触发源）：本报警类留空——违规由守护规则引擎报 ladder_no_spotter，不是见到梯子就报；加进某路 models 且该路有人模型即激活守护"
@@ -245,7 +249,7 @@
     "recording": {
         "enabled": true,
         "codec": "hevc",
-        "buffer_seconds": 5,
+        "buffer_seconds": 8,
         "bitrate": 2000000,
         "gop_seconds": 1
     },
@@ -348,7 +352,8 @@
         "expected_task_id": ""
     },
     "smartRecognition": {
-        "camera": ""
+        "camera": "",
+        "camera_size": "1280x720"
     },
     "websocket": {
         "server_url": "",

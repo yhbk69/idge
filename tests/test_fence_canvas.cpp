@@ -14,7 +14,7 @@
 //   C. 应用/停用后 FenceOverlay 经 fenceChanged（queued）自动重读快照——
 //      "点应用后围栏没上视频监控界面"那条修复的可执行判据。
 //   F. RECT 出口点序（左上→右上→右下→左下）、刷新按钮同步外部写入、
-//      草稿黑底预览、真实帧底图渲染、通道下拉显示「通道N」。
+//      草稿黑底预览、真实帧底图渲染、通道下拉显示「摄像头N」。
 //   G. 合成画面换算基准：非 16:9 底图 letterbox 后围栏相对**内容区**的
 //      归一化位置 == 存储值（"示意图与现场围栏坐标不对应"那条修复的判据）。
 //   H. 多边形自动闭合（2026-11-17 用户裁定"第 3 点自动闭合"）：第 3 点自动落区域并
@@ -554,13 +554,15 @@ void testRectOrderAndRefresh()
     check(geofence::frameForCamera(QStringLiteral("CH2")).isNull(), "F) 其它通道无帧应返回空图");
     geofence::setFrameProvider(nullptr);
 
-    // ---- 4) 通道下拉显示「通道N」，协议身份仍是 CHN ----
+    // ---- 4) 通道下拉显示「摄像头N」，协议身份仍是 CHN ----
     FenceManageWidget page;
     page.refresh();
     auto *combo = page.findChild<QComboBox *>();
-    check(combo && combo->itemText(0) == QStringLiteral("通道1")
-              && combo->itemText(3) == QStringLiteral("通道4"),
-          "F) 下拉显示应是 通道1..通道4");
+    // 工作区新口径把下拉显示从「通道N」改成「摄像头N」（协议身份仍是 CHN），
+    // 断言跟显示文本走，按 cameraId 解耦的口径由下一条把守。
+    check(combo && combo->itemText(0) == QStringLiteral("摄像头1")
+              && combo->itemText(3) == QStringLiteral("摄像头4"),
+          "F) 下拉显示应是 摄像头1..摄像头4");
 
     // ---- 5) 刷新按钮：外部（模拟 HTTP 下发）写入新草稿后，点刷新即同步 ----
     // CH1 在 B 组后只剩 DISABLED v1；页面先装载它，再从库外复制出一条新草稿。
@@ -731,10 +733,11 @@ void testPolygonAutoClose()
 
     // 顶点序号是画出来的：渲染成图，点旁小圆盘内应有近白数字笔画。
     // 抗锯齿下文字像素不是精确 255（实测最亮 249），用 min 通道阈值判；
-    // 绘制点放在 y=80，序号盘偏移 (11,-11) 落在 y=69，扫窗里只有数字笔画。
+    // 绘制点放在 y=80，序号盘偏移 (13,-13) 落在 y=67（P3-2 字号/盘径加大后同步），
+    // 扫窗里只有数字笔画。
     auto hasNumberGlyph = [](const QImage &shot, const QPointF &labelCenter) {
-        const QRect box(QPoint(int(labelCenter.x()) - 5, int(labelCenter.y()) - 5),
-                        QSize(11, 11));
+        const QRect box(QPoint(int(labelCenter.x()) - 6, int(labelCenter.y()) - 6),
+                        QSize(13, 13));
         for (int y = box.top(); y <= box.bottom(); ++y)
             for (int x = box.left(); x <= box.right(); ++x) {
                 const QColor px = shot.pixelColor(x, y);
@@ -746,9 +749,9 @@ void testPolygonAutoClose()
     QImage shot(canvas.size(), QImage::Format_RGB32);
     shot.fill(Qt::black);
     canvas.render(&shot);
-    check(hasNumberGlyph(shot, QPointF(40, 80) + QPointF(11, -11)),
+    check(hasNumberGlyph(shot, QPointF(40, 80) + QPointF(13, -13)),
           "H1) 绘制中的第 1 点应带序号");
-    check(hasNumberGlyph(shot, QPointF(120, 80) + QPointF(11, -11)),
+    check(hasNumberGlyph(shot, QPointF(120, 80) + QPointF(13, -13)),
           "H1) 绘制中的第 2 点应带序号");
 
     click(&canvas, QPoint(80, 160));
@@ -764,7 +767,7 @@ void testPolygonAutoClose()
           "H1) 顶点应按点击序换算成 0~1");
     shot.fill(Qt::black);
     canvas.render(&shot);
-    check(hasNumberGlyph(shot, QPointF(40, 80) + QPointF(10, -10)),
+    check(hasNumberGlyph(shot, QPointF(40, 80) + QPointF(13, -13)),
           "H1) Edit 模式锚点应带顶点序号");
 
     // ---- 2) 取消（触屏走工具栏「取消绘制」= cancelPolygon）：残留点作废 ----

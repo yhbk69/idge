@@ -252,10 +252,17 @@ bool extractPayload(const padhttp::Request &request, QJsonObject *body, padhttp:
                                           QStringLiteral("payload"));
         return false;
     }
-    // 非 multipart：只接受 application/json。
+    // 非 multipart：只接受 application/json（此前注释与实现不符，isJsonContent
+    // 定义了没接线——审计 P2-4。curl 自测加 -H 'Content-Type: application/json' 即可）。
     // 为什么容忍这一档而不是严格按 §4.2 只收 multipart：Pad 照规约发 multipart，
     // 而现场排障、自测、以及"对端想先用 curl 验一遍字段规则"都是直投 JSON——
     // 两条路最终都汇到同一个 parseJsonObject、同一套校验，不存在第二套规则。
+    if (!request.isJsonContent()) {
+        *reject = padhttp::replyBadRequest(
+            QString::fromUtf8("直投请求体的 Content-Type 必须是 application/json"),
+            QStringLiteral("content-type=%1").arg(request.contentType.left(80)));
+        return false;
+    }
     QString parseError;
     if (!request.jsonBody(body, &parseError)) {
         *reject = padhttp::replyBadRequest(QString::fromUtf8("请求体不是合法的 JSON 对象"),
@@ -350,26 +357,36 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                              }
                          }
 
-                         AlarmRecord record;
-                         const AlarmPresence checked = probeAlarm(alarmId, &record);
-                         if (checked == AlarmPresence::Missing) {
-                             return padhttp::replyNotFound(
-                                 QString::fromUtf8("本机没有这条报警"),
-                                 QStringLiteral("alarmId=%1").arg(alarmId));
-                         }
-                         if (checked == AlarmPresence::Terminal) {
-                             return padhttp::replyConflict(
-                                 QString::fromUtf8("这条报警已经是终态，不能再次处置"),
-                                 QStringLiteral("status=%1").arg(record.status));
-                         }
-
+                         // 状态判定必须在幂等表**之后**（§2.5"必须先查幂等表"，审计 P1-3）：
+                         // 首次处置成功后 Pad 用同一 requestId 超时重试，若先判终态就会
+                         // 回 409，缓存里的首次 200 永远送不出去。
                          return runIdempotent(
                              QStringLiteral("POST /api/alarms/{id}/dispose"), body,
                              [&]() -> padhttp::Reply {
+                                 AlarmRecord record;
+                                 const AlarmPresence checked = probeAlarm(alarmId, &record);
+                                 if (checked == AlarmPresence::Missing) {
+                                     return padhttp::replyNotFound(
+                                         QString::fromUtf8("本机没有这条报警"),
+                                         QStringLiteral("alarmId=%1").arg(alarmId));
+                                 }
+                                 if (checked == AlarmPresence::Terminal) {
+                                     return padhttp::replyConflict(
+                                         QString::fromUtf8("这条报警已经是终态，不能再次处置"),
+                                         QStringLiteral("status=%1").arg(record.status));
+                                 }
                                  // 照片落盘：路径完全由本机决定（<媒体根>/dispose/<alarmId>/<序号>），
                                  // 对端给的 filename 一个字都不参与，防的就是路径穿越。
                                  QStringList savedPaths;
-                                 if (!ctx.mediaRootDir.isEmpty() && !photoParts.isEmpty()) {
+                                 if (!photoParts.isEmpty() && ctx.mediaRootDir.isEmpty()) {
+                                     // 有照片却存不了 = 对端以为已保存、实际字节丢失。
+                                     // 与围栏 frameUrl"给不出可用地址就 503"同一口径（审计 P2-9）。
+                                     return padhttp::replyError(
+                                         503, 3003,
+                                         QString::fromUtf8("媒体根目录未配置，整改照片无法保存"),
+                                         QStringLiteral("mediaRootDir empty"));
+                                 }
+                                 if (!photoParts.isEmpty()) {
                                      const QString dir = QDir(ctx.mediaRootDir)
                                              .filePath(QStringLiteral("dispose/%1").arg(alarmId));
                                      if (!QDir().mkpath(dir)) {
@@ -474,22 +491,22 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                          const QString personName =
                              body.value(QStringLiteral("personName")).toString().trimmed();
 
-                         AlarmRecord record;
-                         const AlarmPresence presence = probeAlarm(alarmId, &record);
-                         if (presence == AlarmPresence::Missing) {
-                             return padhttp::replyNotFound(
-                                 QString::fromUtf8("本机没有这条报警"),
-                                 QStringLiteral("alarmId=%1").arg(alarmId));
-                         }
-                         if (presence == AlarmPresence::Terminal) {
-                             return padhttp::replyConflict(
-                                 QString::fromUtf8("这条报警已经是终态，不能再次标记"),
-                                 QStringLiteral("status=%1").arg(record.status));
-                         }
-
+                         // 同 §4.2：状态判定挪进幂等表之后（§2.5，审计 P1-3）。
                          return runIdempotent(
                              QStringLiteral("POST /api/alarms/{id}/false-alarm"), body,
                              [&]() -> padhttp::Reply {
+                                 AlarmRecord record;
+                                 const AlarmPresence presence = probeAlarm(alarmId, &record);
+                                 if (presence == AlarmPresence::Missing) {
+                                     return padhttp::replyNotFound(
+                                         QString::fromUtf8("本机没有这条报警"),
+                                         QStringLiteral("alarmId=%1").arg(alarmId));
+                                 }
+                                 if (presence == AlarmPresence::Terminal) {
+                                     return padhttp::replyConflict(
+                                         QString::fromUtf8("这条报警已经是终态，不能再次标记"),
+                                         QStringLiteral("status=%1").arg(record.status));
+                                 }
                                  if (!AlarmManager::instance().markAsFalsePositiveById(
                                          alarmId, personId, personName, markedAt)) {
                                      return padhttp::replyInternal(
@@ -540,19 +557,19 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                                  QString::fromUtf8("缺少必填字段 readAt"), QStringLiteral("§4.4"));
                          const QString readAt = pad::internalTimeFromWire(readAtWire);
 
-                         AlarmRecord record;
-                         const AlarmPresence presence = probeAlarm(alarmId, &record);
-                         if (presence == AlarmPresence::Missing) {
-                             return padhttp::replyNotFound(
-                                 QString::fromUtf8("本机没有这条报警"),
-                                 QStringLiteral("alarmId=%1").arg(alarmId));
-                         }
+                         // §2.5 口径（审计 P1-3）：先查幂等表，再做存在性判定。
                          // 终态**不**挡：§4.4 说的是"第一次打开详情"，已处置的报警照样会被打开看，
                          // 而"读过"与"处置过"是两列（read_time / status），互不覆盖。
-
                          return runIdempotent(
                              QStringLiteral("POST /api/alarms/{id}/read"), body,
                              [&]() -> padhttp::Reply {
+                                 AlarmRecord record;
+                                 const AlarmPresence presence = probeAlarm(alarmId, &record);
+                                 if (presence == AlarmPresence::Missing) {
+                                     return padhttp::replyNotFound(
+                                         QString::fromUtf8("本机没有这条报警"),
+                                         QStringLiteral("alarmId=%1").arg(alarmId));
+                                 }
                                  if (!AlarmManager::instance().markAlarmReadById(alarmId, readAt)) {
                                      return padhttp::replyInternal(
                                          QString::fromUtf8("已读没写进库"),

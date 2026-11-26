@@ -104,7 +104,7 @@ UI 两条按钮走这里；v1 §4 的三个 HTTP 入口 `disposeAlarmById` / `ma
 
 **普通报警的"每目标只报一条"同样不是 2 秒窗口给的**（2026-11-16 起）：没戴安全帽的人站在镜头前，
 过去每 2 秒重报一条，是电平语义。现在报警类别的检出先进 `alarmtrack::Gate`（`ingest` 锁内、
-key=通道×1e6+槽×1e3+cls_id）做跨批 IoU 关联：命中数与存活时长双双达标才确认成"事件"出**一条**，
+key=`TrackKey{通道, 槽位, cls_id}` 三元组）做跨批 IoU 关联：命中数与存活时长双双达标才确认成"事件"出**一条**，
 该轨迹存续期内不再重复；目标消失超过 `keepSeconds` 轨迹销毁，再出现算新事件。
 语义移植自 cigarette 跟踪 demo（min_hits / 每 ID 一条 / cooldown 兜底），两处本地化：
 关联用轻量 IoU 贪心（与 `fenceTracks_`、`BoxSmoother` 同型），阈值用"批次数 AND 时长"双条件
