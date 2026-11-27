@@ -7,6 +7,7 @@
  */
 
 #include "gb28181_config.h"
+#include "gb28181_frame_feed.h"
 
 #include <QByteArray>
 #include <atomic>
@@ -47,6 +48,19 @@ public:
      */
     bool start(FrameCallback frameCallback, ErrorCallback errorCallback);
 
+    /**
+     * @brief 识别流模式：编码帧邮箱里的 YUV420P，而不是自己开 FFmpeg 输入
+     *
+     * 由 caichao 分支的 startFromFeed() 移植而来，帧源改成 develop 的解码链
+     * （AnnotatedPushSource 从 captureCurrentFramePtr() 取已画框画面）。
+     * 宽/高/帧率由 ONVIF Profile 决定；平台 INVITE 后才真正消费帧。
+     */
+    bool startFromFeed(const std::shared_ptr<Gb28181FrameFeed> &feed, int width, int height,
+                       int fps, FrameCallback frameCallback, ErrorCallback errorCallback);
+
+    /// ONVIF 选中路运行时覆盖取流地址；不影响配置文件中原有的 source_id
+    void setSourceOverride(const VideoSourceCfg &source) { override_ = source; }
+
     /// 置停 + join 工作线程，返回后回调保证不再被调用
     void stop();
 
@@ -57,12 +71,18 @@ public:
 private:
     Gb28181StreamConfig config_;   ///< 国标身份 + 推流码率（不含取流字段）
     VideoSourceCfg take_;          ///< 每次 run() 开头现解析的取流定义，宽高帧率已补回国标默认值
+    VideoSourceCfg override_;      ///< ONVIF 选择后的运行时取流覆盖（url 非空才生效）
     FrameCallback frameCallback_;
     ErrorCallback errorCallback_;
+    std::shared_ptr<Gb28181FrameFeed> feed_;
+    int feedWidth_ = 0;
+    int feedHeight_ = 0;
+    int feedFps_ = 25;
     std::atomic<bool> running_{false};
     std::thread thread_;
 
     void run();
+    void runFromFeed();
     void reportError(const QString &message) const;
 };
 

@@ -207,3 +207,24 @@ manager.stop();      // 析构会自动调
 - **首帧有最长 5 秒等待**：媒体源开头按墙钟限速，平台点流后画面"慢半拍"属预期。
 - 编译进主程序：根 `CMakeLists.txt` 用 `file(GLOB src/*/*/*.cpp)` 收本目录全部 .cpp，
   新增文件不用改构建脚本，include 路径已加 `src/biz/sip`。
+
+## 融合 caichao 后的动态能力
+
+在原有静态国标推流基础上，本模块新增（以当前分支的检测/报警/UI 链路为底，不改这些链路）：
+
+| 文件 | 新增职责 |
+|---|---|
+| `gb28181_frame_feed.h` | 最新 YUV420P 帧邮箱 + `consumerActive`，只有平台点播时才让合成线程干活 |
+| `annotated_push_source.h/.cpp` | 从 `FFmpegVideoDecoder` 取已由 develop 链路画好框的 RGBA 快照，转 YUV420P 送帧邮箱 |
+| `gb28181_manager.*` | `applyBindings()`：ONVIF 选择后 BYE → `Expires:0` 注销未选中通道 → 注册选中通道；识别流/原始流切换 |
+| `gb28181_media.*` | `startFromFeed()`：把帧邮箱里的外部 YUV 帧编码成 Annex-B H.264；`setSourceOverride()`：运行时 RTSP 地址覆盖，不写配置文件 |
+
+要点：
+
+- `gb28181.streams[]` 是身份池，数组下标即 ONVIF 绑定槽位；`enabled:false` 的条目仍建 Runtime，
+  选中后由 `applyBindings()` 动态激活。要用满 4 路请配置至少 4 条 stream。
+- 选择结果不持久化；重启仍按配置启动。切换时平台会收到 BYE，需要重新 INVITE，不会自动续播。
+- “识别流”直接复用 develop 解码器输出的画面（检测框和标签由 develop 链路绘制），
+  国标模块不重新检测、不改报警发送；`startFromFeed()` 失败会回退为原始 RTSP 推流。
+- ONVIF 搜索入口在视频监控页底部；服务与对话框分别位于 `src/biz/onvif/` 与 `src/ui/form/onvif_scan_dialog.*`，
+  配置见 `config_example.json` 的 `onvif` 段。

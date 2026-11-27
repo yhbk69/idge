@@ -12,9 +12,20 @@
  */
 
 #include <QWidget>
+#include <QVector>
+#include <array>
+#include <memory>
 #include "ConfigManager.h"   // VideoSourceCfg：openVideo 的正式入参（一条流，不只是地址）
+#include "onvif_types.h"     // SelectedCamera：ONVIF 搜索结果
 
 class PlayerWidget;
+class AnnotatedPushSource;
+class Gb28181FrameFeed;
+class Gb28181Manager;
+class OnvifService;
+class QLabel;
+class QPushButton;
+class QThread;
 
 // Qt UI 命名空间，存放由 Qt Designer 生成的界面类
 namespace Ui {
@@ -68,6 +79,9 @@ public:
      */
     void openVideo(int ch, const VideoSourceCfg &source);
 
+    /// 注入国标管理器（不拥有）；为空时 ONVIF 搜索只替换首页画面，不注册国标通道
+    void setGb28181(Gb28181Manager *manager) { gb28181_ = manager; }
+
 private:
     /**
      * @brief 单通道放大/恢复四宫格
@@ -78,11 +92,29 @@ private:
     Ui::frmVideoWindow *ui;  // Qt Designer 生成的界面对象指针
     int expandedChannel_ = -1;  // 当前放大的通道，-1表示无放大
 
+    // ONVIF 选择接入（caichao 功能，UI 沿用本分支的 PlayerWidget/GL 显示）
+    Gb28181Manager *gb28181_ = nullptr;
+    OnvifService *onvifService_ = nullptr;
+    QThread *onvifThread_ = nullptr;
+    QPushButton *scanButton_ = nullptr;
+    QLabel *sourceLabel_ = nullptr;
+    int maxSelect_ = 4;
+    QVector<SelectedCamera> selection_;
+    bool annotated_ = true;
+    std::array<std::shared_ptr<Gb28181FrameFeed>, 4> feeds_;
+    std::array<std::unique_ptr<AnnotatedPushSource>, 4> pushSources_;
+
+    void ensureOnvifService();
+    void applySelectedCameras(const QVector<SelectedCamera> &cameras, bool annotated);
+    std::shared_ptr<Gb28181FrameFeed> feedForSlot(int slot) const;
+
 private slots:
     /** @brief 初始化表单：连接信号与槽 */
     void initForm();
     /** @brief 处理播放器按钮点击事件 */
     void btnClicked(const QString &objName);
+    /** @brief 打开 ONVIF 搜索弹窗并应用选择 */
+    void startScanDialog();
 };
 
 #endif // FRMVIDEOWINDOW_H

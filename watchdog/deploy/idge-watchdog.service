@@ -1,0 +1,27 @@
+# Copy to /etc/systemd/system/idge-watchdog.service, edit User/Environment,
+# then: systemctl daemon-reload && systemctl enable --now idge-watchdog
+#
+# The Qt app is currently launched by hand from a desktop shell and inherits
+# its environment. When this unit runs as a SYSTEM service, put the desktop
+# session variables here (or switch to a systemd --user unit with autologin).
+# Do NOT set QT_XCB_GL_INTEGRATION: main.cpp decides the GL integration.
+[Unit]
+Description=idge device watchdog (WebSocket heartbeat, config/model/OTA, Qt supervisor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+Environment=DISPLAY=:0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=XAUTHORITY=/home/pi/.Xauthority
+WorkingDirectory=/opt/idge-watchdog
+ExecStart=/opt/idge-watchdog/bin/idge-watchdog --config /opt/idge-watchdog/config/watchdog.json
+Restart=always
+RestartSec=3
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

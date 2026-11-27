@@ -40,6 +40,7 @@
 
 #include <QDebug>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -217,9 +218,27 @@ bool Gb28181MediaSource::start(FrameCallback frameCallback, ErrorCallback errorC
     return true;
 }
 
+bool Gb28181MediaSource::startFromFeed(const std::shared_ptr<Gb28181FrameFeed> &feed,
+                                       int width, int height, int fps,
+                                       FrameCallback frameCallback,
+                                       ErrorCallback errorCallback) {
+    if (!feed || width <= 0 || height <= 0 || fps <= 0) return false;
+    if (running_.exchange(true)) return true;
+    feed_ = feed;
+    feedWidth_ = width;
+    feedHeight_ = height;
+    feedFps_ = fps;
+    frameCallback_ = std::move(frameCallback);
+    errorCallback_ = std::move(errorCallback);
+    feed_->setConsumerActive(true);
+    thread_ = std::thread(&Gb28181MediaSource::runFromFeed, this);
+    return true;
+}
+
 void Gb28181MediaSource::stop() {
     running_ = false;
     if (thread_.joinable()) thread_.join();
+    if (feed_) feed_->setConsumerActive(false);
 }
 
 void Gb28181MediaSource::reportError(const QString &message) const {
@@ -232,7 +251,10 @@ void Gb28181MediaSource::run() {
     // main() 里 Gb28181Manager::start() 建的，那时 frmMain 还没调 ConfigManager::load()，
     // 构造期解析只能拿到空表——表现是"第一次 INVITE 就报引用取不到地址"，
     // 而配置本身是对的。放这里还顺带做到"设置页改了地址，下一次点流就用新的"。
-    take_ = config_.takeSource();
+    // ONVIF 选中的路只在运行期覆盖地址，不写回 config.json。
+    take_ = override_.url.isEmpty() ? config_.takeSource() : override_;
+    if (take_.type.isEmpty() && take_.url.startsWith(QStringLiteral("rtsp://")))
+        take_.type = QStringLiteral("rtsp");
     if (take_.width <= 0) take_.width = kGbDefaultWidth;
     if (take_.height <= 0) take_.height = kGbDefaultHeight;
     if (take_.fps <= 0) take_.fps = kGbDefaultFps;
@@ -499,5 +521,91 @@ cleanup:
     if (encoded) av_packet_free(&encoded);
     if (format) avformat_close_input(&format);
     qInfo() << "GB28181 media stopped" << take_.url << "frames=" << emittedFrames;
+    running_ = false;
+}
+
+/**
+ * @brief 识别流编码线程（caichao startFromFeed 的 develop 适配版）
+ *
+ * 输入是 AnnotatedPushSource 从 develop 解码器取到的 RGBA→YUV420P 最新帧；
+ * 这里只负责 H.264 编码 + Annex-B 输出，后续 PS/RTP 与原始流完全一致。
+ */
+void Gb28181MediaSource::runFromFeed() {
+    VideoSourceCfg encodeCfg;
+    encodeCfg.width = feedWidth_;
+    encodeCfg.height = feedHeight_;
+    encodeCfg.fps = feedFps_;
+    AVCodecContext *encoder = openEncoder(encodeCfg, config_.bitrate);
+    if (!encoder) {
+        reportError(QStringLiteral("cannot open H.264 encoder for annotated push"));
+        feed_->setConsumerActive(false);
+        running_ = false;
+        return;
+    }
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *packet = av_packet_alloc();
+    if (!frame || !packet) {
+        reportError(QStringLiteral("cannot allocate annotated push frames"));
+        if (frame) av_frame_free(&frame);
+        if (packet) av_packet_free(&packet);
+        avcodec_free_context(&encoder);
+        feed_->setConsumerActive(false);
+        running_ = false;
+        return;
+    }
+    frame->format = AV_PIX_FMT_YUV420P;
+    frame->width = feedWidth_;
+    frame->height = feedHeight_;
+    if (av_frame_get_buffer(frame, 32) < 0) {
+        reportError(QStringLiteral("cannot allocate annotated push buffer"));
+        av_frame_free(&frame);
+        av_packet_free(&packet);
+        avcodec_free_context(&encoder);
+        feed_->setConsumerActive(false);
+        running_ = false;
+        return;
+    }
+
+    const int chromaWidth = (feedWidth_ + 1) / 2;
+    const int chromaHeight = (feedHeight_ + 1) / 2;
+    uint64_t emitted = 0;
+    while (running_) {
+        Gb28181YuvFrame yuv;
+        if (!feed_->waitNext(yuv, 200)) continue;
+        if (!yuv.valid() || yuv.width != feedWidth_ || yuv.height != feedHeight_) continue;
+        const size_t required = static_cast<size_t>(yuv.strideY) * feedHeight_ +
+                                2u * static_cast<size_t>(yuv.strideUv) * chromaHeight;
+        if (yuv.data.size() < required) continue;
+        if (av_frame_make_writable(frame) < 0) continue;
+        const uint8_t *srcY = yuv.data.data();
+        const uint8_t *srcU = srcY + static_cast<size_t>(yuv.strideY) * feedHeight_;
+        const uint8_t *srcV = srcU + static_cast<size_t>(yuv.strideUv) * chromaHeight;
+        for (int row = 0; row < feedHeight_; ++row)
+            std::memcpy(frame->data[0] + row * frame->linesize[0], srcY + row * yuv.strideY, feedWidth_);
+        for (int row = 0; row < chromaHeight; ++row) {
+            std::memcpy(frame->data[1] + row * frame->linesize[1], srcU + row * yuv.strideUv, chromaWidth);
+            std::memcpy(frame->data[2] + row * frame->linesize[2], srcV + row * yuv.strideUv, chromaWidth);
+        }
+        frame->pts = av_rescale_q(static_cast<int64_t>(yuv.pts90k), AVRational{1, 90000}, encoder->time_base);
+        if (avcodec_send_frame(encoder, frame) >= 0) {
+            while (avcodec_receive_packet(encoder, packet) == 0) {
+                Gb28181EncodedFrame out;
+                if (copyAnnexBPacket(packet, &out.data)) {
+                    out.pts90k = static_cast<uint64_t>(av_rescale_q(
+                        packet->pts == AV_NOPTS_VALUE ? frame->pts : packet->pts,
+                        encoder->time_base, AVRational{1, 90000}));
+                    out.keyFrame = (packet->flags & AV_PKT_FLAG_KEY) != 0;
+                    if (running_ && frameCallback_) frameCallback_(out);
+                    ++emitted;
+                }
+                av_packet_unref(packet);
+            }
+        }
+    }
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    avcodec_free_context(&encoder);
+    feed_->setConsumerActive(false);
+    qInfo() << "GB28181 annotated media stopped" << config_.deviceCode << "frames=" << emitted;
     running_ = false;
 }

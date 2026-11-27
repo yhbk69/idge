@@ -1,0 +1,39 @@
+{
+  "device_id": "dev_rk3588_001",
+  "server_url": "ws://192.168.2.100:9000/ws",
+  "token": "change-me",
+  "config_path": "/home/pi/cc/idge_work/config/idge.json",
+  "version_file": "/opt/idge-watchdog/state/version.json",
+  "log_file": "/opt/idge-watchdog/logs/watchdog.log",
+  "heartbeat_interval_s": 10,
+  "reconnect_initial_ms": 1000,
+  "reconnect_max_ms": 60000,
+  "manage_qt": true,
+  "check_config_command": "/home/pi/cc/idge_work/build/idge",
+  "allowed_download_hosts": ["192.168.2.100"],
+  "allowed_write_prefixes": [
+    "/home/pi/cc/idge_work"
+  ],
+  "qt": {
+    "command": "/home/pi/cc/idge_work/build/idge",
+    "args": [],
+    "work_dir": "/home/pi/cc/idge_work",
+    "inherit_env": true,
+    "env": {},
+    "unset_env": ["QT_XCB_GL_INTEGRATION"],
+    "uid": -1,
+    "gid": -1,
+    "graceful_stop_s": 5,
+    "start_delay_s": 3,
+    "ready_after_s": 8,
+    "restart_backoff_s": [1, 2, 5, 10, 30]
+  },
+  "paths": {
+    "base": "/home/pi/cc/idge_work",
+    "models_root": "/home/pi/cc/idge_work/model",
+    "watchdog_root": "/opt/idge-watchdog",
+    "backup_root": "/opt/idge-watchdog/backup",
+    "download_root": "/opt/idge-watchdog/downloads",
+    "state_root": "/opt/idge-watchdog/state"
+  }
+}

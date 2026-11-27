@@ -1,0 +1,21 @@
+[Unit]
+Description=idge watchdog (device agent) - user session
+Documentation=file:/home/pi/cc/idge_work/watchdog/README.md
+# 等图形会话就绪后再启动：Wayland socket / Xwayland auth 都由 GNOME 会话创建，
+# 太早启动会让 Qt 找不到 WAYLAND_DISPLAY 而走 XCB+Mali 崩溃路径。
+After=graphical-session.target
+Wants=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/pi/cc/idge_work/watchdog
+ExecStart=/home/pi/cc/idge_work/watchdog/build/idge-watchdog --config /home/pi/cc/idge_work/watchdog/config/watchdog.json
+# 崩溃/退出自动拉起；间隔 5s 避免 RKNN 反复初始化打满 NPU
+Restart=on-failure
+RestartSec=5
+# 图形环境由 systemd --user 会话继承（DISPLAY / WAYLAND_DISPLAY /
+# XAUTHORITY / XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS 均已就绪）。
+# 启动脚本 start-idge.sh 仍会做一次动态发现作为兜底。
+
+[Install]
+WantedBy=default.target

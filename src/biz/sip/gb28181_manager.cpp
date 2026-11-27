@@ -33,6 +33,7 @@
 #include <QStringList>
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
@@ -52,6 +53,15 @@ QString headerValue(const QString &message, const QString &name) {
         if (colon > 0 && line.left(colon).trimmed().compare(name, Qt::CaseInsensitive) == 0)
             return line.mid(colon + 1).trimmed();
     }
+    return {};
+}
+
+// 从 Contact/From 这类地址头里取裸 URI；主动 BYE 的 Request-URI 必须是 sip: 形式
+QString uriFromHeader(const QString &header) {
+    const int lt = header.indexOf(QLatin1Char('<'));
+    const int gt = header.indexOf(QLatin1Char('>'));
+    if (lt >= 0 && gt > lt) return header.mid(lt + 1, gt - lt - 1);
+    if (header.startsWith(QStringLiteral("sip:"), Qt::CaseInsensitive)) return header;
     return {};
 }
 
@@ -142,9 +152,11 @@ bool Gb28181Manager::start(const QString &configPath) {
     }
     if (!openSocket()) return false;
     for (const auto &streamConfig : config_.streams) {
-        if (!streamConfig.enabled) continue;
+        // 所有 stream 都建运行态：enabled=false 的条目作为 ONVIF 选择的身份池保留，
+        // 选中后由 applyBindings() 动态激活；否则四路国标身份必须全配 enabled=true。
         auto runtime = std::make_unique<Runtime>();
         runtime->config = streamConfig;
+        runtime->active = streamConfig.enabled;
         runtime->media = std::make_unique<Gb28181MediaSource>(streamConfig);
         runtime->rtp = std::make_unique<Gb28181RtpSender>();
         Runtime *raw = runtime.get();
@@ -177,8 +189,11 @@ bool Gb28181Manager::start(const QString &configPath) {
         raw->nextRegisterMs = 0;
         streams_.push_back(std::move(runtime));
     }
-    if (streams_.empty()) {
+    const bool anyActive = std::any_of(streams_.begin(), streams_.end(),
+                                       [](const auto &runtime) { return runtime->active; });
+    if (!anyActive) {
         closeSocket();
+        streams_.clear();
         qWarning() << "GB28181 configuration contains no enabled streams";
         return false;
     }
@@ -198,6 +213,11 @@ bool Gb28181Manager::start(const QString &configPath) {
  * 后置条件：running() 为 false，再次 start() 需要重新给 configPath（配置已随 streams_ 销毁）。
  */
 void Gb28181Manager::stop() {
+    {
+        std::lock_guard<std::mutex> lock(bindingMutex_);
+        pendingBindings_.clear();
+        bindingsPending_ = false;
+    }
     if (!running_.exchange(false)) {
         for (auto &runtime : streams_) stopMedia(*runtime);
         closeSocket();
@@ -320,7 +340,7 @@ void Gb28181Manager::sendMessage(const std::string &message, const sockaddr_in &
  * 而不是一条错误。这是 sip/README.md 里点名的头号坑，排查先 grep dropped、
  * 再把域名换成 IP。
  */
-void Gb28181Manager::sendRegister(Runtime &runtime, bool withAuth) {
+void Gb28181Manager::sendRegister(Runtime &runtime, bool withAuth, int expiresOverride) {
     const QString domain = config_.platform.serverDomain.isEmpty() ? config_.platform.serverHost : config_.platform.serverDomain;
     const QString uri = QStringLiteral("sip:%1:%2").arg(config_.platform.serverHost).arg(config_.platform.serverPort);
     const QString from = QStringLiteral("<sip:%1@%2>").arg(runtime.config.deviceCode, domain);
@@ -335,17 +355,19 @@ void Gb28181Manager::sendRegister(Runtime &runtime, bool withAuth) {
     QString message = QStringLiteral("REGISTER %1 SIP/2.0\r\nVia: SIP/2.0/UDP %2:%3;branch=%4;rport\r\nFrom: %5;tag=%6\r\nTo: %5\r\nCall-ID: %7\r\nCSeq: %8 REGISTER\r\nContact: <sip:%9@%2:%3>\r\nMax-Forwards: 70\r\nUser-Agent: %10\r\nExpires: %11\r\n")
         .arg(uri, advertisedAddress()).arg(config_.platform.advertiseSipPort).arg(branch).arg(from)
         .arg(runtime.config.deviceCode).arg(call).arg(runtime.cseq++).arg(runtime.config.deviceCode)
-        .arg(config_.platform.userAgent).arg(config_.platform.registerExpires);
+        .arg(config_.platform.userAgent).arg(expiresOverride >= 0 ? expiresOverride : config_.platform.registerExpires);
     if (withAuth) message += QStringLiteral("Authorization: %1\r\n").arg(digestAuthorization(runtime, QStringLiteral("REGISTER"), uri));
     message += QStringLiteral("Content-Length: 0\r\n\r\n");
     sockaddr_in peer{}; peer.sin_family = AF_INET; peer.sin_port = htons(static_cast<uint16_t>(config_.platform.serverPort));
     const QByteArray host = config_.platform.serverHost.toLocal8Bit();
     if (::inet_pton(AF_INET, host.constData(), &peer.sin_addr) != 1) return;
     sendMessage(message.toStdString(), peer);
-    // 续注提前量 15 秒（sip/README.md 的口径）：注册有效期 Expires 由平台侧计时，
-    // 卡着点续注会因为一次丢包就掉线。registerExpires 不大于 30（含配成 0 或负数）时
-    // 一律按 15 秒一轮，避免算出 0/负间隔后每轮 select 都重发一次注册。
-    runtime.nextRegisterMs = QDateTime::currentMSecsSinceEpoch() + (config_.platform.registerExpires > 30 ? (config_.platform.registerExpires - 15) * 1000LL : 15000);
+    // 未收到 2xx 前按 5 秒重试，避免平台晚启动时设备要等一个注册周期才上线；
+    // 2xx 之后才按 expires-15s 续注（caichao 分支口径）。
+    const int expires = expiresOverride >= 0 ? expiresOverride : config_.platform.registerExpires;
+    runtime.nextRegisterMs = expires > 0
+        ? QDateTime::currentMSecsSinceEpoch() + 5000
+        : 0;
 }
 
 /**
@@ -397,8 +419,10 @@ void Gb28181Manager::sendHeartbeat(Runtime &runtime) {
  * 解不出就丢弃——实测国标 MANSCDP 请求都在 1.5KB 以内，不需要处理分片。
  */
 void Gb28181Manager::eventLoop() {
-    for (auto &runtime : streams_) sendRegister(*runtime, false);
+    for (auto &runtime : streams_)
+        if (runtime->active) sendRegister(*runtime, false);
     while (running_) {
+        processPendingBindings();
         fd_set readSet; FD_ZERO(&readSet); if (socket_ >= 0) FD_SET(socket_, &readSet);
         timeval timeout{0, 200000};
         const int ready = socket_ >= 0 ? ::select(socket_ + 1, &readSet, nullptr, nullptr, &timeout) : 0;
@@ -409,8 +433,10 @@ void Gb28181Manager::eventLoop() {
         }
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         for (auto &runtime : streams_) {
-            if (now >= runtime->nextRegisterMs) sendRegister(*runtime, !runtime->nonce.isEmpty());
-            if (runtime->registered && now >= runtime->nextHeartbeatMs) sendHeartbeat(*runtime);
+            if (runtime->active && !runtime->unregistering && now >= runtime->nextRegisterMs)
+                sendRegister(*runtime, !runtime->nonce.isEmpty());
+            if (runtime->active && runtime->registered && now >= runtime->nextHeartbeatMs)
+                sendHeartbeat(*runtime);
         }
     }
 }
@@ -440,8 +466,19 @@ void Gb28181Manager::handleDatagram(const std::string &message, const sockaddr_i
 void Gb28181Manager::handleResponse(const std::string &message) {
     const QString text = QString::fromUtf8(message.data(), static_cast<int>(message.size()));
     Runtime *runtime = nullptr;
+    bool callResponse = false;
     const QString id = callId(text);
     for (auto &candidate : streams_) if (candidate->registerCallId == id) { runtime = candidate.get(); break; }
+    if (!runtime) {
+        // 主动 BYE 的 2xx 用 INVITE 会话的 Call-ID，不能当注册成功处理
+        for (auto &candidate : streams_) {
+            if (!candidate->callId.isEmpty() && candidate->callId == id) {
+                runtime = candidate.get();
+                callResponse = true;
+                break;
+            }
+        }
+    }
     if (!runtime) return;
     const int code = statusCode(text);
     if (code == 401 || code == 407) {
@@ -451,11 +488,25 @@ void Gb28181Manager::handleResponse(const std::string &message) {
         runtime->qop = digestField(auth, QStringLiteral("qop"));
         if (runtime->qop.contains(QLatin1Char(','))) runtime->qop = runtime->qop.section(QLatin1Char(','), 0, 0).trimmed();
         runtime->cnonce = md5(runtime->config.deviceCode + runtime->nonce).left(16);
-        sendRegister(*runtime, true);
+        sendRegister(*runtime, true, runtime->unregistering ? 0 : -1);
     } else if (code >= 200 && code < 300) {
-        runtime->registered = true;
-        runtime->nextHeartbeatMs = 0;
-        qInfo() << "GB28181 registered" << runtime->config.deviceCode;
+        if (callResponse) {
+            runtime->inCall = false;
+            qInfo() << "GB28181 BYE accepted" << runtime->config.deviceCode << id;
+        } else if (runtime->unregistering) {
+            runtime->unregistering = false;
+            runtime->registered = false;
+            runtime->nextRegisterMs = 0;
+            runtime->registerCallId.clear();
+            qInfo() << "GB28181 unregistered" << runtime->config.deviceCode;
+        } else {
+            runtime->registered = true;
+            runtime->nextHeartbeatMs = 0;
+            const int expires = config_.platform.registerExpires;
+            runtime->nextRegisterMs = QDateTime::currentMSecsSinceEpoch() +
+                (expires > 30 ? (expires - 15) * 1000LL : 15000);
+            qInfo() << "GB28181 registered" << runtime->config.deviceCode;
+        }
     }
 }
 
@@ -496,8 +547,15 @@ void Gb28181Manager::handleRequest(const std::string &message, const sockaddr_in
         const QString response = QStringLiteral("SIP/2.0 200 OK\r\nVia: %1\r\nFrom: %2\r\nTo: %3\r\nCall-ID: %4\r\nCSeq: %5\r\nContent-Length: 0\r\n\r\n").arg(via, from, to, id, cseq);
         sendMessage(response.toStdString(), peer);
         if (runtime) handleQuery(*runtime, body(text), peer);
-    } else if (method == QStringLiteral("INVITE") && runtime) handleInvite(*runtime, message, peer);
-    else if (method == QStringLiteral("BYE") && runtime) handleBye(*runtime, message, peer);
+    } else if (method == QStringLiteral("INVITE") && runtime) {
+        // ONVIF 未选中的通道已注销，平台目录里残留的点播直接回 404
+        if (!runtime->active) {
+            qWarning() << "GB28181 INVITE for inactive channel" << runtime->config.deviceCode;
+            sendResponse(peer, text, 404, QStringLiteral("Not Found"));
+            return;
+        }
+        handleInvite(*runtime, message, peer);
+    } else if (method == QStringLiteral("BYE") && runtime) handleBye(*runtime, message, peer);
     else if (method == QStringLiteral("BYE"))
         qWarning() << "GB28181 BYE did not match an active call" << requestId;
 }
@@ -604,6 +662,12 @@ void Gb28181Manager::handleInvite(Runtime &runtime, const std::string &message, 
     const QString provisional = QStringLiteral("SIP/2.0 100 Trying\r\nVia: %1\r\nFrom: %2\r\nTo: %3\r\nCall-ID: %4\r\nCSeq: %5\r\nContent-Length: 0\r\n\r\n").arg(via, from, to, id, cseq);
     sendMessage(provisional.toStdString(), peer);
     runtime.callId = id;
+    runtime.inviteFrom = from;
+    runtime.inviteTo = to;
+    runtime.inviteCSeq = cseq;
+    runtime.inviteTarget = headerValue(text, QStringLiteral("Contact"));
+    runtime.invitePeer = peer;
+    runtime.inCall = true;
     runtime.remoteHost = connection; runtime.remotePort = port; runtime.transport = transport;
     calls_[id.toStdString()] = &runtime;
     runtime.sessionSsrc = QString::fromStdString(selectedSsrc);
@@ -642,6 +706,11 @@ void Gb28181Manager::handleBye(Runtime &runtime, const std::string &message, con
              callId(text), headerValue(text, QStringLiteral("CSeq")));
     sendMessage(response.toStdString(), peer);
     stopMedia(runtime);
+    runtime.inCall = false;
+    runtime.inviteFrom.clear();
+    runtime.inviteTo.clear();
+    runtime.inviteCSeq.clear();
+    runtime.inviteTarget.clear();
     calls_.erase(runtime.callId.toStdString());
     runtime.callId.clear();
 }
@@ -665,8 +734,9 @@ void Gb28181Manager::startMedia(Runtime &runtime) {
     const VideoSourceCfg take = runtime.config.takeSource();
     qInfo() << "GB28181 starting media" << runtime.config.deviceCode
             << "source_id=" << runtime.config.sourceId
-            << "url=" << (take.url.isEmpty() ? QStringLiteral("<注册表里查不到>") : take.url)
-            << "type=" << take.type
+            << "url=" << (runtime.pushUrl.isEmpty() ? (take.url.isEmpty() ? QStringLiteral("<注册表里查不到>") : take.url) : runtime.pushUrl)
+            << "type=" << (runtime.pushUrl.isEmpty() ? take.type : QStringLiteral("rtsp"))
+            << "picture=" << (runtime.annotated && runtime.feed ? QStringLiteral("annotated") : QStringLiteral("raw"))
             << "rtp=" << runtime.remoteHost << runtime.remotePort << runtime.transport;
     if (!runtime.rtp->open(runtime.remoteHost.toStdString(), runtime.remotePort, runtime.transport.toStdString(), runtime.sessionSsrc.toStdString())) {
         qWarning() << "GB28181 cannot open RTP destination" << runtime.remoteHost << runtime.remotePort;
@@ -676,12 +746,39 @@ void Gb28181Manager::startMedia(Runtime &runtime) {
     runtime.muxer->reset();
     runtime.psFrames = 0;
     runtime.rtpSendErrors = 0;
+    if (!runtime.pushUrl.isEmpty()) {
+        VideoSourceCfg overrideSource;
+        overrideSource.id = runtime.config.sourceId;
+        overrideSource.type = QStringLiteral("rtsp");
+        overrideSource.url = runtime.pushUrl;
+        overrideSource.width = runtime.pushWidth;
+        overrideSource.height = runtime.pushHeight;
+        overrideSource.fps = runtime.pushFps;
+        overrideSource.hardwareDecode = true;
+        runtime.media->setSourceOverride(overrideSource);
+    }
     Runtime *runtimePtr = &runtime;
-    runtime.media->start([runtimePtr](const Gb28181EncodedFrame &frame) {
+    auto onFrame = [runtimePtr](const Gb28181EncodedFrame &frame) {
         if (runtimePtr->muxer) {
             runtimePtr->muxer->writeVideoFrame(frame.data, static_cast<uint32_t>(frame.pts90k), frame.keyFrame);
         }
-    }, [runtimePtr](const QString &error) { qWarning() << "GB28181 source" << runtimePtr->config.deviceCode << error; });
+    };
+    auto onError = [runtimePtr](const QString &error) {
+        qWarning() << "GB28181 source" << runtimePtr->config.deviceCode << error;
+    };
+    if (runtime.annotated && runtime.feed) {
+        if (runtime.media->startFromFeed(runtime.feed, runtime.pushWidth,
+                                         runtime.pushHeight, runtime.pushFps,
+                                         onFrame, onError)) {
+            runtime.pushing = true;
+            qInfo() << "GB28181 annotated media worker started" << runtime.config.deviceCode
+                    << runtime.pushWidth << "x" << runtime.pushHeight << "@" << runtime.pushFps;
+            return;
+        }
+        qWarning() << "GB28181 cannot start annotated media; falling back to raw source"
+                   << runtime.config.deviceCode;
+    }
+    runtime.media->start(onFrame, onError);
     runtime.pushing = true;
     qInfo() << "GB28181 media worker started" << runtime.config.deviceCode;
 }
@@ -704,4 +801,137 @@ void Gb28181Manager::stopMedia(Runtime &runtime) {
     runtime.pushing = false;
     if (runtime.media && !runtime.media->running())
         qInfo() << "GB28181 media stopped" << runtime.config.deviceCode;
+}
+
+/**
+ * @brief GUI 线程投递 ONVIF 选择结果；真正的信令动作在 SIP 事件线程里做
+ */
+void Gb28181Manager::applyBindings(const std::vector<Binding> &bindings) {
+    std::lock_guard<std::mutex> lock(bindingMutex_);
+    pendingBindings_ = bindings;
+    bindingsPending_ = true;
+}
+
+void Gb28181Manager::processPendingBindings() {
+    std::vector<Binding> bindings;
+    {
+        std::lock_guard<std::mutex> lock(bindingMutex_);
+        if (!bindingsPending_) return;
+        bindings = std::move(pendingBindings_);
+        pendingBindings_.clear();
+        bindingsPending_ = false;
+    }
+    applyBindingsLocked(bindings);
+}
+
+/**
+ * @brief 按 caichao 切换时序执行绑定：BYE → Expires:0 注销旧通道 → 注册新通道
+ *
+ * 只改运行态（pushUrl/feed/active），deviceCode/channelCode 仍取配置里的身份，
+ * 平台侧看到的通道编码不随摄像头变化。未出现在 bindings 里的槽位一律视为未选中。
+ */
+void Gb28181Manager::applyBindingsLocked(const std::vector<Binding> &bindings) {
+    for (const auto &binding : bindings)
+        if (binding.active && binding.slot >= static_cast<int>(streams_.size()))
+            qWarning() << "GB28181 binding slot has no configured stream" << binding.slot
+                       << "configured=" << streams_.size();
+
+    std::unordered_map<int, const Binding *> bySlot;
+    for (const auto &binding : bindings)
+        if (binding.slot >= 0) bySlot[binding.slot] = &binding;
+
+    for (size_t i = 0; i < streams_.size(); ++i) {
+        Runtime &runtime = *streams_[i];
+        const auto found = bySlot.find(static_cast<int>(i));
+        const Binding *binding = found == bySlot.end() ? nullptr : found->second;
+        const bool want = binding && binding->active && !binding->rtspUrl.isEmpty();
+        const bool changed = want && (runtime.annotated != binding->annotated ||
+                                     runtime.pushUrl != binding->rtspUrl ||
+                                     runtime.feed != binding->feed);
+        if (runtime.active && (!want || changed)) {
+            if (runtime.inCall || !runtime.callId.isEmpty()) sendBye(runtime);
+            stopMedia(runtime);
+            if (!runtime.callId.isEmpty()) calls_.erase(runtime.callId.toStdString());
+            runtime.callId.clear();
+            runtime.inCall = false;
+            runtime.inviteFrom.clear();
+            runtime.inviteTo.clear();
+            runtime.inviteCSeq.clear();
+            runtime.inviteTarget.clear();
+            if (!want) {
+                if (runtime.registered) sendUnregister(runtime);
+                runtime.active = false;
+            }
+        }
+        if (!want) continue;
+        runtime.annotated = binding->annotated;
+        runtime.pushUrl = binding->rtspUrl;
+        runtime.pushWidth = binding->width;
+        runtime.pushHeight = binding->height;
+        runtime.pushFps = binding->fps > 0 ? binding->fps : 25;
+        runtime.feed = binding->feed;
+        if (!runtime.active) {
+            runtime.active = true;
+            runtime.unregistering = false;
+            runtime.media = std::make_unique<Gb28181MediaSource>(runtime.config);
+            if (!runtime.registered) sendRegister(runtime, !runtime.nonce.isEmpty());
+        } else if (changed) {
+            runtime.media = std::make_unique<Gb28181MediaSource>(runtime.config);
+        } else if (!runtime.registered && !runtime.unregistering) {
+            sendRegister(runtime, !runtime.nonce.isEmpty());
+        }
+        qInfo() << "GB28181 binding" << runtime.config.deviceCode
+                << "active=" << runtime.active
+                << "picture=" << (runtime.annotated ? (runtime.feed ? "annotated" : "annotated-pending") : "raw")
+                << "source=" << runtime.pushUrl;
+    }
+}
+
+void Gb28181Manager::sendUnregister(Runtime &runtime) {
+    if (!runtime.registered) {
+        runtime.active = false;
+        runtime.unregistering = false;
+        return;
+    }
+    runtime.unregistering = true;
+    runtime.registered = false;
+    runtime.active = false;
+    sendRegister(runtime, !runtime.nonce.isEmpty(), 0);
+}
+
+void Gb28181Manager::sendBye(Runtime &runtime) {
+    if (runtime.callId.isEmpty() || runtime.inviteFrom.isEmpty()) return;
+    const QString domain = config_.platform.serverDomain.isEmpty()
+        ? config_.platform.serverHost : config_.platform.serverDomain;
+    QString target = uriFromHeader(runtime.inviteTarget);
+    if (target.isEmpty()) target = uriFromHeader(runtime.inviteFrom);
+    if (target.isEmpty())
+        target = QStringLiteral("sip:%1@%2:%3")
+                     .arg(config_.platform.serverCode, config_.platform.serverHost)
+                     .arg(config_.platform.serverPort);
+    const QString from = QStringLiteral("<sip:%1@%2>;tag=%3")
+                             .arg(runtime.config.deviceCode, domain, runtime.config.deviceCode);
+    const QString branch = QStringLiteral("z9hG4bK-%1").arg(QDateTime::currentMSecsSinceEpoch());
+    const QString cseq = QString::number(runtime.cseq++) + QStringLiteral(" BYE");
+    const QString message = QStringLiteral(
+        "BYE %1 SIP/2.0\r\nVia: SIP/2.0/UDP %2:%3;branch=%4;rport\r\n"
+        "From: %5\r\nTo: %6\r\nCall-ID: %7\r\nCSeq: %8\r\nMax-Forwards: 70\r\n"
+        "Content-Length: 0\r\n\r\n")
+        .arg(target, advertisedAddress()).arg(config_.platform.advertiseSipPort)
+        .arg(branch, from, runtime.inviteFrom, runtime.callId, cseq);
+    sendMessage(message.toStdString(), runtime.invitePeer);
+    qInfo() << "GB28181 BYE sent" << runtime.config.deviceCode << runtime.callId << "to" << target;
+}
+
+void Gb28181Manager::sendResponse(const sockaddr_in &peer, const QString &request,
+                                  int code, const QString &reason) {
+    const QString response = QStringLiteral(
+        "SIP/2.0 %1 %2\r\nVia: %3\r\nFrom: %4\r\nTo: %5\r\nCall-ID: %6\r\nCSeq: %7\r\n"
+        "Content-Length: 0\r\n\r\n")
+        .arg(code).arg(reason)
+        .arg(headerValue(request, QStringLiteral("Via")),
+             headerValue(request, QStringLiteral("From")),
+             headerValue(request, QStringLiteral("To")),
+             callId(request), headerValue(request, QStringLiteral("CSeq")));
+    sendMessage(response.toStdString(), peer);
 }

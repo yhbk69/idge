@@ -1,0 +1,8 @@
+{
+  "port": 9000,
+  "token": "change-me",
+  "offline_after_s": 30,
+  "history_size": 180,
+  "log_size": 400,
+  "log_file": "logs/server.log"
+}

@@ -123,6 +123,9 @@ public:
     */
     void updatePlaceholder();
 
+    /// ONVIF 选择后未选中的槽位：停流后显示"无信号"，不再回落到配置文件源
+    void showNoSignal(const QString &text = QStringLiteral("无信号"));
+
 public:
     // 设置放大状态：只改 ⊕/⊖ 文案，**不**触发任何布局动作。
     // 真正把这路摆到整屏的是调用方（frmMain 的视图切换），它负责成对调用：
@@ -168,6 +171,7 @@ private:
     QLabel* placeholder_ = nullptr;
     int channel_ = -1;
     bool hasFrame_ = false;
+    bool noSignal_ = false;   // ONVIF 未选中槽位：保持"无信号"占位，不被配置刷新覆盖
     QString errorText_;
     bool signalLost_ = false;
     QTimer* pollTimer_ = nullptr;

@@ -14,6 +14,21 @@
 #include "frmvideowindow.h"
 #include "ui_frmvideowindow.h"
 #include "player_widget.h"
+#include "runtime_paths.h"
+#include "annotated_push_source.h"
+#include "gb28181_frame_feed.h"
+#include "gb28181_manager.h"
+#include "onvif_config.h"
+#include "onvif_scan_dialog.h"
+#include "onvif_service.h"
+
+#include <QFont>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMetaObject>
+#include <QPushButton>
+#include <QThread>
+#include <vector>
 
 // ============================================================================
 // 构造函数
@@ -41,6 +56,17 @@ frmVideoWindow::frmVideoWindow(QWidget *parent) : QWidget(parent), ui(new Ui::fr
 // ============================================================================
 frmVideoWindow::~frmVideoWindow()
 {
+    for (auto &source : pushSources_) {
+        if (source) source->stop();
+        source.reset();
+    }
+    for (auto &feed : feeds_) feed.reset();
+    if (onvifThread_) {
+        if (onvifService_)
+            QMetaObject::invokeMethod(onvifService_, "shutdown", Qt::BlockingQueuedConnection);
+        onvifThread_->quit();
+        onvifThread_->wait(3000);
+    }
     delete ui->videoWindow1;  // 释放通道1的播放器
     delete ui->videoWindow2;  // 释放通道2的播放器
     delete ui->videoWindow3;  // 释放通道3的播放器
@@ -62,6 +88,26 @@ void frmVideoWindow::initForm()
     connect(ui->videoWindow2, SIGNAL(btnClicked(QString)), this, SLOT(btnClicked(QString)));
     connect(ui->videoWindow3, SIGNAL(btnClicked(QString)), this, SLOT(btnClicked(QString)));
     connect(ui->videoWindow4, SIGNAL(btnClicked(QString)), this, SLOT(btnClicked(QString)));
+
+    // ONVIF 搜索入口：不改动四路 PlayerWidget 的既有装配，仅在网格下方加一条状态栏。
+    auto *bar = new QWidget(this);
+    auto *barLayout = new QHBoxLayout(bar);
+    barLayout->setContentsMargins(0, 4, 0, 0);
+    barLayout->setSpacing(16);
+    scanButton_ = new QPushButton(QStringLiteral("开始搜索"), bar);
+    sourceLabel_ = new QLabel(QStringLiteral("视频源：配置文件"), bar);
+    QFont scanFont = scanButton_->font();
+    scanFont.setPixelSize(28);
+    scanButton_->setFont(scanFont);
+    scanButton_->setStyleSheet(QStringLiteral(
+        "QPushButton { padding: 4px 18px; background: #2A2F3A; color: #FFFFFF;"
+        " border: 1px solid #4A5262; border-radius: 6px; }"
+        "QPushButton:hover { background: #343B48; }"
+        "QPushButton:pressed { background: #20252E; }"));
+    barLayout->addWidget(scanButton_);
+    barLayout->addWidget(sourceLabel_, 1);
+    ui->gridLayout->addWidget(bar, 2, 0, 1, 2);
+    connect(scanButton_, &QPushButton::clicked, this, &frmVideoWindow::startScanDialog);
 }
 
 // ============================================================================
@@ -190,4 +236,110 @@ PlayerWidget *frmVideoWindow::playerWidget(int ch)
         case 3: return ui->videoWindow4;  // 通道3 → 第四个播放器
         default: return nullptr;          // 无效通道返回空指针
     }
+}
+
+// ============================================================================
+// ONVIF 搜索与选择接入
+// ============================================================================
+
+void frmVideoWindow::ensureOnvifService()
+{
+    if (onvifService_) return;
+    OnvifConfig onvif;
+    QString error;
+    if (!OnvifConfig::load(RuntimePaths::configFile(), &onvif, &error)) {
+        qWarning() << "ONVIF disabled:" << error;
+        return;
+    }
+    onvifThread_ = new QThread(this);
+    onvifService_ = new OnvifService;
+    onvifService_->setCredentials(onvif.username, onvif.password);
+    onvifService_->setScanTimeout(onvif.scanTimeoutMs);
+    onvifService_->moveToThread(onvifThread_);
+    connect(onvifThread_, &QThread::started, onvifService_, &OnvifService::start);
+    connect(onvifThread_, &QThread::finished, onvifService_, &QObject::deleteLater);
+    onvifThread_->start();
+    maxSelect_ = onvif.maxSelect;
+}
+
+void frmVideoWindow::startScanDialog()
+{
+    ensureOnvifService();
+    if (!onvifService_) return;
+    OnvifScanDialog dialog(onvifService_, maxSelect_, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    applySelectedCameras(dialog.selectedCameras(), dialog.annotated());
+}
+
+std::shared_ptr<Gb28181FrameFeed> frmVideoWindow::feedForSlot(int slot) const
+{
+    if (slot < 0 || slot >= 4) return {};
+    return feeds_[static_cast<size_t>(slot)];
+}
+
+void frmVideoWindow::applySelectedCameras(const QVector<SelectedCamera> &cameras, bool annotated)
+{
+    for (auto &source : pushSources_) {
+        if (source) source->stop();
+        source.reset();
+    }
+    for (auto &feed : feeds_) feed.reset();
+
+    PlayerWidget *players[4] = {ui->videoWindow1, ui->videoWindow2,
+                                ui->videoWindow3, ui->videoWindow4};
+    const int count = qMin(cameras.size(), 4);
+    std::vector<Gb28181Manager::Binding> bindings;
+    bindings.reserve(4);
+
+    for (int i = 0; i < 4; ++i) {
+        Gb28181Manager::Binding binding;
+        binding.slot = i;
+        if (i >= count) {
+            if (players[i]) {
+                players[i]->stopDecoder();
+                players[i]->showNoSignal();
+            }
+            bindings.push_back(binding);
+            continue;
+        }
+        const SelectedCamera &camera = cameras[i];
+        VideoSourceCfg source;
+        source.id = QStringLiteral("onvif-%1-%2").arg(camera.uuid, camera.profileToken);
+        source.type = QStringLiteral("rtsp");
+        source.url = camera.rtspUrl;
+        source.width = camera.width;
+        source.height = camera.height;
+        source.fps = camera.fps;
+        source.hardwareDecode = true;
+        source.timeoutMs = 8000;
+        source.reconnectMs = 3000;
+        if (players[i]) {
+            players[i]->stopDecoder();
+            players[i]->open(source, i);
+            if (annotated) {
+                auto feed = std::make_shared<Gb28181FrameFeed>();
+                auto push = std::make_unique<AnnotatedPushSource>(players[i]->decoder(), feed,
+                                                                  camera.fps > 0 ? camera.fps : 25);
+                push->start();
+                feeds_[static_cast<size_t>(i)] = feed;
+                pushSources_[static_cast<size_t>(i)] = std::move(push);
+            }
+        }
+        binding.active = true;
+        binding.annotated = annotated;
+        binding.rtspUrl = camera.rtspUrl;
+        binding.width = camera.width > 0 ? camera.width : 1920;
+        binding.height = camera.height > 0 ? camera.height : 1080;
+        binding.fps = camera.fps > 0 ? camera.fps : 25;
+        binding.feed = feedForSlot(i);
+        bindings.push_back(binding);
+    }
+
+    if (gb28181_) gb28181_->applyBindings(bindings);
+    selection_ = cameras.mid(0, count);
+    annotated_ = annotated;
+    if (sourceLabel_)
+        sourceLabel_->setText(QStringLiteral("视频源：已接入 %1 路网络摄像机（国标推流：%2）")
+                                  .arg(selection_.size())
+                                  .arg(annotated ? QStringLiteral("识别流") : QStringLiteral("原始流")));
 }

@@ -120,3 +120,10 @@ data/*
 model/face/face_recognition
 .qoder/
 logs/
+
+# watchdog 独立子工程：构建产物与运行时状态不入库
+watchdog/build*/
+watchdog/backup/
+watchdog/downloads/
+watchdog/state/*
+!watchdog/state/version.json

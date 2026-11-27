@@ -103,7 +103,8 @@
  * 后者要求所有页面都已建好才盖得住。
  * 四路视频不在构造里开：原第 11 步已挪到 onLoginSucceeded() → startAllStreams()。
  */
-frmMain::frmMain(QWidget *parent) : QWidget(parent), ui(new Ui::frmMain)
+frmMain::frmMain(Gb28181Manager *gb28181, QWidget *parent)
+    : QWidget(parent), ui(new Ui::frmMain), gb28181_(gb28181)
 {
     ui->setupUi(this);
     this->initForm();
@@ -413,6 +414,7 @@ void frmMain::initForm()
 
     // 8. 获取视频监控窗口指针（用于后续打开视频）
     videoWindow = ui->lab1;
+    if (videoWindow) videoWindow->setGb28181(gb28181_);
 
     // 9. 加载配置文件（内部会把老 schema 一次性迁移到按通道配置）
     ConfigManager::instance().load(RuntimePaths::configFile());

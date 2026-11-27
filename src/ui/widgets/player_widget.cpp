@@ -296,6 +296,7 @@ void PlayerWidget::open(const VideoSourceCfg &source, int channel)
     // signalLost_）不清掉的话，新流明明连上了占位还挂着"接入失败"。
     channel_ = channel;
     hasFrame_ = false;
+    noSignal_ = false;
     errorText_.clear();
     signalLost_ = false;
     updatePlaceholder();
@@ -382,7 +383,9 @@ void PlayerWidget::updatePlaceholder()
     if (!placeholder_) return;
 
     QString text;
-    if (channel_ >= 0) {
+    if (noSignal_) {
+        text = QStringLiteral("无信号");
+    } else if (channel_ >= 0) {
         ConfigManager &cfg = ConfigManager::instance();
         if (!cfg.channelEnabled(channel_))
             text = QString("摄像头%1 未启用").arg(channel_ + 1);
@@ -412,5 +415,17 @@ void PlayerWidget::updatePlaceholder()
     }
     // ⊕ 必须一直在最上面：占位块是整格的，鼠标虽然穿透，但视觉上被压住
     // 就等于这一路没法放大（触屏上尤其像"按钮没了"）。
+    if (expandBtn_) expandBtn_->raise();
+}
+
+void PlayerWidget::showNoSignal(const QString &text)
+{
+    noSignal_ = true;
+    hasFrame_ = false;
+    if (pollTimer_) pollTimer_->stop();
+    if (placeholder_) {
+        placeholder_->setText(text);
+        placeholder_->show();
+    }
     if (expandBtn_) expandBtn_->raise();
 }

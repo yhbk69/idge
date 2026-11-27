@@ -116,6 +116,24 @@
                 "hardwareDecode": true,
                 "timeoutMs": 8000,
                 "reconnectMs": 3000
+            },
+            {
+                "id": "onvif-slot-3",
+                "type": "rtsp",
+                "url": "rtsp://127.0.0.1:8554/placeholder3",
+                "note": "ONVIF 第 3 路身份占位；选中摄像机后运行时覆盖，不写回配置",
+                "hardwareDecode": true,
+                "timeoutMs": 8000,
+                "reconnectMs": 3000
+            },
+            {
+                "id": "onvif-slot-4",
+                "type": "rtsp",
+                "url": "rtsp://127.0.0.1:8554/placeholder4",
+                "note": "ONVIF 第 4 路身份占位；选中摄像机后运行时覆盖，不写回配置",
+                "hardwareDecode": true,
+                "timeoutMs": 8000,
+                "reconnectMs": 3000
             }
         ],
         "models": {
@@ -394,7 +412,32 @@
                 "serialNumber": "idge-rtsp-01",
                 "bitrate": 2000000,
                 "enabled": false
+            },
+            {
+                "source_id": "onvif-slot-3",
+                "deviceCode": "34020000001320000003",
+                "channelCode": "34020000001320000003",
+                "deviceName": "idge-onvif-slot-03",
+                "serialNumber": "idge-onvif-slot-03",
+                "bitrate": 2000000,
+                "enabled": false
+            },
+            {
+                "source_id": "onvif-slot-4",
+                "deviceCode": "34020000001320000004",
+                "channelCode": "34020000001320000004",
+                "deviceName": "idge-onvif-slot-04",
+                "serialNumber": "idge-onvif-slot-04",
+                "bitrate": 2000000,
+                "enabled": false
             }
         ]
+    },
+    "onvif": {
+        "_readme": "ONVIF 自动发现；所有摄像机必须使用同一套账号。明文保存，部署时务必改密。",
+        "username": "admin",
+        "password": "change-me",
+        "scanTimeoutMs": 6000,
+        "maxSelect": 4
     }
 }

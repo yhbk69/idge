@@ -47,6 +47,7 @@ class EquipmentInventoryWidget;
 class SmartRecognitionWidget;
 class LoginWidget;
 class FenceManageWidget;
+class Gb28181Manager;
 class RollCallService;
 class EquipmentInventoryService;
 struct EquipmentModelConfig;   // 完整定义见 equipment_inventory_service.h（仅 .cpp 用到）
@@ -99,7 +100,7 @@ public:
      *     点进智能识别页，那一页会去开与扫码器同一个 /dev/videoNN。
      * 四路视频**不在构造里开**（已挪到 onLoginSucceeded → startAllStreams）。
      */
-    explicit frmMain(QWidget *parent = 0);
+    explicit frmMain(Gb28181Manager *gb28181 = nullptr, QWidget *parent = 0);
     /**
      * @brief 只 delete ui。
      *
@@ -121,6 +122,7 @@ private:
     /// 四宫格视频窗口。**指向 .ui 里那个名字叫 lab1 的提升控件**（frmVideoWindow）：
     /// 名字是 Designer 遗留（当年真是一个 QLabel），别按字面理解成标签，也不拥有它。
     frmVideoWindow *videoWindow;
+    Gb28181Manager *gb28181_ = nullptr;   ///< 国标管理器（main.cpp 持有所有权）
     DashboardWidget *dashboardWidget_ = nullptr;   ///< 数据看板（动态 insertWidget 到 index1；停止刷新经 stop()）
     AlarmListWidget *alarmListWidget_ = nullptr;   ///< 报警记录列表（动态 insertWidget 到 index2）
     VideoAlarmWidget *videoAlarmWidget_ = nullptr; ///< 视频监控页右侧的实时报警面板（受 400ms 节流驱动）

@@ -260,6 +260,7 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/src/biz/service             # 点名/盘点业务服务
     ${CMAKE_SOURCE_DIR}/src/biz/session             # 施工信息与登录会话
     ${CMAKE_SOURCE_DIR}/src/biz/sip                 # GB28181 国标视频推流（SIP/RTP/PS）
+    ${CMAKE_SOURCE_DIR}/src/biz/onvif               # ONVIF 自动发现与选择接入
     ${CMAKE_SOURCE_DIR}/src/biz/ws                  # WebSocket 客户端（Pad↔Aibox 通信）
 
     # --- ui 界面域 ---

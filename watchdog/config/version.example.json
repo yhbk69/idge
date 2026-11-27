@@ -1,0 +1,31 @@
+{
+  "sys_version": "v1.2.3",
+  "app_version": "v1.2.3",
+  "config_version": "c1",
+  "models": [
+    {
+      "id": "home-yolo",
+      "path": "model/yolo11n.rknn",
+      "version": "v2.1",
+      "md5": ""
+    },
+    {
+      "id": "personnel-face",
+      "path": "model/face/detection.rknn",
+      "version": "v1.0",
+      "md5": ""
+    },
+    {
+      "id": "equipment-coco",
+      "path": "model/coco/model/yolo11.rknn",
+      "version": "v1.0",
+      "md5": ""
+    },
+    {
+      "id": "equipment-fire",
+      "path": "model/fire/model/yolo11.rknn",
+      "version": "v1.0",
+      "md5": ""
+    }
+  ]
+}
