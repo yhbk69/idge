@@ -256,14 +256,14 @@ void FenceManageWidget::buildUi()
     versionLay->addWidget(versionList_);
     versionInfoLabel_ = new QLabel;
     versionInfoLabel_->setWordWrap(true);
-    versionInfoLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
+    versionInfoLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::color(theme::TEXT_MUTED)));
     versionLay->addWidget(versionInfoLabel_);
     framePreview_ = new QLabel;
     framePreview_->setFixedSize(240, 135);   // 16:9，与合成画面同比例
     framePreview_->setAlignment(Qt::AlignCenter);
     framePreview_->setStyleSheet(QStringLiteral(
         "QLabel{border:1px solid %1; background:%2; color:%3;}")
-        .arg(theme::BORDER, theme::FIELD, theme::TEXT_MUTED));
+        .arg(theme::color(theme::BORDER), theme::color(theme::FIELD), theme::color(theme::TEXT_MUTED)));
     versionLay->addWidget(framePreview_, 0, Qt::AlignHCenter);
     rightLay->addWidget(versionBox);
 
@@ -293,7 +293,7 @@ void FenceManageWidget::buildUi()
 
     // 底部：状态提示
     statusLabel_ = new QLabel;
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
+    statusLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::color(theme::TEXT_MUTED)));
     root->addWidget(statusLabel_);
 
     // ---- 信号连接 ----
@@ -952,6 +952,6 @@ void FenceManageWidget::onDisable()
 void FenceManageWidget::setStatus(const QString &text, bool isError)
 {
     statusLabel_->setText(text);
-    statusLabel_->setStyleSheet(isError ? QStringLiteral("QLabel{color:%1;}").arg(theme::DANGER)
-                                        : QStringLiteral("QLabel{color:%1;}").arg(theme::TEXT_MUTED));
+    statusLabel_->setStyleSheet(isError ? QStringLiteral("QLabel{color:%1;}").arg(theme::color(theme::DANGER))
+                                        : QStringLiteral("QLabel{color:%1;}").arg(theme::color(theme::TEXT_MUTED)));
 }

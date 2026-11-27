@@ -70,6 +70,7 @@
 #include <QScreen>
 #include <QLineEdit>
 #include <QGroupBox>
+#include <QButtonGroup>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -133,6 +134,17 @@ frmMain::frmMain(Gb28181Manager *gb28181, QWidget *parent)
             QtHelper::dumpTouchGeometry(this);
         });
         dumpTimer->start();
+    }
+
+    // 文本截断审计：24px 字号下旧版按 13/20px 给的固定宽度会静默截字，
+    // 肉眼看页面逐个找不现实。IDGE_TEXTDUMP=1 时每 2s 打一遍可见控件的所需/可用宽度。
+    if (qEnvironmentVariableIsSet("IDGE_TEXTDUMP")) {
+        QTimer *textTimer = new QTimer(this);
+        textTimer->setInterval(2000);
+        connect(textTimer, &QTimer::timeout, this, [this]() {
+            QtHelper::dumpTextTruncation(this);
+        });
+        textTimer->start();
     }
 
     // 门在最上面：所有页面都建好了才合门，这样登录页是构造完成后唯一可见的页面。
@@ -396,9 +408,9 @@ void frmMain::initForm()
                 "padding:0 16px; font-size:%4px; }"
                 "QPushButton:hover { background:%5; }"
                 "QPushButton:pressed { background:%6; }")
-            .arg(theme::TEXT, theme::FIELD, theme::BORDER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::FIELD), theme::color(theme::BORDER))
             .arg(theme::FS_NAV_TOUCH)
-            .arg(theme::HOVER, theme::PANEL));
+            .arg(theme::color(theme::HOVER), theme::color(theme::PANEL)));
     connect(sessionBadge_, &QPushButton::clicked, this, &frmMain::openSessionDetail);
     sessionBadge_->hide();
     // 落在"倒数第一项"= 三钮区 widgetMenu 之前，比写死下标 4 稳：`.ui` 万一在标题栏
@@ -466,6 +478,9 @@ void frmMain::initStyle()
 {
     QString qss = QtHelper::getStyle(":/qss/blacksoft.css");
     if (!qss.isEmpty()) {
+        // 皮肤源文件始终是暗色令牌版，运行期按当前主题归一化（幂等）。
+        // 必须在取 paletteColor / getQssColor 之前做，导航栏取色才会跟着换。
+        qss = theme::adaptStyleSheet(qss);
         QString paletteColor = qss.mid(20, 7);
         qApp->setPalette(QPalette(QColor(paletteColor)));
         qApp->setStyleSheet(qss);
@@ -538,7 +553,7 @@ void frmMain::initNewPages()
             divider->setObjectName(QStringLiteral("navDivider"));
             divider->setAlignment(Qt::AlignCenter);
             divider->setStyleSheet(QString("color:%1; font-size:%2px; padding:0 6px;")
-                                       .arg(theme::BORDER)
+                                       .arg(theme::color(theme::BORDER))
                                        .arg(theme::FS_NAV_TOUCH));
             topLayout->insertWidget(exitIdx, divider);
         }
@@ -578,7 +593,7 @@ void frmMain::initNewPages()
     const auto opaqueBase = [](QWidget *w) {
         w->setAutoFillBackground(true);
         QPalette pal = w->palette();
-        pal.setColor(QPalette::Window, QColor(theme::BG));
+        pal.setColor(QPalette::Window, QColor(theme::color(theme::BG)));
         w->setPalette(pal);
     };
     opaqueBase(ui->stackedWidget);
@@ -625,15 +640,15 @@ void frmMain::initNewPages()
     });
     // 必须带类型选择器：无选择器的 background 会沿对象树压住所有子控件，
     // 且祖先样式表优先级高于应用级 QSS——工具钮的 :checked 强调色会被它盖掉。
-    fenceManageWidget_->setStyleSheet(QString("FenceManageWidget{background:%1;}").arg(theme::BG));
+    fenceManageWidget_->setStyleSheet(QString("FenceManageWidget{background:%1;}").arg(theme::color(theme::BG)));
     ui->stackedWidget->addWidget(fenceManageWidget_);
 
     // ===== 扫码登录页：stackedWidget 的第 0 页（门）=====
     // 代码里 insertWidget，不碰 .ui（src/ui/form/README.md 的既有约定）。
     // 页面切换全按控件指针（setCurrentWidget），所以插到 0 不会让别处的索引漂移。
     login_ = new LoginWidget();
-    // 带类型选择器（P3-2）：裸 background 会沿对象树压住所有子控件并盖掉应用级 QSS
-    login_->setStyleSheet(QString("LoginWidget{background:%1;}").arg(theme::BG));
+    // 背景与卡片样式由 LoginWidget 自己持有（2026-11-27 起走主题令牌），
+    // 这里不能再覆盖一层纯色 stylesheet，否则亮色主题下登录页会被压回深色。
     ui->stackedWidget->insertWidget(0, login_);
     connect(login_, &LoginWidget::loginSucceeded, this, &frmMain::onLoginSucceeded);
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
@@ -642,8 +657,8 @@ void frmMain::initNewPages()
     connect(login_, &LoginWidget::exitProgramRequested, this, &frmMain::systemExit);
 
     // 设置背景
-    dashboardWidget_->setStyleSheet(QString("DashboardWidget{background:%1;}").arg(theme::BG));
-    alarmListWidget_->setStyleSheet(QString("AlarmListWidget{background:%1;}").arg(theme::BG));
+    dashboardWidget_->setStyleSheet(QString("DashboardWidget{background:%1;}").arg(theme::color(theme::BG)));
+    alarmListWidget_->setStyleSheet(QString("AlarmListWidget{background:%1;}").arg(theme::color(theme::BG)));
 
     // ===== 视频监控页面右侧报警列表 =====
     if (ui->widgetRightMain) {
@@ -712,7 +727,7 @@ void frmMain::initNewPages()
         QString("QLabel { background: %1; color: white; border-radius: 12px;"
                 " font-size: %2px; font-weight: bold; min-width: 24px; max-width: 48px;"
                 " padding: 3px 6px; }")
-            .arg(theme::DANGER)
+            .arg(theme::color(theme::DANGER))
             .arg(theme::FS_HINT));
     alarmBadge_->setAlignment(Qt::AlignCenter);
     alarmBadge_->setVisible(false);
@@ -1120,7 +1135,7 @@ void frmMain::initBusinessPages()
     rollCallDialog_->setWindowTitle(QStringLiteral("人员点名"));
     rollCallDialog_->resize(1400, 860);
     rollCallDialog_->setWindowModality(Qt::WindowModal);
-    rollCallDialog_->setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    rollCallDialog_->setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
     auto* rollLayout = new QVBoxLayout(rollCallDialog_);
     rollLayout->setContentsMargins(0, 0, 0, 0);
     rollLayout->addWidget(rollCallWidget_);
@@ -1138,7 +1153,7 @@ void frmMain::initBusinessPages()
     equipmentDialog_->setWindowTitle(QStringLiteral("设备盘点"));
     equipmentDialog_->resize(1400, 860);
     equipmentDialog_->setWindowModality(Qt::WindowModal);
-    equipmentDialog_->setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    equipmentDialog_->setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
     auto* equipLayout = new QVBoxLayout(equipmentDialog_);
     equipLayout->setContentsMargins(0, 0, 0, 0);
     equipLayout->addWidget(equipmentWidget_);
@@ -1156,7 +1171,7 @@ void frmMain::initBusinessPages()
     // 里那组 opaqueBase：Qt 只重绘脏区，没人绘制的像素不会被清掉）。
     smartPage_->setAutoFillBackground(true);
     QPalette smartPal = smartPage_->palette();
-    smartPal.setColor(QPalette::Window, QColor(theme::BG));
+    smartPal.setColor(QPalette::Window, QColor(theme::color(theme::BG)));
     smartPage_->setPalette(smartPal);
     smartPage_->setLayout(new QVBoxLayout());
     smartPage_->layout()->addWidget(smartRecognitionWidget_);
@@ -1478,25 +1493,11 @@ void frmMain::on_btnMenu_Close_clicked()
  */
 void frmMain::systemExit()
 {
-    // 顶层无父窗口 + 置顶，避免模态框被全屏无边框主窗遮挡导致"卡死"
-    QMessageBox box(QMessageBox::Question, tr("退出系统"), tr("确认要退出系统吗？"),
-                    QMessageBox::Ok | QMessageBox::Cancel, nullptr);
-    box.setWindowFlags(box.windowFlags() | Qt::WindowStaysOnTopHint);
-    QtHelper::localizeMessageBoxButtons(&box);
-    box.adjustSize();
-
-    // 居中显示——**必须按"主窗所在的那块屏"居中，不是 primaryScreen**。
-    // 本机是 DSI-1(触屏, +0+0) + HDMI-1(外接调试屏, +1920+0) 双屏，primaryScreen 恰好是 HDMI 那块，
-    // 于是全屏下点关闭，确认框整块弹到**没有触摸屏的那台显示器**上（实测：框在 +2716+451），
-    // 岗位上的人按不到 ×也按不到 取消，等于把唯一的退出通道堵死。
-    if (QScreen *screen = QGuiApplication::screenAt(geometry().center())) {
-        QRect scr = screen->availableGeometry();
-        box.move(scr.center() - box.rect().center());
-    }
-    box.raise();
-    box.activateWindow();
-
-    if (box.exec() == QMessageBox::Ok) {
+    // 统一走 QtHelper::askConfirm：220x104 的大按钮，系统 QMessageBox 的 WM 按钮
+    // 实测只有 24~28px，戴手套按不准。默认落在"取消"，避免误触退出；
+    // 询问框自身按触发窗口所在屏居中（双屏口径见 qthelper.cpp 的 TouchConfirmDialog）。
+    if (QtHelper::askConfirm(nullptr, tr("退出系统"), tr("确认要退出系统吗？"), false)
+        == QMessageBox::Ok) {
         close();
     }
 }
@@ -1742,21 +1743,12 @@ void frmMain::onLoginSucceeded()
  */
 void frmMain::onLogoutRequested()
 {
-    QMessageBox box(QMessageBox::Question, tr("退出登录"),
-                    tr("退出登录后将停止视频检测，直到重新扫码登录。\n确认退出登录吗？"),
-                    QMessageBox::Ok | QMessageBox::Cancel, nullptr);
-    box.setWindowFlags(box.windowFlags() | Qt::WindowStaysOnTopHint);
-    QtHelper::localizeMessageBoxButtons(&box);
-    box.adjustSize();
-    // 与 systemExit() 同一条居中口径：按主窗所在屏，不是 primaryScreen（本机是双屏，
-    // primary 恰好是没触摸的那块，弹过去岗位上按不到）
-    if (QScreen *screen = QGuiApplication::screenAt(geometry().center())) {
-        QRect scr = screen->availableGeometry();
-        box.move(scr.center() - box.rect().center());
-    }
-    box.raise();
-    box.activateWindow();
-    if (box.exec() != QMessageBox::Ok) {
+    // 退出登录会停四路检测，属于不可逆的高代价操作：用大按钮确认框、
+    // 默认落在"取消"，避免导航时误触把整条监控链断掉。
+    if (QtHelper::askConfirm(nullptr, tr("退出登录"),
+                             tr("退出登录后将停止视频检测，直到重新扫码登录。\n确认退出登录吗？"),
+                             true)
+        != QMessageBox::Ok) {
         return;
     }
 
@@ -1879,6 +1871,20 @@ void frmMain::initDebugPage()
 {
     ConfigManager &cfg = ConfigManager::instance();
 
+    // .ui 里这个提示还写着 13px 灰字，强光下基本看不见。按项目约定不改 .ui，
+    // 在这里用主题令牌覆盖：21px 次要文字色，与全站字阶一致。
+    if (ui->labAlarmHint) {
+        ui->labAlarmHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    }
+    // .ui 里这批中文标签还想按 13/20px 时代的最小宽度 120 排版，24px 下会截字。
+    // 同样只在代码里抬下限，不改 .ui（本目录约定），也不设上限让布局按 sizeHint 长。
+    for (const char *name : {"labNpuCores", "labCh1", "labCh2", "labCh3", "labCh4",
+                             "labBoxThresh"}) {
+        if (QLabel *label = findChild<QLabel *>(QString::fromLatin1(name))) {
+            label->setMinimumWidth(160);
+        }
+    }
+
     // ========== 系统信息（固定值） ==========
     ui->labPlatformVal->setText("RK3588");
     ui->labNpuCoresVal->setText(QString::number(NPU_CORE_NUM));
@@ -1946,7 +1952,7 @@ void frmMain::initDebugPage()
                     footer->setObjectName(QStringLiteral("settingsFooter"));
                     footer->setStyleSheet(
                         QString("QWidget#settingsFooter{background:%1;border-top:1px solid %2;}")
-                            .arg(theme::PANEL, theme::BORDER));
+                            .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
                     auto *footerLayout = new QHBoxLayout(footer);
                     footerLayout->setContentsMargins(16, 6, 16, 6);
                     footerLayout->setSpacing(12);
@@ -1957,7 +1963,7 @@ void frmMain::initDebugPage()
                     footerLayout->addWidget(footerStatus, 1);
 
                     auto *btnSaveAll = new QPushButton(QStringLiteral("保存全部配置"), footer);
-                    btnSaveAll->setMinimumWidth(170);
+                    btnSaveAll->setMinimumWidth(190);
                     btnSaveAll->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
                     connect(btnSaveAll, &QPushButton::clicked, this, [this, footerStatus]() {
                         ConfigManager::instance().save();
@@ -2006,6 +2012,59 @@ void frmMain::initDebugPage()
             // 停在左上角、只按 sizeHint 大小摆着，整页内容就全堆在那（2026-11-16 板端实测）。
             pageSettingsLayout->addWidget(settingsTabs_);
         }
+    }
+
+    // ========== 界面主题（亮色默认 / 暗色可选，即时生效并持久化） ==========
+    // 默认亮色：工地直射光下浅底深字对比更稳。暗色留给夜间/弱光值班。
+    // 切换做三件事：写偏好 → 重生成全局 QSS → 把所有控件的内联样式归一化到新主题。
+    {
+        QGroupBox *themeGroup = new QGroupBox(QStringLiteral("界面主题"));
+        themeGroup->setStyleSheet(theme::panel(theme::PANEL));
+        auto *row = new QHBoxLayout(themeGroup);
+        row->setContentsMargins(16, 12, 16, 12);
+        row->setSpacing(16);
+
+        auto *lightBtn = new QPushButton(QStringLiteral("亮色主题（默认）"));
+        auto *darkBtn = new QPushButton(QStringLiteral("暗色主题"));
+        for (QPushButton *b : {lightBtn, darkBtn}) {
+            b->setCheckable(true);
+            b->setMinimumWidth(220);
+            b->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+            row->addWidget(b);
+        }
+        auto *exclusive = new QButtonGroup(themeGroup);
+        exclusive->setExclusive(true);
+        exclusive->addButton(lightBtn, 0);
+        exclusive->addButton(darkBtn, 1);
+
+        auto *hint = new QLabel(QStringLiteral("切换立即生效，选择保存在 data/ui_theme.ini"));
+        hint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+        hint->setWordWrap(true);
+        row->addWidget(hint, 1);
+
+        auto syncButtons = [lightBtn, darkBtn]() {
+            const bool light = theme::isLight();
+            lightBtn->setChecked(light);
+            darkBtn->setChecked(!light);
+        };
+        syncButtons();
+
+        auto apply = [this, syncButtons](theme::Mode m) {
+            theme::setMode(m);
+            initStyle();                       // 全局 QSS + 调色板 + 导航取色
+            QtHelper::rethemeWidgets(nullptr); // 内联样式（含本页按钮、弹窗、登录页）
+            syncButtons();
+            log(QStringLiteral("system"),
+                m == theme::Mode::Light ? QStringLiteral("界面主题：亮色（默认）")
+                                        : QStringLiteral("界面主题：暗色"));
+        };
+        connect(lightBtn, &QPushButton::clicked, this,
+                [apply]() { apply(theme::Mode::Light); });
+        connect(darkBtn, &QPushButton::clicked, this,
+                [apply]() { apply(theme::Mode::Dark); });
+
+        if (QVBoxLayout *tab = settingsTabLayout(kTabChannelDetect))
+            tab->insertWidget(0, themeGroup);
     }
 
     // 运行日志至少 12 行。这个下限**只能写在它自己的样式表里**：皮肤层
@@ -2067,6 +2126,14 @@ void frmMain::initDebugPage()
     {
         QGridLayout *gl = ui->gridLayout_model;   // 现有通道所在的分组框网格
         for (int i = 0; i < 4; ++i) {
+            // .ui 里四颗「浏览...」被锁成 80x0（min=max），24px 字号 + 14px 内边距
+            // 下必然截掉末尾。按项目约定不改 .ui，在这里放开上限并给足下限。
+            if (QPushButton *browse = findChild<QPushButton *>(
+                    QStringLiteral("btnBrowseCh%1").arg(i + 1))) {
+                browse->setMinimumWidth(120);
+                browse->setMaximumWidth(QWIDGETSIZE_MAX);
+            }
+
             // 选流下拉占在手填框原来那一格（那四颗框已摘出布局并隐藏，见上面）。
             // 为什么是下拉而不是输入框：一条流的参数有十项（类型/尺寸/帧率/循环/超时/重连…），
             // 输入框只给得出 url，其余必然全部回落默认——那注册表就白建了。
@@ -2109,7 +2176,7 @@ void frmMain::initDebugPage()
             // 原来 setMaximumWidth(64) 撞上新 padding(8x14) 会把"模型…"吃掉，
             // 改成只给下限、让宽度跟着文字走 —— 触屏上截字是硬伤。
             QPushButton *modelBtn = new QPushButton("模型…");
-            modelBtn->setMinimumWidth(88);
+            modelBtn->setMinimumWidth(120);
             modelBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
             connect(modelBtn, &QPushButton::clicked, this,
                     [this, i]() { openChannelModelsDialog(i); });
@@ -2183,7 +2250,7 @@ void frmMain::initDebugPage()
 
         // 服务器地址
         QLabel *labWsUrl = new QLabel("服务器地址:");
-        labWsUrl->setMinimumWidth(90);
+        labWsUrl->setMinimumWidth(150);
         glWs->addWidget(labWsUrl, 0, 0);
 
         wsUrlEdit_ = new QLineEdit();
@@ -2202,7 +2269,7 @@ void frmMain::initDebugPage()
         glWs->addWidget(labWsStatus, 1, 0);
 
         wsStatusLabel_ = new QLabel("○ 未连接");
-        wsStatusLabel_->setStyleSheet("color: #dc3232;");
+        wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
         glWs->addWidget(wsStatusLabel_, 1, 1);
 
         wsConnectBtn_ = new QPushButton("连接");
@@ -2229,7 +2296,7 @@ void frmMain::initDebugPage()
             if (WsClient::instance().isConnected()) {
                 WsClient::instance().stop();
                 wsStatusLabel_->setText("○ 未连接");
-                wsStatusLabel_->setStyleSheet("color: #dc3232;");
+                wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
                 wsConnectBtn_->setText("连接");
                 log("system", "WebSocket: 手动断开连接");
             } else {
@@ -2248,12 +2315,12 @@ void frmMain::initDebugPage()
         // WebSocket 信号 -> 更新状态
         connect(&WsClient::instance(), &WsClient::connected, this, [this]() {
             wsStatusLabel_->setText("● 已连接");
-            wsStatusLabel_->setStyleSheet("color: #32b432;");
+            wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             wsConnectBtn_->setText("断开连接");
         });
         connect(&WsClient::instance(), &WsClient::disconnected, this, [this]() {
             wsStatusLabel_->setText("○ 未连接");
-            wsStatusLabel_->setStyleSheet("color: #dc3232;");
+            wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             wsConnectBtn_->setText("连接");
         });
 
@@ -2349,7 +2416,7 @@ void frmMain::initDebugPage()
         glPad->addWidget(labSyncHint, 5, 2, 1, 2);
 
         auto *btnApply = new QPushButton("保存并应用");
-        btnApply->setMinimumWidth(120);
+        btnApply->setMinimumWidth(160);
         btnApply->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
         glPad->addWidget(btnApply, 6, 3);
 
@@ -2357,14 +2424,14 @@ void frmMain::initDebugPage()
             const bool running = pad::PadWsServer::instance().running();
             if (!chkEnabled->isChecked()) {
                 labStatus->setText("○ 已停用");
-                labStatus->setStyleSheet("color: #dc3232;");
+                labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             } else if (running) {
                 labStatus->setText(QString("● 监听中 0.0.0.0:%1")
                                        .arg(ConfigManager::instance().padServerPort()));
-                labStatus->setStyleSheet("color: #32b432;");
+                labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             } else {
                 labStatus->setText("✕ 未监听");
-                labStatus->setStyleSheet("color: #dc3232;");
+                labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             }
         };
         refreshStatus();
@@ -2461,7 +2528,7 @@ void frmMain::initDebugPage()
         glHttp->addWidget(chkExposeCred, 4, 0, 1, 4);
 
         auto *btnHttpApply = new QPushButton("保存并应用");
-        btnHttpApply->setMinimumWidth(120);
+        btnHttpApply->setMinimumWidth(160);
         btnHttpApply->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
         glHttp->addWidget(btnHttpApply, 5, 3);
 
@@ -2469,16 +2536,16 @@ void frmMain::initDebugPage()
             const bool running = pad::PadHttpServer::instance().running();
             if (!chkHttpEnabled->isChecked()) {
                 labHttpStatus->setText("○ 已停用");
-                labHttpStatus->setStyleSheet("color: #dc3232;");
+                labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             } else if (running) {
                 labHttpStatus->setText(QString("● 监听中 0.0.0.0:%1（%2 条路由，已连 %3）")
                                            .arg(ConfigManager::instance().padHttpPort())
                                            .arg(pad::PadHttpServer::instance().routeCount())
                                            .arg(pad::PadHttpServer::instance().clientCount()));
-                labHttpStatus->setStyleSheet("color: #32b432;");
+                labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             } else {
                 labHttpStatus->setText("✕ 未监听");
-                labHttpStatus->setStyleSheet("color: #dc3232;");
+                labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             }
         };
         refreshHttpStatus();
@@ -2903,7 +2970,7 @@ static QString touchComboQss()
         "QComboBox { background: %1; color: %2; border: 1px solid %3; border-radius: 4px;"
         "  min-height: %4px; padding: 6px 8px; font-size: %5px; }"
         "QComboBox::drop-down { width: 28px; }")
-        .arg(theme::FIELD, theme::TEXT, theme::BORDER)
+        .arg(theme::color(theme::FIELD), theme::color(theme::TEXT), theme::color(theme::BORDER))
         .arg(theme::TOUCH_FIELD_MIN_H)
         .arg(theme::FS_BODY);
 }
@@ -2957,9 +3024,9 @@ void frmMain::initModelParamsUi()
         "QTableWidget::item { padding: 4px 8px; border-bottom: 1px solid %2; }"
         "QTableWidget::item:selected { background: %5; }"
         "QHeaderView::section { background: %2; color: %3; padding: 4px 8px; border: none; }")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
-        .arg(theme::HOVER));
+        .arg(theme::color(theme::HOVER)));
     v->addWidget(modelParamTable_);
 
     // 特殊模型单独说明：它们不是"按类别直接报警"的普通检测模型，
@@ -3077,13 +3144,13 @@ void frmMain::refreshModelParamsTable()
         QTableWidgetItem *idItem = new QTableWidgetItem(id);
         idItem->setFlags(idItem->flags() & ~Qt::ItemIsEditable);
         if (!inLib) {
-            idItem->setForeground(QColor(theme::DANGER));
+            idItem->setForeground(QColor(theme::color(theme::DANGER)));
             idItem->setToolTip(QStringLiteral("模型不在 model/library 中，导入或删除该条目后即可消除"));
         } else if (!cfg.modelAlarmClasses(id).isEmpty() && users.isEmpty()
                    && !id.contains(QStringLiteral("tools"), Qt::CaseInsensitive)) {
             // 审计 P1-10：配了报警类别却没挂进任何通道 = 死参数，运行态永远不产报警
             // （tools 例外：盘点按 id 自动探测，本就不需要通道挂载）。
-            idItem->setForeground(QColor(theme::WARNING));
+            idItem->setForeground(QColor(theme::color(theme::WARNING)));
             idItem->setToolTip(QStringLiteral(
                 "该模型配置了报警类别，但没有任何通道挂载它——报警永远不会产生。\n"
                 "请在下方通道级联（或视频设置页）把它加进至少一路 models。"));
@@ -3250,8 +3317,8 @@ void frmMain::openChannelModelsDialog(int channel)
     // 而 setForeground 仍然生效 —— 结果是"选中行底色没变、字却成了黑的"，
     // 深底深字直接读不了（/tmp/ui2_after/model_dlg 逐像素核对过：四行底色全是 PANEL）。
     // 所以底色交给 QSS，这里只动字：加粗给"会被跑"，暗色给"不会跑"。
-    const QColor checkedFg = QColor(QString::fromLatin1(theme::TEXT));
-    const QColor normalFg = QColor(QString::fromLatin1(theme::TEXT_MUTED));
+    const QColor checkedFg = QColor(theme::color(theme::TEXT));
+    const QColor normalFg = QColor(theme::color(theme::TEXT_MUTED));
 
     // 把"勾选 + 字形"绑成一个动作：任何改状态的路径都必须走这里，否则字的
     // 勾选态和 CheckStateRole 会各说各话（上移/下移不动状态，所以只有两处调用）。
@@ -3413,8 +3480,8 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
 
     QListWidget *list = new QListWidget;
     list->setStyleSheet(theme::field(theme::PANEL));
-    const QColor checkedFg = QColor(QString::fromLatin1(theme::TEXT));
-    const QColor normalFg = QColor(QString::fromLatin1(theme::TEXT_MUTED));
+    const QColor checkedFg = QColor(theme::color(theme::TEXT));
+    const QColor normalFg = QColor(theme::color(theme::TEXT_MUTED));
     auto applyChecked = [checkedFg, normalFg](QListWidgetItem *row) {
         const bool on = row->checkState() == Qt::Checked;
         row->setForeground(on ? checkedFg : normalFg);
@@ -3572,7 +3639,7 @@ void frmMain::initGeofenceUi()
     gl->addWidget(clsCombo, 0, 1);
 
     QLabel *labThrottle = new QLabel(QStringLiteral("围栏报警最小间隔(秒):"));
-    labThrottle->setMinimumWidth(120);
+    labThrottle->setMinimumWidth(260);
     gl->addWidget(labThrottle, 1, 0);
 
     QSpinBox *throttleSpin = new QSpinBox;
@@ -3637,7 +3704,7 @@ void frmMain::initLadderGuardUi()
     gl->addWidget(enableBox, 0, 0, 1, 2);
 
     QLabel *labGrace = new QLabel(QStringLiteral("告警宽限(秒):"));
-    labGrace->setMinimumWidth(120);
+    labGrace->setMinimumWidth(180);
     gl->addWidget(labGrace, 1, 0);
 
     QDoubleSpinBox *graceSpin = new QDoubleSpinBox;
@@ -3649,7 +3716,7 @@ void frmMain::initLadderGuardUi()
     gl->addWidget(graceSpin, 1, 1);
 
     QLabel *labClear = new QLabel(QStringLiteral("消警确认(秒):"));
-    labClear->setMinimumWidth(120);
+    labClear->setMinimumWidth(180);
     gl->addWidget(labClear, 2, 0);
 
     QDoubleSpinBox *clearSpin = new QDoubleSpinBox;
@@ -3713,7 +3780,7 @@ void frmMain::initFireGuardUi()
     gl->addWidget(enableBox, 0, 0, 1, 2);
 
     QLabel *labPersons = new QLabel(QStringLiteral("最少在场人数:"));
-    labPersons->setMinimumWidth(140);
+    labPersons->setMinimumWidth(160);
     gl->addWidget(labPersons, 1, 0);
 
     QSpinBox *personSpin = new QSpinBox;
@@ -3723,7 +3790,7 @@ void frmMain::initFireGuardUi()
     gl->addWidget(personSpin, 1, 1);
 
     QLabel *labGrace = new QLabel(QStringLiteral("告警宽限(秒):"));
-    labGrace->setMinimumWidth(140);
+    labGrace->setMinimumWidth(180);
     gl->addWidget(labGrace, 2, 0);
 
     QDoubleSpinBox *graceSpin = new QDoubleSpinBox;
@@ -3735,7 +3802,7 @@ void frmMain::initFireGuardUi()
     gl->addWidget(graceSpin, 2, 1);
 
     QLabel *labClear = new QLabel(QStringLiteral("消警确认(秒):"));
-    labClear->setMinimumWidth(140);
+    labClear->setMinimumWidth(180);
     gl->addWidget(labClear, 3, 0);
 
     QDoubleSpinBox *clearSpin = new QDoubleSpinBox;
@@ -3839,9 +3906,9 @@ void frmMain::initModelLibraryUi()
         "QTableWidget::item { padding: 4px 8px; border-bottom: 1px solid %2; }"
         "QTableWidget::item:selected { background: %5; }"
         "QHeaderView::section { background: %2; color: %3; padding: 4px 8px; border: none; }")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
-        .arg(theme::HOVER));
+        .arg(theme::color(theme::HOVER)));
     v->addWidget(modelLibTable_);
 
     connect(btnRefresh, &QPushButton::clicked, this, [this]() {

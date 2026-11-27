@@ -162,6 +162,10 @@ int main(int argc, char *argv[])
     // OK/Cancel。所以再挂一个全局事件过滤器集中改写（见 qthelper）。
     QtHelper::installMessageBoxTextFilter();
 
+    // 亮/暗主题换肤：全局 QSS 由 frmMain::initStyle() 按当前主题生成；
+    // 这里挂的是"按需新建窗口第一次 Show"时的内联样式补换过滤器。
+    QtHelper::installThemeFilter();
+
     // 初始化数据库
     AlarmManager::instance().initDatabase(RuntimePaths::database());
     AlarmManager::instance().loadAlarmsFromDatabase();

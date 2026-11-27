@@ -88,7 +88,7 @@ PlayerWidget::PlayerWidget(QWidget* parent)
     placeholder_->setStyleSheet(
         QString("QLabel { background: rgba(14, 14, 22, 190); color: %1;"
                 "  font-size:%2px; padding: 12px; }")
-            .arg(theme::TEXT_MUTED)
+            .arg(theme::color(theme::TEXT_MUTED))
             .arg(theme::FS_CARD));
     mainLayout->addWidget(placeholder_, 0, 0);
 

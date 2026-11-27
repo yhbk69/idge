@@ -39,6 +39,7 @@
 #include "database_manager.h"
 #include "ConfigManager.h"
 #include "runtime_paths.h"
+#include "theme.h"           // 画布底色断言取当前主题色（I9）
 
 #include <QApplication>
 #include <QComboBox>
@@ -962,18 +963,28 @@ void testDragFollowAndEdgeInsert()
     check(near(minX, 0.1) && near(maxX, 0.4) && near(minY, 0.1) && near(maxY, 0.4),
           "I8) RECT 坐标应不动");
 
-    // ---- 9) 操作提示条已删除：Edit / PolyDraw 顶部都应是纯背景色 ----
+    // ---- 9) 操作提示条已删除：Edit / PolyDraw 顶部都应是纯画布底色 ----
+    // 底色自 2026-11-27 起随主题（FIELD 令牌），所以断言不能钉死 #10141C：
+    // 期望值取 theme::color(FIELD)，顺带再验一次"切主题底色确实跟着变"。
+    const QColor expectedLight(theme::color(theme::FIELD));
     QImage shot(canvas.size(), QImage::Format_RGB32);
     shot.fill(Qt::black);
     canvas.render(&shot);
-    check(shot.pixelColor(350, 20) == QColor(16, 20, 28),
+    check(shot.pixelColor(350, 20) == expectedLight,
           "I9) Edit 态顶部不应再叠操作提示条");
     canvas.setMode(CanvasMode::PolyDraw);
     click(&canvas, QPoint(200, 150));
     shot.fill(Qt::black);
     canvas.render(&shot);
-    check(shot.pixelColor(350, 20) == QColor(16, 20, 28),
+    check(shot.pixelColor(350, 20) == expectedLight,
           "I9) PolyDraw 态顶部不应再叠操作提示条");
+    theme::setMode(theme::Mode::Dark);
+    const QColor expectedDark(theme::color(theme::FIELD));
+    shot.fill(Qt::black);
+    canvas.render(&shot);
+    check(expectedDark != expectedLight && shot.pixelColor(350, 20) == expectedDark,
+          "I9) 画布底色应随主题切换");
+    theme::setMode(theme::Mode::Light);
 
     // ---- 10) 触屏口径：右键不再删除区域（删除只走 DeleteMode 工具）----
     canvas.setMode(CanvasMode::Edit);

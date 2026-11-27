@@ -33,7 +33,7 @@ QWidget* EquipmentDetailDialog::imageWidget(const std::string& path, QWidget* pa
     auto* image = new QLabel(parent);
     image->setMinimumSize(300, 210);
     image->setAlignment(Qt::AlignCenter);
-    image->setStyleSheet(QString("background:%1; border:1px solid %2;").arg(theme::FIELD, theme::HOVER));
+    image->setStyleSheet(QString("background:%1; border:1px solid %2;").arg(theme::color(theme::FIELD), theme::color(theme::HOVER)));
     const QPixmap pixmap = loadPixmapSafe(QString::fromUtf8(path.c_str()));
     if (!pixmap.isNull())
         image->setPixmap(pixmap.scaled(420, 260, Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -72,7 +72,7 @@ QWidget* EquipmentDetailDialog::photoCell(const EquipmentPhotoRecord& photo, QWi
     auto* counts = new QLabel(countsText(detections), cell);
     counts->setAlignment(Qt::AlignCenter);
     counts->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
-                              .arg(theme::TEXT)
+                              .arg(theme::color(theme::TEXT))
                               .arg(theme::FS_CARD));
     layout->addWidget(counts);
     return cell;
@@ -82,7 +82,7 @@ void EquipmentDetailDialog::setupUi() {
     setWindowTitle(QStringLiteral("设备盘点任务详情"));
     resize(1500, 950);
     setMinimumSize(1100, 700);
-    setStyleSheet(QString("QDialog { background:%1; color:%2; }").arg(theme::BG, theme::TEXT));
+    setStyleSheet(QString("QDialog { background:%1; color:%2; }").arg(theme::color(theme::BG), theme::color(theme::TEXT)));
 }
 
 /**
@@ -130,11 +130,11 @@ void EquipmentDetailDialog::loadData() {
             label->setStyleSheet(QString("font-size:%1px; font-weight:700; color:%2;"
                                          "padding:4px 12px;")
                                      .arg(theme::FS_PAGE)
-                                     .arg(theme::SUCCESS));
+                                     .arg(theme::color(theme::SUCCESS)));
         }
         cancellation_total->setStyleSheet(QString("font-size:%1px; font-weight:700; color:%2; padding:4px 12px;")
                                               .arg(theme::FS_PAGE)
-                                              .arg(theme::WARNING));
+                                              .arg(theme::color(theme::WARNING)));
         totals_layout->addWidget(registration_total);
         totals_layout->addWidget(cancellation_total);
         header->addWidget(totals);
@@ -162,7 +162,7 @@ void EquipmentDetailDialog::loadData() {
             counts->setAlignment(Qt::AlignCenter);
             counts->setStyleSheet(QString("font-size:%1px; font-weight:600; color:%2;")
                                       .arg(theme::FS_CARD)
-                                      .arg(theme::TEXT));
+                                      .arg(theme::color(theme::TEXT)));
             table->setCellWidget(i, 1, counts);
             table->setRowHeight(i, 300);
         }

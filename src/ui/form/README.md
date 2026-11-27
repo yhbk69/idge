@@ -21,9 +21,10 @@
 - **人员点名页**（caichao 合入）：任务列表 + 拍照选图 + 登记识别 + 注销匹配全流程；
 - **设备盘点页**（caichao 合入）：复用点名选图界面做设备检测登记/注销与详情查看；
 - **扫码登录页（门禁，本轮新增）**：`LoginWidget`，程序启动后**第一个页面**，未登录不放行主界面；
-- **智能识别页**：二维码（ZBar）/ 铭牌文字（PP-OCRv4）/ 人员点名 / 设备盘点 四张卡片。
-  前两张点击弹本文件内的模态取流对话框；后两张只 `emit rollCallRequested/equipmentRequested`，
-  由 `frmMain` 把对应业务页装进窗口级模态 `QDialog` 弹出。页面本身无常驻任务。
+- **智能识别页**：当前只保留 **人员点名 / 设备盘点** 两张卡片（2026-11-27 复核），
+  点击只 `emit rollCallRequested/equipmentRequested`，由 `frmMain` 把业务页装进窗口级模态
+  `QDialog` 弹出。二维码（ZBar）/ 铭牌文字（PP-OCRv4）的取流对话框代码仍在，但入口已从
+  页面上撤掉，避免与登录页扫码器抢同一个摄像头节点。页面本身无常驻任务。
   两个业务页**不再占用顶部导航**（导航 6 项）。
   二维码/OCR 的取帧对话框用 `FFmpegVideoDecoder(nullptr, InferenceMode::PreviewOnly)`：
   只要一帧原始画面给 ZBar / ppocr demo，不加载监控流水线那套 YOLO 级联模型（NPU 零占用，
@@ -46,8 +47,8 @@
 | equipment_recognition_dialog.h/.cpp | 设备识别结果对话框（Registration/Cancellation 两阶段共用） | caichao 合入 |
 | equipment_detail_dialog.h/.cpp | 设备盘点任务详情对话框（只读快照） | caichao 合入 |
 | stream_editor_dialog.h/.cpp | 视频流注册表编辑（`video.sources[]`）：左列表 + 右表单，工作副本编辑、id 只读、确定才落盘；`touchedSourceIds()` 交回调用方决定重开哪几路 | 新增 |
-| login_widget.h/.cpp | **扫码登录页（门禁）**：**左品牌块 + 右操作列**两栏（2026-10-30 触屏复核后改）——左边 IDGE/「施工行为监测与分析」+ 状态行 + 取景说明，右边只有三颗竖排大按钮（扫码登录 / 测试登录 / 退出程序，480px 宽 × 72px 高）。只发信号 `loginSucceeded/loginFailed(reason)/exitProgramRequested`，不碰 `frmMain` 内部；解析校验全交给 `ConstructionSession` | 新增 |
-| smart_recognition_widget.h/.cpp | 智能识别页（二维码 + OCR 铭牌文字 + 人员点名 + 设备盘点）：四卡片入口，前两张自带模态对话框，后两张只发请求信号；含匿名 namespace 里的 OCR 选区控件。**二维码那三行现在只是转调 `uiwidgets` 的 `QrScanDialog::openFullScanner()`**（与登录页共用同一个扫码器） | 新增 |
+| login_widget.h/.cpp | **扫码登录页（门禁）**：左品牌块（IDGE 字样 + 品牌名）+ 右两颗竖排大按钮（扫码登录 / 退出程序，T1 档），版面自 2026-10-30 触屏复核后未再改动。2026-11-27 起全部色值经 `theme::color()` 随明暗主题取色（默认亮色浅底），页面上不放任何提示性文案，失败原因只经 `loginFailed` 进日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)/exitProgramRequested` | 新增 |
+| smart_recognition_widget.h/.cpp | 智能识别页：当前两张卡片（人员点名 / 设备盘点）只发请求信号；二维码 + OCR 铭牌文字的模态对话框代码仍在但入口已撤掉。含匿名 namespace 里的 OCR 选区控件与 `QrScanDialog::openFullScanner()` 转调（与登录页共用同一个扫码器） | 新增 |
 | photo_selection_dialog.h | **遗留未使用**旧版选图对话框声明（仅头文件，无实现无引用，含已修正的乱码注释），与 photo_selection_widget.h 同名类互斥 | caichao 合入（废弃版本） |
 
 ## 页面与导航结构
@@ -186,6 +187,20 @@
   （原先附带的第二条理由"窗口尺寸一变围栏像素坐标就漂"2026-10-30 起已不成立，围栏顶点改存归一化坐标。）
   报警角标 `alarmBadge_` 与导航钮是耦合的：导航从"图上字下"变纯文字后文字矩形上移，
   `refreshAlarmBadge()` 必须按新钮尺寸重算 `move()`，否则角标压字（实测过，探针看不见这种重叠）。
+- **2026-11-27 工地适配**：T1 82px / T2 64px / T3 58px / 表格行 80px / 指示器 52px，
+  暗色档配色改高对比（纯白文字、亮边框、选中行 `#155E75`），字号仍 24px 不动。
+  登录页保持左品牌块 + 右按钮列的原版面，仅配色随主题（全部经 `theme::color()`），页面上无提示文案。
+- **危险操作一律走 `QtHelper::askConfirm()`**：退出系统、退出登录、报警误报三处已从小尺寸
+  系统 `QMessageBox` 换成 220×104 大按钮框，且默认按钮落在「取消」。
+  询问框按触发窗口所在屏居中，`TouchConfirmDialog` 自己处理双屏场景，调用方不要再造一套。
+- **亮/暗主题切换**：调试设置「通道与检测」页顶部常驻「亮色主题（默认）/ 暗色主题」两颗互斥大钮。
+  点击后 `theme::setMode()` 写 `data/ui_theme.ini` → `initStyle()` 重生成全局 QSS →
+  `QtHelper::rethemeWidgets(nullptr)` 归一化所有内联样式，立即生效、无需重启。
+  偏好跨进程保留；按需弹出的对话框由 Show 过滤器补换肤。
+- **截字与标题重叠**：`.ui` 里四颗「浏览...」锁成 80px 硬上限、一批中文标签 minWidth=120，
+  都在 `initDebugPage()` 里按 24px 字号抬下限（不改 `.ui`）。QGroupBox 标题压边框的根因是
+  `blacksoft.css` 的多 token `border:` 吃掉后面的 `margin-top`，已拆成单 token 并给 56px 标题区（覆盖 52px 勾选指示器）。
+  现场再用 `IDGE_TEXTDUMP=1` 跑一遍，按 `[TEXT]` 日志找剩余截字件。
 - **「模型参数」表是一行一个**库 id，不是一行一个通道：6 列 = `模型库id / 报警类别 / 置信度 /
   备注 / 被引用通道 / 操作`。这张表是 `QTableWidget(0, 6)`，**每个格子按绝对列号写**、
   resize 模式也按列索引设，加一列要把后面的列顺次挪位（漏一处就是 `Stretch` 落到错的列上）。

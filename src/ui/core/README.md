@@ -6,7 +6,7 @@
 
 ## 功能概述
 
-从 blacksoft（feiyangqingyun）框架移植的 Qt 基础组件 + 全局深色皮肤，为主界面提供：
+从 blacksoft（feiyangqingyun）框架移植的 Qt 基础组件 + 全局皮肤（暗色令牌版一份，运行期按主题归一化，默认亮色），为主界面提供：
 
 - **无边框窗体与全局拖动**：`QtHelper::setFramelessForm` + `AppInit` 全局事件过滤器（依赖窗体属性 `canMove`）；
 - **图标字体**：`IconHelper` 统一管理 iconfont / FontAwesome 等字体图标，四态切换 + 导航栏整体换肤 `IconHelper::setStyle`；
@@ -29,6 +29,34 @@
 | `qrc/image.qrc` + `qrc/image/` | `:/image/bg_novideo.png`（**当前无代码引用**，素材保留） |
 | `qrc/qm.qrc` + `qrc/qm/` | Qt 自带控件中文翻译（`:/qm/qt_zh_CN.qm` 由 `main.cpp` 加载；`widgets.qm` 只被零调用的 `QtHelper::initAll` 引用） |
 | `qrc/wasm.qrc` | 与 `font.qrc` 同一份 `DroidSansFallback.ttf` 的第二个注册入口（`qthelper.cpp` 按 `:/font/DroidSansFallback.ttf` 取用） |
+
+## 运行期亮/暗主题（2026-11-27，亮色默认）
+
+界面默认 **亮色**：工地直射光下浅底深字比深色底更不容易被反光吃掉；暗色保留给夜间/弱光。
+调试设置页「通道与检测」顶部有两颗大按钮切换，切换立即生效，选择写入
+`data/ui_theme.ini`（`mode=light|dark`，缺省 light）。
+
+实现要点（改主题前必读）：
+
+- `theme.h` 里的颜色常量都是 **dark 令牌值**，helper 函数 `text/chip/field/panel/
+  miniButton/mainButton` 现在都过一遍 `theme::color()`，所以新建控件直接拿当前主题色。
+  ⚠ 任何 `.arg(theme::BG)` 这类**把常量直接拼进 QSS** 的写法都是错的（等于把控件钉回深色，
+  只有下一次切主题时被 `rethemeWidgets()` 顺带纠正，属巧合）。彩底上的前景用
+  `theme::onColor(darkBgColor)`：它只看 dark 档底色亮度（阈值 0.18）决定返回 `TEXT`
+  还是新令牌 `ONSOLID`，返回的是令牌而非实色，所以判定与主题无关、切换后仍会被重渲染。
+- `blacksoft.css` 仍只维护一份（dark 令牌版）。`frmMain::initStyle()` 在取
+  `qss.mid(20,7)` / `getQssColor()` **之前**调用 `theme::adaptStyleSheet(qss)`，
+  把全局皮肤归一化到当前主题；调色板、导航栏取色因此一起跟着换。
+- 历史代码里有大量直接拼色的内联 QSS，不能只换全局皮肤。`QtHelper::rethemeWidgets()`
+  遍历控件把每份内联样式做 `theme::normalizeStyleSheet()`：
+  **两套主题的色值 → 中性 token → 当前主题色值**，因此幂等，反复切换不会漂移。
+  切主题时 `frmMain` 传 `nullptr` 扫全部顶层窗口；按需 new 的对话框由
+  `QtHelper::installThemeFilter()` 在首次 `QEvent::Show` 时补扫。
+- `theme::normalizeStyleSheet()` 的色表在 `theme.cpp` 的 `kColors[]`，
+  dark/light 两套色值不能出现跨主题同色不同义（否则 token 化会歧义）。新增色值必须同时登记。
+- 离线目标只要编了 `qthelper.cpp` 或 `fence_canvas.cpp`（`test_fence_canvas`、`geofence_shots`），
+  就必须同时链接 `src/ui/core/theme.cpp`（两处 CMakeLists 已加），否则
+  `theme::color/mode/normalizeStyleSheet` 会 undefined reference。以后新增单编 UI 控件的目标照此办理。
 
 ## 文案与按钮顺序（全局口径，两条）
 
@@ -101,15 +129,22 @@ if (!qss.isEmpty()) {
 
 | 档 | 总高 | mm | 常量 | 用在 |
 | --- | --- | --- | --- | --- |
-| T1 主操作 | 72 | 8.1 | `TOUCH_MAIN_MIN_H=54`（+2×8 padding +2×1 border）；代码里要直接给总高的场合用 `TOUCH_MAIN_H=72` | 全局 `.QPushButton/.QToolButton`、顶部导航钮、围栏工具栏钮、`theme::mainButton()` |
-| T2 输入件 | 56 | 6.3 | `TOUCH_FIELD_MIN_H=42`；代码里给非输入件（如 `QCheckBox`）抬高度用 `TOUCH_FIELD_H=56` | `QLineEdit/QComboBox/QSpinBox/QDoubleSpinBox` 及 `theme::field()`；下拉**弹层**另见下方第 4 条 `theme::makeComboTouch()` |
-| T3 表格内 | 48 | 5.4 | `TOUCH_ROW_MIN_H=30` | `详情`/`查看`/`注销`/`移除` 等行内次级钮、`theme::miniButton()` |
-| T4 图标钮 | 64x64 | 7.2 | `TOUCH_ICON_BTN` | 画面放大钮、标题栏 min/max/close、照片删除 ×（P0 批次 48→64） |
-| 指示器 | 40x40 | 4.5 | — | `QCheckBox/QRadioButton::indicator`（Qt 里 indicator 尺寸**就是**命中区，只能真放大） |
+| T1 主操作 | 82 | 9.2 | `TOUCH_MAIN_MIN_H=64`（+2×8 padding +2×1 border）；代码里要直接给总高的场合用 `TOUCH_MAIN_H=82` | 全局 `.QPushButton/.QToolButton`、顶部导航钮、`theme::mainButton()`、扫码/识别对话框主钮 |
+| T2 输入件 | 64 | 7.2 | `TOUCH_FIELD_MIN_H=50`；代码里给非输入件（如 `QCheckBox`）抬高度用 `TOUCH_FIELD_H=64` | `QLineEdit/QComboBox/QSpinBox/QDoubleSpinBox` 及 `theme::field()`；下拉**弹层**另见下方第 4 条 `theme::makeComboTouch()` |
+| T3 表格内 | 58 | 6.5 | `TOUCH_ROW_MIN_H=40` | `详情`/`查看`/`注销`/`移除` 等行内次级钮、`theme::miniButton()` |
+| T4 图标钮 | 64x64 | 7.2 | `TOUCH_ICON_BTN` | 画面放大钮、标题栏 min/max/close（标题栏宽度受限，本轮不再放大） |
+| 指示器 | 52x52 | 5.8 | — | `QCheckBox/QRadioButton/QMenu::indicator`（Qt 里 indicator 尺寸**就是**命中区，只能真放大） |
 | 步进钮 | 宽 44 | — | — | `::up-button/::down-button`（原 10px 指肚按不到） |
 | 滚动条 | 厚 26 | 2.9 | — | `QScrollBar`（原 12px 且无翻页钮） |
 
-**T1 与 T3 的判据只有一条：这个按钮在不在表格行里。** P0 批次行高 72，行内钮走 T3 才不被行边界裁掉；
+**2026-11-27 强光/手套批次**（本表为最新值）：底色压到 `#0B1220`、主文字提到纯白、
+边框 `#7E97B2`、选中行 `#155E75`、禁用文字 `#C3D0E0`；`theme.h` 与 `blacksoft.css`
+同源同步，改任意一处都要回头改另一处。T3 从 52px（5.8mm，低于手套下限）抬到 58px，
+表格行从 72 抬到 80，指示器 40→52，`QScroller::DragStartDistance` 0.005→0.007
+（19→26px，避免手套落点抖动被判成滑动）。字号仍维持 24px 基线不动——只长命中区，
+不靠放大字号解决"按不到"，否则 5 个页面 626 个可见控件的截字验证要重做。
+
+**T1 与 T3 的判据只有一条：这个按钮在不在表格行里。** 现在表格行高 80，行内钮走 T3 才不被行边界裁掉；
 页面上独立的一级动作（保存/连接/导入/删除选中/弹窗关闭）用 T3 实测只有 5.4mm，低于 6mm 下限。
 2026-11-01 板端探针把这条混用的代价照了出来：设置页 10 处页级钮全是 `88x48`。
 `mainButton()` 与 `miniButton()` 的 padding 同值，只差 `min-height`，换档时横向留白不变。
@@ -173,9 +208,23 @@ if (!qss.isEmpty()) {
   专治上面第 6 条——只打按钮几何看不出容器比钮矮）。
 - 扫的是**当前可见**的件，并且除 `root` 子树外还遍历 `QApplication::topLevelWidgets()`：
   按需 new 的对话框不少是无父顶层窗，只扫子树会整窗漏掉。
-- 已知局限：智能识别页的四张卡片是 `QFrame` + 事件过滤器，不是 `QAbstractButton`，探针不报它们
+- 已知局限：智能识别页的两张卡片是 `QFrame` + 事件过滤器，不是 `QAbstractButton`，探针不报它们
   （尺寸 680x200 由代码固定，无违规）；`QHeaderView`/`QTabBar` 是单独加分支才看到的。
 - mm 换算常数 `kPxPerMm = 8.9`（DSI-1 实测 ≈226PPI，未开 HiDPI 缩放 ⇒ 逻辑 px == 物理 px）。
+
+## 文本截断实测探针（`IDGE_TEXTDUMP`，2026-11-27）
+
+字号抬到 24px 后，旧版按 13/20px 给的固定宽度会静默截字，靠肉眼看页面逐个找不现实。
+`QtHelper::dumpTextTruncation()` 按"控件自己的字体 + `contentsRect()`（已扣 QSS padding）"
+算 `QFontMetrics::horizontalAdvance(text)`，输出 `[TEXT] 类名|objectName|need=…|avail=…|文本前40字`。
+
+- 调用点同样在 `frmMain` 构造末尾，**仅 `IDGE_TEXTDUMP=1`** 时建 2s 定时器；与
+  `IDGE_TOUCHDUMP` 可同时开，互不影响。
+- 扫可见的 `QLabel`（`wordWrap` 的跳过）、`QAbstractButton`（去 `&` 助记符）、
+  `QComboBox`（可用宽度扣掉 44px 下拉箭头）；输入框可横向滚动、表格已显式
+  `ElideNone` 的对象不在本探针射程内。
+- 现场用法：`IDGE_TOUCHDUMP=1 IDGE_TEXTDUMP=1 ./run.sh`，切到问题页面后从日志里按
+  `[TEXT]` 过滤，`need > avail` 的件就是截字点；修完再跑一遍应为 0 条。
 
 顶部导航已从"图标+文字（`ToolButtonTextUnderIcon`）"改为**纯文字**，`IconHelper` 只留给标题栏三钮的 glyph；
 `labIco`（日历 glyph）隐藏。顺带删掉了"双击标题栏切最大化"——触屏上是误触源。
@@ -196,7 +245,7 @@ if (!qss.isEmpty()) {
 按需 new 的对话框扫不到，必须在创建处各补一行显式调用（通道模型选择框、OCR 结果框已经补了）。
 
 档位（`touchScrollerProps()`，只动了四个，理由都写在该函数上方注释里）：
-`DragStartDistance=0.005m`（≈19px@96dpi，**tap 与 drag 的唯一分界**，调小会把按下抖动判成滚动）、
+`DragStartDistance=0.007m`（≈26px@96dpi，**tap 与 drag 的唯一分界**；2026-11-27 从 0.005 抬上来，戴手套落点抖动比裸指明显，19px 会吃掉一部分正常点按）、
 `AxisLockThreshold=0.6`（偏纵轴）、两端 `OvershootAlwaysOff`（回弹要额外重绘，不值当让 GUI 线程吐帧预算）、
 `FrameRate=Fps30`（惯性动画与 4 路 1080p@30fps 抢同一个线程）。
 手势档**押 `LeftMouseButtonGesture`**：本机 X11 下手指是以合成鼠标事件进来的，`TouchGesture` 一个事件都收不到。
@@ -261,6 +310,14 @@ mutter 的 `meta_window_is_fullscreen()` 才是它主动收起 top-bar/dash 的�
   不去改 `getStyle()` 是有意取舍：把 reader 修好会一次性点亮全仓几百条已死的声明，
   等于给 74 个对话框和每个页面同时换肤，不属于任何一轮改动的射程。
   代码里 `setStyleSheet()` 的内联 QSS 不经 `getStyle()`，多 token 值正常，不受本条约束。
+- **2026-11-27 分组框标题重叠就是上一条咬出来的**：`.QGroupBox` 原先把
+  `border:1px solid #…;` 写在 `margin-top:9px` 前面，token 化后 `solid` 让整条规则从
+  `border-radius` 起全废，标题（26px 粗体、`subcontrol-origin:margin`）直接压在边框上。
+  现在 `.QGroupBox` 的 border 拆成 `border-width/style/color` 三个单 token 声明，
+  `margin-top` 给到 56px ≈ 52px 勾选指示器 + 呼吸；`QGroupBox::title` 的多 token
+  `subcontrol-position:left top` 与 `padding:0 4px` 也拆掉（默认位置就是 top left，
+  padding 拆成四个单 token）。`theme::panel()` 同步显式写 `margin-top`，
+  常量 `GROUPBOX_TITLE_MARGIN=56` 与 css 同值，改一处必须改另一处。
 - PNG 均为 14~19px 状态图，替换时保持尺寸，否则控件指示器错位；改 css 后重新构建即可
   （`qss.qrc` 已改走 `qt5_add_resources`，`blacksoft.css` 与 23 张 PNG 都是真实前置依赖）。
 - **皮肤 PNG 必须入库**：根 `.gitignore` 全局忽略 `*.png`，本目录靠三条显式豁免放行

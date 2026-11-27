@@ -114,3 +114,74 @@ alarmGenerated / statsUpdated → UI + AlarmUplink → Pad
 - 报警数据页：移除“查看现场”“标记已读”，仅保留“详情”；默认卡片整卡可点进详情，尺寸 110px，样式参照视频右栏 `alarmItem`；紧凑表格里的“详情”也改为同款卡片按钮。
 - 全局字体：`QtHelper::setFont(20→24)`、`blacksoft.css` 全局控件 `20→24`、`theme.h` 字阶整体上调；标题栏主标题 `24→30`，标题栏 QSS `30px`，导航/角标 `FS_NAV_TOUCH=26`，导航最小宽度 132→160，标题栏窗口按钮区 160→220。
 - 全量 `./build-linux.sh -t rk3588 -b Release` 构建 + 安装通过。
+
+## 10. 2026-11-27 强光/手套适配批次
+
+- 高对比：主题色板与 `blacksoft.css` 同步改为深海军蓝底 + 纯白文字 + 亮边框/亮选中行（`theme.h` 与 css 是同一份事实源，改一处必须改另一处；`theme::miniButton()/mainButton()` 里原写死的边框/强调色也改成取常量）。
+- 手套命中区：T1 58→64（总高 82px）、T2 46→50（64px）、T3 34→40（58px）、表格行 72→80、指示器 40→52；`roll_call_widget`/`equipment_inventory_widget` 的行高与 cell 容器高度改吃 `theme::TOUCH_TABLE_ROW`，扫码/识别对话框按钮改吃 `theme::TOUCH_MAIN_H`。
+- 误操作收敛：`systemExit()`、`onLogoutRequested()`、`AlarmDetailDialog::onMarkFalsePositive()` 三处系统 `QMessageBox` 换成 `QtHelper::askConfirm()`（220×104 大按钮、默认取消、按触发窗口所在屏居中）。
+- 现场反馈：智能识别页/README 同步为当前的两张卡片。（登录页状态行方案 2026-11-27 已回退，见 §13。）
+- 手势：`QScroller::DragStartDistance` 0.005→0.007（19→26px），避免戴手套落点抖动被判成滑动。
+
+## 11. 2026-11-27 截字 / 分组框标题重叠修复
+
+- 根因：`getStyle()` 逐 token 读取 CSS，`.QGroupBox` 里 `border:1px solid …;` 后面的
+  `margin-top` 被 `skipTo('}')` 吃掉；`QGroupBox::title` 的 `subcontrol-position:left top`
+  与 `padding:0 4px` 同样被拆行。标题因此没有上边距、压在边框上。
+- 修复：CSS 里 border 拆成 `border-width/style/color` 单 token，margin-top 56px（覆盖 52px 勾选指示器）；
+  title 去掉多 token 的 subcontrol-position（默认 top left），padding 拆四个单 token；
+  `theme::panel()` 同步显式写 margin-top，常量 `GROUPBOX_TITLE_MARGIN=56`。
+- 截字：`.ui` 里四颗「浏览...」80px 硬上限、`labWsUrl`/`labThrottle`/`labGrace`/
+  `labClear` 等最小宽度按旧字号给小了，全部在 `initDebugPage()` 代码里抬下限（不改 `.ui`）；
+  看板类别名改 `minimumWidth(160)`。
+- 审计：新增 `IDGE_TEXTDUMP=1` 探针（`QtHelper::dumpTextTruncation()`），按控件自身字体算
+  `need/avail` 打 `[TEXT]` 日志；与 `IDGE_TOUCHDUMP` 同在 `frmMain` 构造末尾挂 2s 定时器。
+- 口径：以后新增中文标签别再照 13/20px 时代给 120px 下限；QSS 里任何多 token 声明
+  后面都不能跟需要生效的声明，除非确认走的是内联样式（不经 `getStyle()`）。
+
+## 12. 2026-11-27 亮色默认 + 运行期主题切换
+
+- 默认亮色：`theme::Mode::Light` 为缺省，偏好落 `data/ui_theme.ini`（`mode=light|dark`）。
+- 色表：`theme.h` 常量仍是 dark 令牌；`theme.cpp::kColors[]` 同时登记 dark/light 值，
+  `theme::color()` 给 helper 用，`theme::normalizeStyleSheet()` 做「色值→token→当前主题色」的幂等归一化。
+  两套主题不得出现跨主题同色不同义，否则 token 化会歧义。
+- 生效链路：设置页切钮 → `setMode()` 持久化 → `frmMain::initStyle()` 重生成全局 QSS
+  （在取 `qss.mid(20,7)`/`getQssColor()` 之前归一化）→ `QtHelper::rethemeWidgets(nullptr)` 扫全部内联样式；
+  按需 new 的对话框由 `QtHelper::installThemeFilter()` 在首次 Show 时补扫。
+- 构建：`test_fence_canvas` 单独编 `qthelper.cpp`，CMake 里已补 `src/ui/core/theme.cpp`，
+  否则 `theme::color/mode/normalizeStyleSheet` 链接失败。
+- 验证：`idge` 与 `test_fence_canvas` 增量构建通过；切主题后需重点看导航选中态、表格选中行、
+  禁用态、确认框按钮与可勾选分组框标题的对比度。
+
+## 13. 2026-11-27 登录页口径回调
+
+- 口径（本轮定案）：登录页**保留现有结构与样式**，只做配色随主题（全色值过 `theme::color()`），
+  页面上不放任何提示性文案；失败原因只经 `loginFailed` 进 `frmMain` 日志，不落在页面上。
+- 此前"左品牌卡 + 右操作卡 + 渐变背景 + 状态行"的重做已整体回退；
+  `frmMain::initNewPages()` 恢复 `LoginWidget{background: theme::color(BG)}` 覆盖（无类型选择器会漏色给子件）。
+
+## 14. 2026-11-27 亮色主题收敛批次
+
+- 内联 QSS 令牌收敛：全仓 180 处 `.arg(theme::X)` / `QString::fromLatin1(theme::X)` 直接拼
+  dark 令牌值的写法统一包 `theme::color()`（含带三元/变量混合的 `.arg`），共 18 个文件；
+  漏包装会让控件在默认亮色下渲染深色值，直到下一次手动切主题才被 `rethemeWidgets()` 的
+  归一化"顺带"纠正——那是巧合不是机制。
+- `alarm_list_widget` 的 `statusColor()/levelColor()` 从写死 Material RGB 改为
+  `QColor(theme::color(语义令牌))`（中性灰保留）；"一般"档文字色从纯白改 `theme::TEXT` 映射，
+  亮色下不再不可读。
+- `fence_canvas` 空态底色：不再写死 `#10141C`，改取 FIELD 令牌（暗 `#111C2E` / 亮 `#E8EFF6`），
+  "等待视频画面…"文字色随主题（TEXT_MUTED）；有视频帧时这条底色只是被画面压住的边带，不动。
+  ⚠ 连带：`test_fence_canvas` 的 I9 断言原本钉死 `QColor(16,20,28)`，已改成期望
+  `QColor(theme::color(theme::FIELD))` 并加一条"切 Dark 后底色确实跟着变"的断言。
+- 构建：`idge` 与 `test_fence_canvas` 增量构建通过；`./build-linux.sh -t rk3588 -b Release` 全量通过。
+  ⚠ 第二个坑：`geofence_shots`（tools/geofence_shots）也单独编 `fence_canvas.cpp`，同样必须链
+  `src/ui/core/theme.cpp`，否则 `theme::color` undefined reference——CMake 里已补。
+  以后凡是单独编 UI 控件的离线目标，都要照着带上 theme.cpp。
+- 彩底前景：新增 `theme::onColor(darkColor)` + 新令牌 `ONSOLID`（dark `#0D1B2A` / light `#FBFDFF`），
+  按 **dark 档底色亮度**（阈值 0.18）决定实心色块上的前景令牌：彩底→ONSOLID、中性面→TEXT。
+  判据只看 dark 值是为了让这个决定与主题无关（返回令牌而非实色，切主题时才会被重渲染成正确前景）。
+  `miniButton()/mainButton()` 的前景已改走它；`roll_call_widget`/`equipment_inventory_widget`
+  行内钮原先 hover/pressed 写死 `color: white`，亮色主题下是白压白（对比 1.05），一并改掉。
+- light `SUCCESS` 从 `#1B7F4B`（压在浅底上 4.50，踩线）深一档到 `#166B40`（5.86）。
+- 对比度实测（探针跑 `theme::color`/`onColor` 全组合）：两套主题下文字/底、彩底按钮前景
+  全部 ≥4.5；`normalizeStyleSheet()` 对同一串二次归一化结果不变（幂等）。

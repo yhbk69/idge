@@ -43,7 +43,7 @@ void EquipmentInventoryWidget::setupUi() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(24, 24, 24, 24);
     root->setSpacing(20);
-    setStyleSheet(QString("QWidget { background:%1; color:%2; }").arg(theme::BG, theme::TEXT));
+    setStyleSheet(QString("QWidget { background:%1; color:%2; }").arg(theme::color(theme::BG), theme::color(theme::TEXT)));
 
     auto* header = new QHBoxLayout;
     auto* title = new QLabel(QStringLiteral("设备盘点"), this);
@@ -51,7 +51,7 @@ void EquipmentInventoryWidget::setupUi() {
     title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
-    title->setStyleSheet(QString("color:%1;").arg(theme::TEXT));
+    title->setStyleSheet(QString("color:%1;").arg(theme::color(theme::TEXT)));
     header->addWidget(title);
     header->addStretch();
     refresh_button_ = new QPushButton(QStringLiteral("刷新"), this);
@@ -62,17 +62,17 @@ void EquipmentInventoryWidget::setupUi() {
         "QPushButton { background:%1; color:%2; border:none; border-radius:12px; "
         "padding:8px 24px; font-size:%3px; font-weight:600; }"
         "QPushButton:hover { background:%4; } QPushButton:pressed { background:%5; }")
-        .arg(theme::HOVER, theme::TEXT)
+        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER, theme::PANEL));
+        .arg(theme::color(theme::BORDER), theme::color(theme::PANEL)));
     create_button_->setMinimumSize(140, 48);
     create_button_->setStyleSheet(QString(
         "QPushButton { background:%1; color:%2; border:none; border-radius:12px; "
         "padding:8px 32px; font-size:%3px; font-weight:700; }"
         "QPushButton:hover { background:%4; } QPushButton:pressed { background:%5; }")
-        .arg(theme::ACCENT, theme::BG)
+        .arg(theme::color(theme::ACCENT), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SKY, theme::SKY_PRESSED));
+        .arg(theme::color(theme::SKY), theme::color(theme::SKY_PRESSED)));
     header->addWidget(refresh_button_);
     header->addWidget(create_button_);
     root->addLayout(header);
@@ -99,7 +99,7 @@ void EquipmentInventoryWidget::setupUi() {
     task_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     task_table_->setShowGrid(false);
     task_table_->setAlternatingRowColors(false);
-    task_table_->verticalHeader()->setDefaultSectionSize(64);
+    task_table_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
     task_table_->setStyleSheet(QString(
         "QTableWidget { background:%1; border:2px solid %2; border-radius:12px; "
         "gridline-color:%2; color:%3; font-size:%4px; }"
@@ -107,9 +107,9 @@ void EquipmentInventoryWidget::setupUi() {
         "QTableWidget::item:selected { background:%2; }"
         "QHeaderView::section { background:%5; color:%6; padding:16px 20px; "
         "border:none; border-bottom:2px solid %7; font-size:%4px; font-weight:600; }")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
-        .arg(theme::PANEL, theme::TEXT_MUTED, theme::ACCENT));
+        .arg(theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED), theme::color(theme::ACCENT)));
     root->addWidget(task_table_, 1);
 }
 
@@ -122,21 +122,21 @@ void EquipmentInventoryWidget::loadTasks() {
     if (!equipment_service_ || !task_table_) return;
     // 与 roll_call_widget 同一个坑：setCellWidget 的容器按自身 sizeHint 居中放行格，
     // 不拉满行格 ⇒ 容器比里面的钮矮就把钮裁掉下半截。容器高度必须跟行高同源。
-    constexpr int kTaskRowH = 72;
+    const int kTaskRowH = theme::TOUCH_TABLE_ROW;
     task_table_->setRowCount(0);
     for (const auto& task : equipment_service_->getEquipmentTasks()) {
         const int row = task_table_->rowCount();
         task_table_->insertRow(row);
         auto* name = new QTableWidgetItem(QString::fromUtf8(task.name.c_str()));
-        name->setForeground(QColor(theme::TEXT)); name->setFont(QFont("", 14, QFont::Bold));
+        name->setForeground(QColor(theme::color(theme::TEXT))); name->setFont(QFont("", 14, QFont::Bold));
         task_table_->setItem(row, 0, name);
         auto* time = new QTableWidgetItem(QString::fromUtf8(task.create_time.c_str()));
-        time->setForeground(QColor(theme::TEXT_MUTED)); task_table_->setItem(row, 1, time);
+        time->setForeground(QColor(theme::color(theme::TEXT_MUTED))); task_table_->setItem(row, 1, time);
         auto* count = new QTableWidgetItem(QStringLiteral("%1 件").arg(task.registered_count));
-        count->setForeground(QColor(theme::SUCCESS)); count->setTextAlignment(Qt::AlignCenter);
+        count->setForeground(QColor(theme::color(theme::SUCCESS))); count->setTextAlignment(Qt::AlignCenter);
         count->setFont(QFont("", 16, QFont::Bold)); task_table_->setItem(row, 2, count);
         auto* status = new QTableWidgetItem(task.is_cancelled ? QStringLiteral("已注销") : QStringLiteral("处理中"));
-        status->setForeground(task.is_cancelled ? QColor(theme::SUCCESS) : QColor(theme::WARNING));
+        status->setForeground(task.is_cancelled ? QColor(theme::color(theme::SUCCESS)) : QColor(theme::color(theme::WARNING)));
         status->setTextAlignment(Qt::AlignCenter); status->setFont(QFont("", 13, QFont::Bold));
         task_table_->setItem(row, 3, status);
 
@@ -150,11 +150,12 @@ void EquipmentInventoryWidget::loadTasks() {
             return QString(
                 "QPushButton { background:%1; color:%2; border:none; border-radius:8px; "
                 "padding:6px 16px; font-size:%3px; font-weight:600; }"
-                "QPushButton:hover { background:%2; color:white; } "
-                "QPushButton:pressed { background:%4; color:white; }")
-                .arg(theme::HOVER, accent)
+                "QPushButton:hover { background:%4; color:%5; } "
+                "QPushButton:pressed { background:%6; color:%2; }")
+                .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
                 .arg(theme::FS_BODY)
-                .arg(theme::PANEL);
+                .arg(theme::color(accent), theme::color(theme::onColor(accent)))
+                .arg(theme::color(theme::PANEL));
         };
         // 触屏档 T3：行内钮走 minimumSize 而不是 fixedSize —— 固定宽在文字变长时
         // 会直接截字，minimum 让按钮只增不减。

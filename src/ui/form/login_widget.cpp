@@ -3,7 +3,7 @@
  * @brief 扫码登录页实现（主界面放行前的门；头文件的口径与版面说明见 login_widget.h）
  *
  * 本页只做三件事：把二维码原文（或伪造 JSON）交给 ConstructionSession::startLogin()、
- * 把结果作为信号报给 frmMain、把失败原因经 loginFailed 报给 frmMain 日志。
+ * 把结果作为信号报给 frmMain、把失败原因同时写进日志与本页状态行。
  * 不解析字段、不判合法性、不存会话——那些全在 src/biz/session，界面上不存第二套规则。
  *
  * 线程与设备占用（本页存在的前提）：
@@ -29,6 +29,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -38,26 +39,23 @@
 
 namespace {
 
-// 大按钮统一口径：T1 档高度由 blacksoft.css 给不了（本页控件是代码建的，
-// 不吃 [nav="top"] 那条选择器），所以这里显式写死 72px + 18px 字。
-QString bigButtonQss(const char *bg, const char *fg, const char *pressed)
+// 登录页按钮统一走当前主题色：theme::color() 把 dark 令牌映射成亮/暗主题实色。
+// 之前直接把 theme::BG/ACCENT 原样写进 QSS，默认亮色下按钮文字仍是暗色背景色，
+// 整页看起来就是一块黑。按钮风格与全站一致：圆角卡片、1px 边框、明确 hover/pressed。
+QString loginButtonQss(const char *bg, const char *fg, const char *hover, const char *pressed)
 {
     return QString(
-               "QPushButton { background:%1; color:%2; border:none; border-radius:10px;"
-               "font-size:%3px; font-weight:600; padding:14px 24px; }"
-               "QPushButton:hover { background:%4; }"
-               "QPushButton:pressed { background:%5; }")
-        .arg(bg, fg)
-        .arg(theme::FS_NAV_TOUCH)
-        .arg(QString::fromLatin1(bg))   // 登录页按钮不做 hover 变色，保持静态大色块
-        .arg(pressed);
+               "QPushButton{background:%1;color:%2;border:1px solid %3;border-radius:12px;"
+               "font-size:%4px;font-weight:700;padding:14px 24px;}"
+               "QPushButton:hover{background:%5;border-color:%1;}"
+               "QPushButton:pressed{background:%6;}")
+        .arg(theme::color(bg), theme::color(fg), theme::color(theme::BORDER))
+        .arg(theme::FS_CARD)
+        .arg(theme::color(hover), theme::color(pressed));
 }
 
-// 统一给三颗大按钮上触屏尺寸，直接取 theme::TOUCH_MAIN_H（T1 档总高 76px，
-// ≈8.5mm，岗位戴手套也按得到；审计 P3-2：本页原写死 72，与档位脱节）。
-// 只给**最小高度** + 横向 Expanding，不 setFixedSize：宽度由按钮列那一层
-// （kButtonColumnWidth）定，这里写死就会和列宽互相顶；高度用 minimum 是因为
-// QSS 的 padding 会把内容顶高，固定高反而可能截字。
+// T1 档总高 82px ≈ 9.2mm，戴手套按得到。只给最小高度 + 横向 Expanding：
+// 宽度由列宽定，写死会和列宽互相顶；高度用 minimum，QSS padding 才不会截字。
 void applyBigButton(QPushButton *button)
 {
     button->setMinimumHeight(theme::TOUCH_MAIN_H);
@@ -65,75 +63,136 @@ void applyBigButton(QPushButton *button)
     button->setCursor(Qt::PointingHandCursor);
 }
 
-// 右侧按钮列的宽度：480px ≈ 54mm，竖排三颗在这个宽度上文字不挤、命中区也够；
-// 再宽就要吃掉左侧品牌块的空间，1920 宽下两边都不好看。
-constexpr int kButtonColumnWidth = 480;
+// 右侧操作卡片宽度：520px 在 1920 宽下与左侧品牌卡约 1:2，按钮文字不挤。
+constexpr int kActionCardWidth = 520;
+constexpr int kCardMinHeight = 560;
 
 } // namespace
 
 /**
- * @brief 构造登录页：左品牌块 + 右三颗竖排大按钮（GUI 线程，纯建控件，不起定时器）
+ * @brief 构造登录页：左品牌卡 + 右操作卡（GUI 线程，纯建控件，不起定时器）
  *
- * 信号出口只有 loginSucceeded / loginFailed / exitProgramRequested 三条，
- * 本页不认识 frmMain 的任何内部状态——frmMain 把它 insertWidget 成 stackedWidget
- * 的第 0 页并接这三条线（见 frmmain.cpp 的 initNewPages）。
- * 刻意不做的事：不放常驻摄像头预览（会一直占着 /dev/videoNN，见文件头）；
- * 也不放状态行——失败原因只经 loginFailed 进 frmMain 日志，页面保持干净。
+ * 2026-11-27 整体重做：默认亮色下旧版整页发黑，原因是背景/按钮直接写死 dark 令牌
+ * 而没有过 theme::color()，且 frmMain 又覆盖了一层纯色背景。现在本页自己持有
+ * 渐变背景与两张卡片，所有色值走主题令牌，亮/暗主题下层次一致：
+ *   左卡：设备身份（IDGE / 品牌 / 副标题 / 强调线）+ 现场状态行；
+ *   右卡：开始作业标题 + 扫码指引 + 两颗 T1 大按钮 + 登录门禁说明。
+ * 信号出口仍是 loginSucceeded / loginFailed / exitProgramRequested 三条。
+ * 刻意不做的事：不放常驻摄像头预览（会一直占着 /dev/videoNN，见文件头）。
  */
 LoginWidget::LoginWidget(QWidget *parent) : QWidget(parent)
 {
+    setObjectName(QStringLiteral("loginRoot"));
+    // QWidget 子类默认不画样式表背景，必须显式打开（否则亮色主题下仍是系统深色）。
+    setAttribute(Qt::WA_StyledBackground, true);
+    setStyleSheet(
+        QString("QWidget#loginRoot{background:qlineargradient(spread:pad,x1:0,y1:0,x2:1,y2:1,"
+                "stop:0 %1,stop:1 %2);}"
+                "QFrame#loginCard{background:%2;border:1px solid %3;border-radius:16px;}"
+                "QFrame#loginAccent{background:%4;border-radius:3px;}"
+                "QFrame#loginDivider{background:%3;}")
+            .arg(theme::color(theme::BG), theme::color(theme::PANEL),
+                 theme::color(theme::BORDER), theme::color(theme::ACCENT)));
+
     auto *root = new QHBoxLayout(this);
     root->setContentsMargins(64, 48, 64, 48);
-    root->setSpacing(56);
+    root->setSpacing(48);
 
-    // ── 左：设备身份 + 状态 ─────────────────────────────────
-    auto *left = new QVBoxLayout;
-    left->setSpacing(14);
+    // ── 左卡：设备身份 + 现场状态 ───────────────────────────
+    auto *brandCard = new QFrame(this);
+    brandCard->setObjectName(QStringLiteral("loginCard"));
+    brandCard->setMinimumHeight(kCardMinHeight);
+    auto *left = new QVBoxLayout(brandCard);
+    left->setContentsMargins(56, 48, 56, 48);
+    left->setSpacing(16);
     left->addStretch(1);
 
-    auto *kicker = new QLabel(QString::fromUtf8("IDGE"), this);
-    kicker->setStyleSheet(QString("QLabel { color:%1; font-size:%2px; font-weight:700; }")
-                              .arg(theme::ACCENT)
-                              .arg(theme::FS_PAGE));
+    auto *kicker = new QLabel(QString::fromUtf8("IDGE · 边缘安全终端"), brandCard);
+    kicker->setStyleSheet(theme::text(theme::ACCENT, theme::FS_CARD, true));
     // 隐蔽调试入口：「测试登录」不给现场用，点这行品牌字样才触发（见 eventFilter）
     kicker->installEventFilter(this);
     kicker_ = kicker;
     left->addWidget(kicker);
 
-    // 品牌块：与顶部标题同源文案（frmmain.cpp 里 labTitle 写的是"施工行为监测与分析"）。
-    // theme 字阶最高一档是 FS_KPI=34，落地页要能隔着一两米认出这是哪台设备，
-    // 所以这里按 52px 写死——它不是通用文字档，别处不要照抄。
-    auto *brand = new QLabel(QString::fromUtf8("施工行为监测与分析"), this);
-    brand->setStyleSheet(QString("QLabel { color:%1; font-size:52px; font-weight:700; }")
-                             .arg(theme::TEXT));
+    // 品牌标题要隔一两米能认出，52px 是落地页专用字阶，别处不要照抄。
+    auto *brand = new QLabel(QString::fromUtf8("施工行为监测与分析"), brandCard);
+    brand->setStyleSheet(theme::text(theme::TEXT, 52, true));
     left->addWidget(brand);
 
+    auto *subtitle = new QLabel(QString::fromUtf8("施工现场安全行为识别与预警"), brandCard);
+    subtitle->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_CARD));
+    left->addWidget(subtitle);
+
+    auto *accentLine = new QFrame(brandCard);
+    accentLine->setObjectName(QStringLiteral("loginAccent"));
+    accentLine->setFixedHeight(6);
+    accentLine->setMaximumWidth(160);
+    left->addWidget(accentLine);
+    left->addSpacing(18);
+
+    auto *statusCaption = new QLabel(QString::fromUtf8("当前状态"), brandCard);
+    statusCaption->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT, true));
+    left->addWidget(statusCaption);
+
+    // 现场状态行：默认给操作指引，失败时换成具体原因（摄像头/码内容/测试文件路径）。
+    // 26px 高亮字、自动换行；限高防止多路径错误把版面撑爆。
+    statusLabel_ = new QLabel(QString::fromUtf8("请扫描现场施工二维码登录"), brandCard);
+    statusLabel_->setWordWrap(true);
+    statusLabel_->setMinimumHeight(96);
+    statusLabel_->setMaximumHeight(240);
+    statusLabel_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_CARD));
+    left->addWidget(statusLabel_);
     left->addStretch(2);
 
-    // ── 右：两个操作，竖排 ─────────────────────────────────
-    auto *rightColumn = new QWidget(this);
-    rightColumn->setFixedWidth(kButtonColumnWidth);
-    auto *right = new QVBoxLayout(rightColumn);
-    right->setContentsMargins(0, 0, 0, 0);
-    right->setSpacing(20);
+    // ── 右卡：开始作业 + 两颗大按钮 ──────────────────────────
+    auto *actionCard = new QFrame(this);
+    actionCard->setObjectName(QStringLiteral("loginCard"));
+    actionCard->setFixedWidth(kActionCardWidth);
+    actionCard->setMinimumHeight(kCardMinHeight);
+    auto *right = new QVBoxLayout(actionCard);
+    right->setContentsMargins(40, 48, 40, 48);
+    right->setSpacing(18);
     right->addStretch(1);
 
-    scanButton_ = new QPushButton(QString::fromUtf8("扫码登录"), rightColumn);
+    auto *actionTitle = new QLabel(QString::fromUtf8("开始作业"), actionCard);
+    actionTitle->setStyleSheet(theme::text(theme::TEXT, theme::FS_PAGE, true));
+    right->addWidget(actionTitle);
+
+    auto *actionHint = new QLabel(QString::fromUtf8("请扫描现场张贴的施工二维码完成登录"),
+                                  actionCard);
+    actionHint->setWordWrap(true);
+    actionHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_CARD));
+    right->addWidget(actionHint);
+    right->addSpacing(12);
+
+    scanButton_ = new QPushButton(QString::fromUtf8("扫码登录"), actionCard);
     applyBigButton(scanButton_);
-    scanButton_->setStyleSheet(bigButtonQss(theme::ACCENT, theme::BG, theme::BTN_SECONDARY_HOVER));
+    scanButton_->setStyleSheet(
+        loginButtonQss(theme::ACCENT, theme::BG, theme::SKY, theme::SKY_PRESSED));
     connect(scanButton_, &QPushButton::clicked, this, &LoginWidget::onScanClicked);
-
-    exitButton_ = new QPushButton(QString::fromUtf8("退出程序"), rightColumn);
-    applyBigButton(exitButton_);
-    exitButton_->setStyleSheet(bigButtonQss(theme::DANGER, "#FFFFFF", theme::DANGER_PRESSED));
-    connect(exitButton_, &QPushButton::clicked, this, &LoginWidget::exitProgramRequested);
-
     right->addWidget(scanButton_);
-    right->addWidget(exitButton_);
-    right->addStretch(1);
 
-    root->addLayout(left, 1);
-    root->addWidget(rightColumn, 0);
+    auto *divider = new QFrame(actionCard);
+    divider->setObjectName(QStringLiteral("loginDivider"));
+    divider->setFixedHeight(1);
+    right->addWidget(divider);
+
+    exitButton_ = new QPushButton(QString::fromUtf8("退出程序"), actionCard);
+    applyBigButton(exitButton_);
+    exitButton_->setStyleSheet(
+        loginButtonQss(theme::DANGER, theme::BG, theme::DANGER, theme::DANGER_PRESSED));
+    connect(exitButton_, &QPushButton::clicked, this, &LoginWidget::exitProgramRequested);
+    right->addWidget(exitButton_);
+
+    auto *gateHint = new QLabel(QString::fromUtf8("未登录时不推流、不检测、不产生报警"),
+                                actionCard);
+    gateHint->setWordWrap(true);
+    gateHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    right->addWidget(gateHint);
+    right->addStretch(2);
+
+    root->addWidget(brandCard, 1);
+    root->addWidget(actionCard, 0);
 }
 
 /**
@@ -155,6 +214,21 @@ bool LoginWidget::eventFilter(QObject *watched, QEvent *event)
 }
 
 /**
+ * @brief 更新左侧状态行：失败用高亮警告色并加粗，成功/指引用次要文字色
+ *
+ * 不弹 QMessageBox 是刻意的：扫码失败在现场是高频率事件，弹窗会多一次确认动作，
+ * 而那颗系统按钮只有 24~28px，戴手套按不准。文字行留在页面上，扫码窗格关掉就能看到。
+ */
+void LoginWidget::setStatus(const QString &text, bool error)
+{
+    if (!statusLabel_)
+        return;
+    statusLabel_->setText(text);
+    statusLabel_->setStyleSheet(
+        theme::text(error ? theme::WARNING : theme::TEXT_MUTED, theme::FS_CARD, error));
+}
+
+/**
  * @brief 「扫码登录」：拉起全屏扫码窗格 → 解出原文 → 交 startLogin()
  *
  * QrScanDialog::scan() 是**阻塞式模态**，返回 false 有两种情况，必须分开处理：
@@ -170,22 +244,29 @@ void LoginWidget::onScanClicked()
 {
     QString content;
     QString error;
+    setStatus(QString::fromUtf8("正在扫码，请把二维码对准镜头…"), false);
     if (!QrScanDialog::scan(this, &content, &error)) {
         // error 为空 = 用户自己关掉了预览窗口，不是故障，不报；
-        // 非空 = 真没解出来/设备打不开 → 经 loginFailed 进 frmMain 日志。
-        if (!error.isEmpty())
+        // 非空 = 真没解出来/设备打不开 → 状态行 + loginFailed 双出口。
+        if (!error.isEmpty()) {
+            setStatus(error, true);
             emit loginFailed(error);
+        } else {
+            setStatus(QString::fromUtf8("请扫描现场施工二维码登录"), false);
+        }
         return;
     }
 
     if (session::ConstructionSession::instance().startLogin(content, &error)) {
         qInfo() << "Login succeeded by QR scan:"
                 << session::ConstructionSession::instance().summary();
+        setStatus(QString::fromUtf8("登录成功，正在进入…"), false);
         emit loginSucceeded();
         return;
     }
 
     qWarning() << "QR scan rejected:" << error;
+    setStatus(error, true);
     emit loginFailed(error);
 }
 
@@ -272,6 +353,7 @@ void LoginWidget::onTestLoginClicked()
     QString error;
     if (!loadFakePayload(&jsonText, &error)) {
         qWarning() << "Test login failed:" << error;
+        setStatus(error, true);
         emit loginFailed(error);
         return;
     }
@@ -280,10 +362,12 @@ void LoginWidget::onTestLoginClicked()
     if (session::ConstructionSession::instance().startLogin(jsonText, &error)) {
         qInfo() << "Login succeeded by test payload:"
                 << session::ConstructionSession::instance().summary();
+        setStatus(QString::fromUtf8("测试登录成功，正在进入…"), false);
         emit loginSucceeded();
         return;
     }
 
     qWarning() << "Test login payload rejected:" << error;
+    setStatus(error, true);
     emit loginFailed(error);
 }

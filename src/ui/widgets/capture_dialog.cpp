@@ -48,9 +48,9 @@ QString buttonQss(const char *bg, const char *hover)
                    " border-radius: 8px; padding: 10px 22px; font-size:%3px; font-weight:600; }"
                    "QPushButton:hover { background: %4; }"
                    "QPushButton:disabled { background: %5; color: %6; }")
-        .arg(theme::BG, bg)
+        .arg(theme::color(theme::BG), theme::color(bg))
         .arg(theme::FS_BODY)
-        .arg(hover, theme::PANEL, theme::TEXT_MUTED);
+        .arg(theme::color(hover), theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED));
 }
 }  // namespace
 
@@ -75,7 +75,7 @@ CaptureDialog::~CaptureDialog()
 void CaptureDialog::setupUi()
 {
     setWindowTitle(QString::fromUtf8("处置拍照"));
-    setStyleSheet(QString("QDialog { background: %1; }").arg(theme::BG));
+    setStyleSheet(QString("QDialog { background: %1; }").arg(theme::color(theme::BG)));
     setMinimumSize(860, 640);
     resize(1000, 700);
 
@@ -87,7 +87,7 @@ void CaptureDialog::setupUi()
     preview_->setMinimumSize(640, 360);
     preview_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     preview_->setStyleSheet(QString("background: %1; border: 2px solid %2; border-radius: 12px;")
-                                .arg(theme::FIELD, theme::BORDER));
+                                .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
     root->addWidget(preview_, 1);
 
     // 闪白遮罩是预览区的子控件：放在 preview_ 下面才能盖住画面（与点名流程同一做法）
@@ -210,7 +210,7 @@ void CaptureDialog::onCaptured(const QString &path, const QImage &thumbnail)
     pic->setFixedSize(kThumbW, kThumbH);
     pic->setAlignment(Qt::AlignCenter);
     pic->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 6px;")
-                           .arg(theme::FIELD, theme::BORDER));
+                           .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
     pic->setPixmap(QPixmap::fromImage(thumbnail).scaled(pic->size(), Qt::KeepAspectRatio,
                                                         Qt::SmoothTransformation));
     cardLay->addWidget(pic);
@@ -219,7 +219,7 @@ void CaptureDialog::onCaptured(const QString &path, const QImage &thumbnail)
     del->setMinimumHeight(36);
     del->setStyleSheet(QString("QPushButton { color: %1; background: %2; border: none;"
                                " border-radius: 6px; font-size:%3px; }")
-                           .arg(theme::DANGER, theme::PANEL)
+                           .arg(theme::color(theme::DANGER), theme::color(theme::PANEL))
                            .arg(theme::FS_HINT));
     const QString thisPath = path;
     connect(del, &QPushButton::clicked, this, [this, thisPath, card]() {

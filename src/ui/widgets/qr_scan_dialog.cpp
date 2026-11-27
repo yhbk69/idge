@@ -76,7 +76,7 @@ public:
         setStyleSheet(QString(
             "QPushButton { background: %1; border: 5px solid white; border-radius: 36px; }"
             "QPushButton:hover { background: %2; }")
-            .arg(theme::SUCCESS, theme::SUCCESS_HOVER));
+            .arg(theme::color(theme::SUCCESS), theme::color(theme::SUCCESS)));
     }
 
 protected:
@@ -128,7 +128,7 @@ protected:
         if (area.width() < 80 || area.height() < 80)
             return;
 
-        painter.setPen(QPen(QColor(theme::ACCENT), 6, Qt::SolidLine, Qt::RoundCap));
+        painter.setPen(QPen(QColor(theme::color(theme::ACCENT)), 6, Qt::SolidLine, Qt::RoundCap));
         const qreal arm = qMin<qreal>(56.0, qMin(area.width(), area.height()) / 5.0);
         painter.drawLine(area.topLeft(), area.topLeft() + QPointF(arm, 0));
         painter.drawLine(area.topLeft(), area.topLeft() + QPointF(0, arm));
@@ -140,9 +140,9 @@ protected:
         painter.drawLine(area.bottomRight(), area.bottomRight() - QPointF(0, arm));
 
         const qreal y = area.top() + phase_ * area.height();
-        QColor transparent(QString::fromLatin1(theme::ACCENT));
+        QColor transparent(theme::color(theme::ACCENT));
         transparent.setAlpha(0);
-        QColor core(QString::fromLatin1(theme::ACCENT));
+        QColor core(theme::color(theme::ACCENT));
         core.setAlpha(190);
         QLinearGradient grad(0, y - 5, 0, y + 5);
         grad.setColorAt(0.0, transparent);
@@ -330,7 +330,7 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
     QDialog dialog(parent);
     dialog.setWindowTitle(QString::fromUtf8("扫描二维码"));
     dialog.resize(1000, 760);
-    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
 
     auto *root = new QVBoxLayout(&dialog);
     root->setContentsMargins(0, 0, 0, 0);
@@ -375,9 +375,9 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
     infoLabel->setContentsMargins(28, 14, 28, 14);
     infoLabel->setStyleSheet(QString("QLabel { color:%1; font-size:%2px; background:%3;"
                                      "border-top:2px solid %4; }")
-                                 .arg(theme::TEXT)
+                                 .arg(theme::color(theme::TEXT))
                                  .arg(theme::FS_CARD)
-                                 .arg(theme::PANEL, theme::BORDER));
+                                 .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
     infoLabel->setText(
         autoAcceptFirstHit
             ? QString::fromUtf8("正在扫描：把现场张贴的二维码放进画面中央，识别成功即自动登录。")
@@ -386,7 +386,7 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
     root->addWidget(infoLabel);
 
     auto *buttonRow = new QWidget(&dialog);
-    buttonRow->setStyleSheet(QStringLiteral("background:%1;").arg(theme::BG));
+    buttonRow->setStyleSheet(QStringLiteral("background:%1;").arg(theme::color(theme::BG)));
     auto *buttonLayout = new QHBoxLayout(buttonRow);
     buttonLayout->setContentsMargins(20, 16, 20, 20);
     buttonLayout->setSpacing(16);
@@ -394,7 +394,7 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
     auto makeButton = [&](const QString &text, const char *bg, const char *fg,
                           const char *pressed, int stretch) {
         auto *button = new QPushButton(text, buttonRow);
-        button->setMinimumHeight(72);
+        button->setMinimumHeight(theme::TOUCH_MAIN_H);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         button->setCursor(Qt::PointingHandCursor);
         button->setStyleSheet(QString(
@@ -403,15 +403,16 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
             "QPushButton:hover { background:%4; }"
             "QPushButton:pressed { background:%5; }"
             "QPushButton:disabled { background:%6; color:%7; }")
-                                  .arg(QString::fromLatin1(bg), QString::fromLatin1(fg))
+                                  .arg(QString::fromLatin1(theme::color(bg)),
+                                       QString::fromLatin1(theme::color(fg)))
                                   // FS_NAV_TOUCH 是导航行专用档（theme.h 明写"别处不要引用"），
                                   // 这里要的是同一个 18px，取语义正确的 FS_CARD
                                   .arg(theme::FS_CARD)
                                   // 触屏没有悬停态，hover 保持静态大色块（与登录页同一口径）
-                                  .arg(QString::fromLatin1(bg))
-                                  .arg(QString::fromLatin1(pressed))
-                                  .arg(QString::fromLatin1(theme::BORDER),
-                                       QString::fromLatin1(theme::TEXT_MUTED)));
+                                  .arg(QString::fromLatin1(theme::color(bg)))
+                                  .arg(QString::fromLatin1(theme::color(pressed)))
+                                  .arg(theme::color(theme::BORDER),
+                                       theme::color(theme::TEXT_MUTED)));
         buttonLayout->addWidget(button, stretch);
         return button;
     };
@@ -424,7 +425,7 @@ Outcome runLiveScan(QWidget *parent, const QString &confirmText, bool autoAccept
     if (!autoAcceptFirstHit) {
         againBtn = makeButton(QString::fromUtf8("重新扫描"), theme::PANEL, theme::TEXT,
                               theme::HOVER, 1);
-        confirmBtn = makeButton(confirmText, theme::SUCCESS, "#FFFFFF",
+        confirmBtn = makeButton(confirmText, theme::SUCCESS, theme::BG,
                                 theme::SUCCESS_HOVER, 2);
         confirmBtn->setEnabled(false);
         againBtn->setEnabled(false);   // 还没解出码时"重新扫描"无意义，先按住

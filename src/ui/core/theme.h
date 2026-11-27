@@ -9,42 +9,73 @@ class QComboBox;
  * @file theme.h
  * @brief 全站设计令牌（色板 + 字阶 + 常用样式构造器）—— 单一事实源
  *
- * 约定（2026-09-24 UI 统一批次确立）：
+ * 约定（2026-09-24 UI 统一批次确立；2026-11-27 亮色默认批次补充）：
  *   - 新增代码禁止再手写内联色值/字号，一律引用本文件常量或 text() 构造器；
- *   - 存量 ~160 处内联 setStyleSheet 逐批迁移，本批：frmmain / dashboard_widget；
+ *   - 常量的字面值是 **dark 档**颜色，直接拼进 QSS 字符串就等于把控件钉回深色。
+ *     必须经 color()/onColor() 或本文件的构造器；`.arg(theme::PANEL)` 是错的写法。
  *   - 令牌与 src/ui/core/qss/blacksoft.css 的注释色板保持一致，改主题两处同步。
  *
  * 用法：
  *   label->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
  *   panel->setStyleSheet(QString("background:%1;border:1px solid %2;border-radius:8px;")
- *                            .arg(theme::PANEL, theme::BORDER));
+ *                            .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
+ *   btn->setStyleSheet(theme::mainButton(theme::DANGER));   // 彩底前景由 onColor() 定
  */
 
 namespace theme
 {
 
-// ========== 色板（与 blacksoft.css 主题注释一致） ==========
-constexpr const char *BG            = "#1e1e2e";  ///< 页面背景
-constexpr const char *PANEL         = "#2d2d3d";  ///< 面板/卡片底
-constexpr const char *FIELD         = "#262636";  ///< 输入控件底
-constexpr const char *BORDER        = "#3d3d4d";  ///< 边框/悬停底
-constexpr const char *ALT           = "#343444";  ///< 交替行底
-constexpr const char *HOVER         = "#45455c";  ///< 深悬停底
-constexpr const char *ACCENT        = "#4fc3f7";  ///< 强调色（选中/高亮/进度）
-constexpr const char *TEXT          = "#E5E7EB";  ///< 主文字
-constexpr const char *TEXT_MUTED    = "#9CA3AF";  ///< 次要文字/提示
-constexpr const char *DANGER        = "#f44336";  ///< 危险/报警
-constexpr const char *SUCCESS       = "#4caf50";  ///< 成功/正常
-constexpr const char *WARNING       = "#ff9800";  ///< 警告
-constexpr const char *INFO          = "#2196f3";  ///< 已办结（报警「已处置」）：区别于 SUCCESS 的"已确认＝看过"
-constexpr const char *BTN_SECONDARY = "#4a6fa5";  ///< 次级按钮底
+// ========== 运行期主题 ==========
+// 默认亮色（工地强光下可读），暗色保留给夜间/弱光。
+// theme.h 里所有颜色常量都是 dark 值，作为令牌名使用；helpers 与 QSS 会按当前主题映射。
+enum class Mode { Light, Dark };
+
+Mode mode();                    ///< 当前主题（首次调用从 data/ui_theme.ini 读，缺省 Light）
+bool isLight();
+void setMode(Mode m);           ///< 立即切换并持久化偏好
+const char *color(const char *darkColor);  ///< 把一个 dark 令牌映射成当前主题色值
+
+/**
+ * @brief 实心色块（彩底按钮/徽标）上该用哪个前景令牌。
+ *
+ * 判据只看 **dark 档底色的相对亮度**（阈值 0.18）：彩底（DANGER/SUCCESS/ACCENT/
+ * BTN_SECONDARY/WARNING）亮度高 → 返回 ONSOLID；中性面（HOVER/FIELD/PANEL/BG）→ 返回 TEXT。
+ * 用 dark 值判而不是用当前主题值判，是为了让这个决定**与主题无关**：
+ * 返回的是令牌本身而非实色，切换主题时 normalizeStyleSheet 才会把它重渲染成新主题的
+ * 正确前景；若在这里直接吐实色，切完主题文字就会停在旧主题的取色上。
+ */
+const char *onColor(const char *darkColor);
+
+/// 把任意一份含主题色值的 QSS 归一化到当前主题。
+/// 幂等：dark→token→当前色，重复调用不会继续变色。既用于全局皮肤，也用于内联样式。
+QString normalizeStyleSheet(const QString &style);
+QString adaptStyleSheet(const QString &qss);   ///< 语义别名，给全局 blacksoft.css 用
+
+// ========== 色板（与 blacksoft.css 主题注释一致；dark 主题值） ==========
+// 2026-11-27 强光可读批次：底色压暗、文字提白、边框与选中态提亮。
+// 目标是在工地直射光下仍能分清「背景 / 面板 / 选中行 / 危险」四层信息，
+// 而不是只靠低饱和深灰的细微明度差。所有改动必须同步 blacksoft.css 与主题注释。
+constexpr const char *BG            = "#0B1220";  ///< 页面背景（深海军蓝，强光下反光更少）
+constexpr const char *PANEL         = "#162336";  ///< 面板/卡片底
+constexpr const char *FIELD         = "#111C2E";  ///< 输入控件底
+constexpr const char *BORDER        = "#7E97B2";  ///< 边框/悬停底（亮边框，戴手套也看得清控件边界）
+constexpr const char *ALT           = "#1C2B42";  ///< 交替行底
+constexpr const char *HOVER         = "#2B4360";  ///< 悬停底
+constexpr const char *ACCENT        = "#3FE0FF";  ///< 强调色（选中/高亮/进度）
+constexpr const char *TEXT          = "#FFFFFF";  ///< 主文字（纯白，强光下可读性优先）
+constexpr const char *TEXT_MUTED    = "#D4DEEA";  ///< 次要文字/提示（仍保持高亮度）
+constexpr const char *DANGER        = "#FF5C6C";  ///< 危险/报警
+constexpr const char *SUCCESS       = "#5FE39A";  ///< 成功/正常
+constexpr const char *WARNING       = "#FFC24A";  ///< 警告
+constexpr const char *INFO          = "#59B8FF";  ///< 已办结（报警「已处置」）：区别于 SUCCESS 的"已确认＝看过"
+constexpr const char *BTN_SECONDARY = "#4E9BFF";  ///< 次级按钮底
 
 // ========== 交互态（hover/pressed，来自点名/盘点批次并全站收敛） ==========
-constexpr const char *BTN_SECONDARY_HOVER = "#5a8fc5";  ///< 次级按钮悬停
-constexpr const char *SKY                 = "#0EA5E9";  ///< 亮蓝按钮悬停
-constexpr const char *SKY_PRESSED         = "#0284C7";  ///< 亮蓝按钮按下
-constexpr const char *DANGER_PRESSED      = "#B91C1C";  ///< 危险按钮按下
-constexpr const char *SUCCESS_HOVER       = "#34D399";  ///< 成功按钮悬停（亮）
+constexpr const char *BTN_SECONDARY_HOVER = "#7CC0FF";  ///< 次级按钮悬停
+constexpr const char *SKY                 = "#22D3EE";  ///< 亮蓝按钮悬停
+constexpr const char *SKY_PRESSED         = "#0891B2";  ///< 亮蓝按钮按下
+constexpr const char *DANGER_PRESSED      = "#E11D48";  ///< 危险按钮按下
+constexpr const char *SUCCESS_HOVER       = "#8BFFC4";  ///< 成功按钮悬停（亮）
 
 // ========== 字阶（px，ARM 上 QtHelper 不再强制放大） ==========
 // 2026-11-26 全局可读性批次：基础正文 20→24，其余字阶同档上调；
@@ -57,34 +88,46 @@ constexpr int FS_CARD  = 26;  ///< 卡片/分组标题
 constexpr int FS_PAGE  = 34;  ///< 页面标题
 constexpr int FS_KPI   = 40;  ///< KPI 大数字
 
+// ========== 彩底前景（实心色块上的文字） ==========
+// 不是某一套主题的实色，而是"压在彩底上的前景"这一角色：暗色档给深墨（亮彩底配深字），
+// 亮色档给近白（深彩底配白字）。取值刻意不与色板里任何一档重码，否则 token 化会歧义。
+constexpr const char *ONSOLID = "#0D1B2A";  ///< 彩底前景（dark 档 #0D1B2A / light 档 #FBFDFF）
+
 // ========== 触屏命中区档（2026-10-29 触屏批次） ==========
 // 目标硬件实测：DSI-1 1920x1200、goodix-ts 十寸面板、≈226PPI（1mm ≈ 8.9 逻辑 px），
 // 且工程未启用 HiDPI 缩放 → 这里的数字就是毫米换算的直接输入。
 // Qt QSS 的 min-height 不含 padding 与 border：总高 = min-height + 2*padding_v + 2*border。
 // 本轮（2026-11-23 小屏放大批次）：字号与命中区**同步放大**（字阶 +4、标题 +6），
 // 保持字号/命中区比例，既防截字又进一步易点击。纯图标钮（TOUCH_ICON_BTN）不随字号走。
-constexpr int TOUCH_MAIN_MIN_H  = 58;  ///< T1 主操作/导航：58 + 2*8 + 2*1 = 76px ≈ 8.5mm
-constexpr int TOUCH_FIELD_MIN_H = 46;  ///< T2 输入件：46 + 2*6 + 2*1 = 60px ≈ 6.7mm
-constexpr int TOUCH_ROW_MIN_H   = 34;  ///< T3 表格内次级钮：34 + 2*8 + 2*1 = 52px ≈ 5.8mm
-constexpr int TOUCH_ICON_BTN    = 64;  ///< T4 纯图标钮边长：64px ≈ 7.2mm（P0 放大批次）
-constexpr int TOUCH_TABLE_ROW   = 72;  ///< 表格行高：72px ≈ 8.1mm（P0 放大批次）
+// 2026-11-27 手套档：上一版 T3 只有 52px ≈ 5.8mm，低于 6mm 手套下限。
+// 本轮把 T1/T2/T3/表格行整档抬升，字号不动——只长命中区，避免截字。
+constexpr int TOUCH_MAIN_MIN_H  = 64;  ///< T1 主操作/导航：64 + 2*8 + 2*1 = 82px ≈ 9.2mm
+constexpr int TOUCH_FIELD_MIN_H = 50;  ///< T2 输入件：50 + 2*6 + 2*1 = 64px ≈ 7.2mm
+constexpr int TOUCH_ROW_MIN_H   = 40;  ///< T3 表格内次级钮：40 + 2*8 + 2*1 = 58px ≈ 6.5mm
+constexpr int TOUCH_ICON_BTN    = 64;  ///< T4 纯图标钮边长：64px ≈ 7.2mm（标题栏宽度受限，不再放大）
+constexpr int TOUCH_TABLE_ROW   = 80;  ///< 表格行高：80px ≈ 9.0mm（与 T3 同档留 22px 余量）
 constexpr int TOUCH_PRIMARY_MIN_H = 88; ///< T0 一级动作：88 + 2*8 + 2*1 = 106px ≈ 11.9mm，仅用于卡片/确认框主钮
 // TOUCH_FIELD_H 是 T2 的**总高**，给代码里 setMinimumHeight 用（皮肤对 QCheckBox 没有高度档，
 // indicator 就是全部命中区，只能自己抬）。与 TOUCH_TABLE_ROW 是两个独立口径：
 // 一个是"输入件要多高"，一个是"表格一行要多高"，改任意一个都不该连带另一个。
-constexpr int TOUCH_FIELD_H     = 60;  ///< T2 总高（setMinimumHeight 直接可用）
-constexpr int TOUCH_MAIN_H      = 76;  ///< T1 总高（弹窗关闭钮这类代码里定尺寸的场合）
+constexpr int TOUCH_FIELD_H     = 64;  ///< T2 总高（setMinimumHeight 直接可用）
+constexpr int TOUCH_MAIN_H      = 82;  ///< T1 总高（弹窗关闭钮这类代码里定尺寸的场合）
 
 // ========== 顶部导航字号（去 icon 后单独调大的一档） ==========
 // 导航钮从"图上字下"变"只有字"，横向不再被 22px 图标占位，才敢抬到比正文更大。
 // 只给导航行用，别处不要引用。
 constexpr int FS_NAV_TOUCH = 26;
 
+/// QGroupBox 标题区高度：普通标题 26px 粗体行高约 34px，
+/// 但 checkable 分组框的 ::indicator 已放大到 52px，标题行高由它决定。
+/// margin-top 取 56px ≈ 52px 指示器 + 4px 呼吸，blacksoft.css 同值。
+constexpr int GROUPBOX_TITLE_MARGIN = 56;
+
 // ========== 常用样式构造器 ==========
 
 /**
  * @brief 文字样式：颜色 + 字号（可选加粗）
- * 形如 "color:#9CA3AF;font-size:13px;font-weight:bold;"
+ * 形如 "color:#D4DEEA;font-size:21px;font-weight:bold;"
  */
 QString text(const char *color, int px, bool bold = false);
 

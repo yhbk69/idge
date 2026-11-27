@@ -18,6 +18,7 @@
 #include "annotated_push_source.h"
 #include "gb28181_frame_feed.h"
 #include "gb28181_manager.h"
+#include "theme.h"
 #include "onvif_config.h"
 #include "onvif_scan_dialog.h"
 #include "onvif_service.h"
@@ -99,11 +100,9 @@ void frmVideoWindow::initForm()
     QFont scanFont = scanButton_->font();
     scanFont.setPixelSize(28);
     scanButton_->setFont(scanFont);
-    scanButton_->setStyleSheet(QStringLiteral(
-        "QPushButton { padding: 4px 18px; background: #2A2F3A; color: #FFFFFF;"
-        " border: 1px solid #4A5262; border-radius: 6px; }"
-        "QPushButton:hover { background: #343B48; }"
-        "QPushButton:pressed { background: #20252E; }"));
+    // 走 theme::mainButton 而不是写死灰蓝：强光配色升级时这里不会漏改，
+    // 顺带拿到 T1 82px 命中区（原来写死 padding 4px，只有 36px≈4mm）。
+    scanButton_->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
     barLayout->addWidget(scanButton_);
     barLayout->addWidget(sourceLabel_, 1);
     ui->gridLayout->addWidget(bar, 2, 0, 1, 2);

@@ -87,7 +87,7 @@ RecognitionResultDialog::~RecognitionResultDialog() {
 void RecognitionResultDialog::setupUI() {
     setWindowTitle("识别结果");
     resize(1400, 900);
-    setStyleSheet(QString("QDialog { background: %1; }").arg(theme::BG));
+    setStyleSheet(QString("QDialog { background: %1; }").arg(theme::color(theme::BG)));
     
     auto* main_layout = new QVBoxLayout(this);
     main_layout->setContentsMargins(24, 24, 24, 24);
@@ -101,7 +101,7 @@ void RecognitionResultDialog::setupUI() {
     title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
-    title->setStyleSheet(QString("color: %1;").arg(theme::TEXT));
+    title->setStyleSheet(QString("color: %1;").arg(theme::color(theme::TEXT)));
     header_layout->addWidget(title);
     
     header_layout->addStretch();
@@ -112,7 +112,7 @@ void RecognitionResultDialog::setupUI() {
     count_font.setBold(true);
     total_count_label_->setFont(count_font);
     total_count_label_->setStyleSheet(QString("color: %1; padding: 12px 24px; background: %2; border-radius: 12px;")
-                                          .arg(theme::SUCCESS, theme::PANEL));
+                                          .arg(theme::color(theme::SUCCESS), theme::color(theme::PANEL)));
     header_layout->addWidget(total_count_label_);
 
     loading_bar_ = new QProgressBar(this);
@@ -120,7 +120,7 @@ void RecognitionResultDialog::setupUI() {
     loading_bar_->setFixedWidth(180);
     loading_bar_->setTextVisible(false);
     loading_bar_->setStyleSheet(QString("QProgressBar { background: %1; border: 1px solid %2; border-radius: 5px; height: 10px; } QProgressBar::chunk { background: %3; }")
-                                    .arg(theme::PANEL, theme::HOVER, theme::ACCENT));
+                                    .arg(theme::color(theme::PANEL), theme::color(theme::HOVER), theme::color(theme::ACCENT)));
     loading_bar_->setVisible(false);
     header_layout->addWidget(loading_bar_);
     
@@ -139,7 +139,7 @@ void RecognitionResultDialog::setupUI() {
         "  font-size:%4px;"
         "  font-weight: 700;"
         "}")
-        .arg(theme::PANEL, theme::TEXT, theme::ACCENT)
+        .arg(theme::color(theme::PANEL), theme::color(theme::TEXT), theme::color(theme::ACCENT))
         .arg(theme::FS_CARD));
     header_layout->addWidget(count_spinbox_);
     
@@ -156,9 +156,9 @@ void RecognitionResultDialog::setupUI() {
         "  font-weight: 600;"
         "}"
         "QPushButton:hover { background: %4; }")
-        .arg(theme::HOVER, theme::WARNING)
+        .arg(theme::color(theme::HOVER), theme::color(theme::WARNING))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER));
+        .arg(theme::color(theme::BORDER)));
     connect(edit_count_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onEditTotalCount);
     header_layout->addWidget(edit_count_btn_);
     
@@ -198,8 +198,8 @@ void RecognitionResultDialog::setupUI() {
         "  font-size:%7px;"
         "  font-weight: 600;"
         "}")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT, theme::PANEL)
-        .arg(theme::TEXT_MUTED, theme::ACCENT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT), theme::color(theme::PANEL))
+        .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::ACCENT))
         .arg(theme::FS_CARD));
     main_layout->addWidget(result_table_, 1);
     
@@ -221,9 +221,9 @@ void RecognitionResultDialog::setupUI() {
         "  font-weight: 600;"
         "}"
         "QPushButton:hover { background: %4; }")
-        .arg(theme::HOVER, theme::TEXT)
+        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER));
+        .arg(theme::color(theme::BORDER)));
     connect(prev_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onPrevious);
     bottom_layout->addWidget(prev_btn_);
 
@@ -248,9 +248,9 @@ void RecognitionResultDialog::setupUI() {
         "}"
         "QPushButton:hover { background: %4; }"
         "QPushButton:pressed { background: %1; }")
-        .arg(theme::SUCCESS, theme::BG)
+        .arg(theme::color(theme::SUCCESS), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SUCCESS_HOVER));
+        .arg(theme::color(theme::SUCCESS)));
     connect(confirm_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onConfirm);
     bottom_layout->addWidget(confirm_btn_);
     bottom_layout->addWidget(cancel_btn_);   // 确认在左、取消在右（见上面那条口径注释）
@@ -365,7 +365,7 @@ void RecognitionResultDialog::displayResults() {
             "  border-radius: 8px;"
             "  padding: 8px;"
             "}")
-            .arg(theme::PANEL, theme::BORDER));
+            .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
         image_layout->addWidget(image_label);
         
         // 文件
@@ -375,7 +375,7 @@ void RecognitionResultDialog::displayResults() {
             "color: %1;"
             "font-size:%2px;"
             "margin-top: 8px;")
-            .arg(theme::TEXT_MUTED)
+            .arg(theme::color(theme::TEXT_MUTED))
             .arg(theme::FS_BODY));
         image_layout->addWidget(filename_label);
         
@@ -392,7 +392,7 @@ void RecognitionResultDialog::displayResults() {
         count_font.setBold(true);
         count_label->setFont(count_font);
         count_label->setAlignment(Qt::AlignCenter);
-        count_label->setStyleSheet(QString("color: %1;").arg(theme::ACCENT));
+        count_label->setStyleSheet(QString("color: %1;").arg(theme::color(theme::ACCENT)));
         count_layout->addWidget(count_label);
         
         result_table_->setCellWidget(row, 1, count_widget);

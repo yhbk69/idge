@@ -68,7 +68,7 @@ protected:
         if (rowCount() > 0 || emptyText_.isEmpty()) return;
 
         QPainter p(viewport());
-        p.setPen(QColor(theme::TEXT_MUTED));
+        p.setPen(QColor(theme::color(theme::TEXT_MUTED)));
         QFont f = font();
         f.setPixelSize(theme::FS_BODY);
         p.setFont(f);
@@ -102,18 +102,17 @@ QString statusLabel(const QString &status)
     return QStringLiteral("未确认");
 }
 
-// 状态色。三个 RGB 是 theme 里那三个语义色的**同一组 Material 取值**
-// （SUCCESS #4caf50 / 中性灰 #9E9E9E / WARNING #ff9800），这里必须用 QColor 而不是
-// theme:: 的字符串常量—— QTableWidgetItem::setForeground 要的是 QColor。
+// 状态色。语义色一律经 theme::color() 取当前主题实色（QTableWidgetItem::setForeground
+// 要 QColor，所以是 QColor(theme::color(...)) 这层包装）。
 // 灰是给"误报"的：它不再是待处理项，但又不该看起来像错误，所以不占红也不占橙。
 // 蓝是给"已处置"的：它和"已确认"（绿）在板端是两件事——一个是走完了处置表单，
 // 一个只是有人看过，撞成同一个颜色就等于把闭环进度读成已读进度。取值同 theme::INFO。
 QColor statusColor(const QString &status)
 {
-    if (status == QLatin1String("rectified")) return QColor(76, 175, 80);    // 绿
-    if (status == QLatin1String("disposed")) return QColor(33, 150, 243);    // 蓝（theme::INFO）
-    if (status == QLatin1String("false_alarm")) return QColor(158, 158, 158); // 灰
-    return QColor(255, 152, 0);                                              // 橙
+    if (status == QLatin1String("rectified")) return QColor(theme::color(theme::SUCCESS));
+    if (status == QLatin1String("disposed")) return QColor(theme::color(theme::INFO));
+    if (status == QLatin1String("false_alarm")) return QColor(158, 158, 158);  // 中性灰（两主题通用）
+    return QColor(theme::color(theme::WARNING));
 }
 
 // 报警级别徽标与配色（审计 P2-20）：独立「级别」列撤掉后在类别列前缀回补。
@@ -133,10 +132,10 @@ QString levelBadge(int level)
 QColor levelColor(int level)
 {
     switch (level) {
-    case 1: return QColor(229, 57, 53);     // theme::DANGER
-    case 2: return QColor(255, 152, 0);     // theme::WARNING
+    case 1: return QColor(theme::color(theme::DANGER));
+    case 2: return QColor(theme::color(theme::WARNING));
     case 4: return QColor(158, 158, 158);   // 灰
-    default: return QColor(Qt::white);
+    default: return QColor(theme::color(theme::TEXT));
     }
 }
 
@@ -155,9 +154,9 @@ QString comboQss()
         "QComboBox QAbstractItemView { background: %1; color: %2; border: 1px solid %3;"
         "  selection-background-color: %5; }"
         "QComboBox QAbstractItemView::item { min-height: %7px; }")
-        .arg(theme::FIELD, theme::TEXT, theme::BORDER)
+        .arg(theme::color(theme::FIELD), theme::color(theme::TEXT), theme::color(theme::BORDER))
         .arg(theme::TOUCH_FIELD_MIN_H)
-        .arg(theme::BTN_SECONDARY)
+        .arg(theme::color(theme::BTN_SECONDARY))
         .arg(theme::TOUCH_FIELD_MIN_H);
 }
 
@@ -210,9 +209,9 @@ QString detailCardQss()
                "border-radius:6px;font-size:%4px;font-weight:bold;}"
                "QPushButton#alarmItem:hover{background:%5;}"
                "QPushButton#alarmItem:pressed{background:%6;}")
-        .arg(theme::TEXT, theme::PANEL, theme::BORDER)
+        .arg(theme::color(theme::TEXT), theme::color(theme::PANEL), theme::color(theme::BORDER))
         .arg(theme::FS_BODY)
-        .arg(theme::HOVER, theme::FIELD);
+        .arg(theme::color(theme::HOVER), theme::color(theme::FIELD));
 }
 
 } // namespace
@@ -369,28 +368,28 @@ void AlarmListWidget::setupUi()
     // 刷新按钮
     QPushButton *btnRefresh = new QPushButton("刷新");
     btnRefresh->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                  .arg(theme::TEXT, theme::BTN_SECONDARY));
+                                  .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY)));
     connect(btnRefresh, &QPushButton::clicked, this, &AlarmListWidget::onRefresh);
     toolLay->addWidget(btnRefresh);
 
     // 全部确认按钮
     QPushButton *btnAck = new QPushButton("全部确认");
     btnAck->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                              .arg(theme::TEXT, theme::SUCCESS));
+                              .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS)));
     connect(btnAck, &QPushButton::clicked, this, &AlarmListWidget::onAcknowledge);
     toolLay->addWidget(btnAck);
 
     // 清空按钮
     QPushButton *btnClear = new QPushButton("清空");
     btnClear->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                .arg(theme::TEXT, theme::DANGER));
+                                .arg(theme::color(theme::TEXT), theme::color(theme::DANGER)));
     connect(btnClear, &QPushButton::clicked, this, &AlarmListWidget::onClear);
     toolLay->addWidget(btnClear);
 
     // 打开截图目录按钮
     QPushButton *btnOpenDir = new QPushButton("打开截图目录");
     btnOpenDir->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                  .arg(theme::TEXT, theme::WARNING));
+                                  .arg(theme::color(theme::TEXT), theme::color(theme::WARNING)));
     connect(btnOpenDir, &QPushButton::clicked, this, &AlarmListWidget::onOpenDir);
     toolLay->addWidget(btnOpenDir);
 
@@ -407,9 +406,9 @@ void AlarmListWidget::setupUi()
     snapBtn_->setText(snapOn ? "截图: 开" : "截图: 关");
     snapBtn_->setStyleSheet(snapOn
         ? QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")  // 绿色（开启）
-              .arg(theme::TEXT, theme::SUCCESS)
+              .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
         : QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")  // 灰色（关闭）
-              .arg(theme::TEXT_MUTED, theme::HOVER));
+              .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::HOVER)));
 
     // 截图开关切换处理
     connect(snapBtn_, &QPushButton::toggled, this, [this](bool on) {
@@ -417,9 +416,9 @@ void AlarmListWidget::setupUi()
         snapBtn_->setText(on ? "截图: 开" : "截图: 关");
         snapBtn_->setStyleSheet(on
             ? QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                  .arg(theme::TEXT, theme::SUCCESS)
+                  .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
             : QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                  .arg(theme::TEXT_MUTED, theme::HOVER));
+                  .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::HOVER)));
     });
     toolLay->addWidget(snapBtn_);
 
@@ -454,15 +453,14 @@ void AlarmListWidget::setupUi()
                 "QTabBar::tab { background: %3; color: %4; padding: 16px 24px;"
                 "  border: 1px solid %1; border-bottom: none; }"
                 "QTabBar::tab:selected { background: %2; color: %5; }")
-            .arg(theme::BORDER, theme::BG, theme::PANEL, theme::TEXT_MUTED, theme::TEXT));
+            .arg(theme::color(theme::BORDER), theme::color(theme::BG), theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED), theme::color(theme::TEXT)));
 
     const QString tableQss =
         QString("QTableWidget { background: %1; color: %2; gridline-color: %3; }"
                 "QTableWidget::item:selected { background: %4; }"
                 "QHeaderView::section { background: %5; color: %6; padding: 10px 12px;"
                 "  border: 1px solid %3; }")
-            .arg(theme::BG, theme::TEXT, theme::BORDER, theme::BTN_SECONDARY, theme::PANEL,
-                 theme::TEXT_MUTED);
+            .arg(theme::color(theme::BG), theme::color(theme::TEXT), theme::color(theme::BORDER), theme::color(theme::BTN_SECONDARY), theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED));
 
     /*
     ====================================================
@@ -608,12 +606,12 @@ QWidget *AlarmListWidget::createAlarmCard(const AlarmRecord &alarm)
         "QLabel#alarmClass{color:%7;font-size:%8px;font-weight:bold;}"
         "QLabel#alarmChannel{color:%9;font-size:%10px;}"
         "QLabel#alarmDetail{color:%11;font-size:%10px;}")
-        .arg(theme::PANEL, theme::BORDER, levelColor(alarm.alarmLevel).name(),
-             theme::HOVER, theme::FIELD, theme::BG, theme::TEXT)
+        .arg(theme::color(theme::PANEL), theme::color(theme::BORDER), levelColor(alarm.alarmLevel).name(),
+             theme::color(theme::HOVER), theme::color(theme::FIELD), theme::color(theme::BG), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
-        .arg(theme::TEXT_MUTED)
+        .arg(theme::color(theme::TEXT_MUTED))
         .arg(theme::FS_HINT)
-        .arg(theme::ACCENT));
+        .arg(theme::color(theme::ACCENT)));
 
     auto *lay = new QHBoxLayout(card);
     lay->setContentsMargins(10, 8, 12, 8);
@@ -737,15 +735,15 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
         QString("QPushButton { color: %1; background: %2; border: 1px solid %3; border-radius: 4px;"
                 "  min-height: %4px; padding: 6px 14px; }"
                 "QPushButton:disabled { color: %5; }")
-            .arg(theme::TEXT, theme::FIELD, theme::BORDER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::FIELD), theme::color(theme::BORDER))
             .arg(theme::TOUCH_FIELD_MIN_H)
-            .arg(theme::TEXT_MUTED);
+            .arg(theme::color(theme::TEXT_MUTED));
     // 页码那颗同高但透明底：一行里五个实心按钮会看不出哪个是页码，
     // 而它的角色是"跳转入口"，不是又一个翻页动作。
     const QString pageQss =
         QString("QPushButton { color: %1; background: transparent; border: 1px solid %2;"
                 " border-radius: 4px; min-height: %3px; padding: 6px 14px; }")
-            .arg(theme::TEXT_MUTED, theme::BORDER)
+            .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::BORDER))
             .arg(theme::TOUCH_FIELD_MIN_H);
 
     for (QPushButton *b : {btnFirstPage_, btnPrevPage_, btnPage_, btnNextPage_, btnLastPage_}) {
@@ -764,7 +762,7 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
     btnClearFilter_->setStyleSheet(
         QString("QPushButton { color: %1; background: %2; border: 1px solid %3; border-radius: 4px;"
                 "  min-height: %4px; padding: 6px 14px; }")
-            .arg(theme::TEXT, theme::BTN_SECONDARY, theme::BORDER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY), theme::color(theme::BORDER))
             .arg(theme::TOUCH_MAIN_MIN_H));
     connect(btnClearFilter_, &QPushButton::clicked, this, [this]() {
         // 清除 = 三个下拉 + 围栏角色一起回到"全部"再回第一页。
@@ -1232,7 +1230,7 @@ void AlarmListWidget::onHeaderSectionClicked(int logicalIndex)
             QString("QMenu { background: %1; color: %2; border: 1px solid %3; }"
                     "QMenu::item { padding: 14px 24px; }"
                     "QMenu::item:selected { background: %4; }")
-                .arg(theme::PANEL, theme::TEXT, theme::BORDER, theme::BTN_SECONDARY));
+                .arg(theme::color(theme::PANEL), theme::color(theme::TEXT), theme::color(theme::BORDER), theme::color(theme::BTN_SECONDARY)));
         menu.addAction(QStringLiteral("全部围栏类型"), this, [this]() {
             fenceRole_ = AlarmFilter::RoleAll; onFilterChanged(); });
         menu.addAction(QStringLiteral("闯入禁区"), this, [this]() {
@@ -1250,7 +1248,7 @@ void AlarmListWidget::onHeaderSectionClicked(int logicalIndex)
         QString("QMenu { background: %1; color: %2; border: 1px solid %3; }"
                 "QMenu::item { padding: 14px 24px; }"
                 "QMenu::item:selected { background: %4; }")
-            .arg(theme::PANEL, theme::TEXT, theme::BORDER, theme::BTN_SECONDARY));
+            .arg(theme::color(theme::PANEL), theme::color(theme::TEXT), theme::color(theme::BORDER), theme::color(theme::BTN_SECONDARY)));
 
     // 菜单项直接来自那个下拉：候选值、计数、"全部"都在下拉里，这里不重算一遍。
     for (int i = 0; i < target->count(); ++i) {
@@ -1321,7 +1319,7 @@ void AlarmListWidget::openPageJumpMenu()
         QString("QMenu { background: %1; color: %2; border: 1px solid %3; }"
                 "QMenu::item { padding: 14px 24px; }"
                 "QMenu::item:selected { background: %4; }")
-            .arg(theme::PANEL, theme::TEXT, theme::BORDER, theme::BTN_SECONDARY));
+            .arg(theme::color(theme::PANEL), theme::color(theme::TEXT), theme::color(theme::BORDER), theme::color(theme::BTN_SECONDARY)));
 
     QAction *toFirst = menu.addAction(QStringLiteral("首页（第 1 页）"));
     toFirst->setEnabled(page_ > 0);

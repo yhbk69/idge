@@ -51,7 +51,7 @@ void ConstructionDetailDialog::setupUi()
 
     setWindowTitle(QString::fromUtf8("施工详情"));
     setMinimumSize(520, 420);
-    setStyleSheet(QString("QDialog { background:%1; }").arg(theme::PANEL));
+    setStyleSheet(QString("QDialog { background:%1; }").arg(theme::color(theme::PANEL)));
 
     auto *mainLay = new QVBoxLayout(this);
     mainLay->setContentsMargins(24, 24, 24, 24);
@@ -97,10 +97,10 @@ void ConstructionDetailDialog::setupUi()
     logoutBtn->setStyleSheet(QString("QPushButton { color:%1; background:%2; border:none; border-radius:6px;"
                                      "min-height:%3px; padding:8px 28px; font-size:%4px; }"
                                      "QPushButton:hover { background:%5; }")
-                                 .arg("#FFFFFF", theme::DANGER)
+                                 .arg(theme::color(theme::BG), theme::color(theme::DANGER))
                                  .arg(theme::TOUCH_MAIN_MIN_H)
                                  .arg(theme::FS_CARD)
-                                 .arg(theme::DANGER_PRESSED));
+                                 .arg(theme::color(theme::DANGER)));
     // 这里只记下"用户要退"并把框关掉；真正的登出由调用方在 exec() 返回后走
     // frmMain::onLogoutRequested()。理由见头文件：那一步还要弹自己的确认框，
     // 套在本框的模态循环里就是两层模态，确认框压在详情框下面按不到。
@@ -115,10 +115,10 @@ void ConstructionDetailDialog::setupUi()
     closeBtn->setStyleSheet(QString("QPushButton { color:%1; background:%2; border:none; border-radius:6px; "
                                     "min-height:%3px; padding:8px 28px; font-size:%4px; }"
                                     "QPushButton:hover { background:%5; }")
-                                .arg(theme::TEXT, theme::BTN_SECONDARY)
+                                .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY))
                                 .arg(theme::TOUCH_MAIN_MIN_H)
                                 .arg(theme::FS_CARD)
-                                .arg(theme::BTN_SECONDARY_HOVER));
+                                .arg(theme::color(theme::BTN_SECONDARY_HOVER)));
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
     btnRow->addWidget(closeBtn);
 

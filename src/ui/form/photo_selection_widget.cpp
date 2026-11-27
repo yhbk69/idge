@@ -59,16 +59,16 @@ protected:
             border_width / 2.0, border_width / 2.0,
             -border_width / 2.0, -border_width / 2.0);
 
-        QColor fill = QColor(theme::TEXT);
+        QColor fill = QColor(theme::color(theme::TEXT));
         if (!isEnabled()) {
-            fill = QColor(theme::TEXT);
+            fill = QColor(theme::color(theme::TEXT));
         } else if (isDown()) {
-            fill = QColor(theme::TEXT_MUTED);
+            fill = QColor(theme::color(theme::TEXT_MUTED));
         } else if (underMouse()) {
-            fill = QColor(theme::TEXT);
+            fill = QColor(theme::color(theme::TEXT));
         }
 
-        painter.setPen(QPen(QColor(theme::BORDER), border_width));
+        painter.setPen(QPen(QColor(theme::color(theme::BORDER)), border_width));
         painter.setBrush(fill);
         painter.drawEllipse(circle);
     }
@@ -106,7 +106,7 @@ void PhotoSelectionDialog::setupUI() {
     setWindowTitle(QStringLiteral("照片识别"));
     resize(1600, 900);
     setMinimumSize(1400, 800);
-    setStyleSheet(QString("QWidget { background: %1; }").arg(theme::BG));
+    setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
 
     auto* main_layout = new QHBoxLayout(this);
     main_layout->setContentsMargins(16, 16, 16, 16);
@@ -114,7 +114,7 @@ void PhotoSelectionDialog::setupUI() {
 
     // === 左侧：相机预览区域 ===
     auto* left_widget = new QWidget(this);
-    left_widget->setStyleSheet(QString("QWidget { background: %1; }").arg(theme::BG));
+    left_widget->setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
     auto* left_layout = new QVBoxLayout(left_widget);
     left_layout->setContentsMargins(0, 0, 0, 0);
     left_layout->setSpacing(16);
@@ -136,9 +136,9 @@ void PhotoSelectionDialog::setupUI() {
         "}"
         "QPushButton:hover { background: %4; }"
         "QPushButton:pressed { background: %5; }")
-        .arg(theme::ACCENT, theme::BG)
+        .arg(theme::color(theme::ACCENT), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SKY, theme::SKY_PRESSED);
+        .arg(theme::color(theme::SKY), theme::color(theme::SKY_PRESSED));
 
     upload_btn_ = new QPushButton(QStringLiteral("选择照片"), toolbar);
     upload_btn_->setMinimumSize(140, 44);
@@ -158,7 +158,7 @@ void PhotoSelectionDialog::setupUI() {
         QString("background: %1;"
         "border: 2px solid %2;"
         "border-radius: 12px;")
-        .arg(theme::FIELD, theme::BORDER));
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
     left_layout->addWidget(camera_preview_, 1);
 
     // 快门闪白效果
@@ -177,10 +177,10 @@ void PhotoSelectionDialog::setupUI() {
     thumbnail_label_->setFixedSize(128, 92);
     thumbnail_label_->setAlignment(Qt::AlignCenter);
     thumbnail_label_->setStyleSheet(
-        QString("background: #000000;"
-        "border: 2px solid %1;"
+        QString("background:%1;"
+        "border: 2px solid %2;"
         "border-radius: 8px;")
-        .arg(theme::BORDER));
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
     controls->addWidget(thumbnail_label_, 0, Qt::AlignLeft | Qt::AlignVCenter);
     controls->addStretch(1);
 
@@ -216,9 +216,9 @@ void PhotoSelectionDialog::setupUI() {
         "}"
         "QPushButton:hover { background: %4; }"
         "QPushButton:disabled { background: %5; color: %6; }")
-        .arg(theme::SUCCESS, theme::BG)
+        .arg(theme::color(theme::SUCCESS), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SUCCESS_HOVER, theme::PANEL, theme::TEXT_MUTED));
+        .arg(theme::color(theme::SUCCESS), theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED)));
     connect(next_btn_, &QPushButton::clicked, this, &PhotoSelectionDialog::onNext);
     controls->addWidget(next_btn_, 0, Qt::AlignRight | Qt::AlignVCenter);
 
@@ -234,7 +234,7 @@ void PhotoSelectionDialog::setupUI() {
         "  border: 2px solid %2;"
         "  border-radius: 12px;"
         "}")
-        .arg(theme::FIELD, theme::BORDER));
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
     auto* right_layout = new QVBoxLayout(right_widget);
     right_layout->setContentsMargins(16, 16, 16, 16);
     right_layout->setSpacing(12);
@@ -246,7 +246,7 @@ void PhotoSelectionDialog::setupUI() {
         "font-weight: 600;"
         "background: transparent;"
         "border: none;")
-        .arg(theme::TEXT)
+        .arg(theme::color(theme::TEXT))
         .arg(theme::FS_CARD));
     right_layout->addWidget(list_title);
 
@@ -269,7 +269,7 @@ void PhotoSelectionDialog::setupUI() {
         "QScrollBar::handle:vertical:hover {"
         "  background: %3;"
         "}")
-        .arg(theme::PANEL, theme::HOVER, theme::ACCENT));
+        .arg(theme::color(theme::PANEL), theme::color(theme::HOVER), theme::color(theme::ACCENT)));
 
     photo_list_container_ = new QWidget();
     photo_list_container_->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
@@ -418,7 +418,7 @@ void PhotoSelectionDialog::addPhotoToList(const QString& path, const QImage& ima
         "  border: 2px solid %2;"
         "  border-radius: 8px;"
         "}")
-        .arg(theme::PANEL, theme::HOVER));
+        .arg(theme::color(theme::PANEL), theme::color(theme::HOVER)));
     
     auto* card_layout = new QVBoxLayout(card);
     card_layout->setContentsMargins(0, 0, 0, 0);
@@ -462,7 +462,7 @@ void PhotoSelectionDialog::addPhotoToList(const QString& path, const QImage& ima
         "}"
         "QPushButton:hover { background: %2; }")
         .arg(theme::FS_CARD)
-        .arg(theme::DANGER));
+        .arg(theme::color(theme::DANGER)));
     
     connect(delete_btn, &QPushButton::clicked, this, [this, path, card]() {
         if (QtHelper::askConfirm(this, QStringLiteral("删除照片"),

@@ -57,7 +57,7 @@ void RollCallWidget::setupUI() {
     main_layout->setContentsMargins(24, 24, 24, 24);
     main_layout->setSpacing(20);
     
-    setStyleSheet(QString("QWidget { background: %1; }").arg(theme::BG));
+    setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
     
     // 顶部标题和按钮
     auto* header_layout = new QHBoxLayout();
@@ -68,7 +68,7 @@ void RollCallWidget::setupUI() {
     title_font.setPixelSize(28);
     title_font.setBold(true);
     title->setFont(title_font);
-    title->setStyleSheet(QString("color: %1;").arg(theme::TEXT));
+    title->setStyleSheet(QString("color: %1;").arg(theme::color(theme::TEXT)));
     header_layout->addWidget(title);
     
     header_layout->addStretch();
@@ -87,9 +87,9 @@ void RollCallWidget::setupUI() {
         "}"
         "QPushButton:hover { background: %4; }"
         "QPushButton:pressed { background: %5; }")
-        .arg(theme::HOVER, theme::TEXT)
+        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER, theme::PANEL));
+        .arg(theme::color(theme::BORDER), theme::color(theme::PANEL)));
     connect(refresh_btn_, &QPushButton::clicked, this, &RollCallWidget::onRefresh);
     header_layout->addWidget(refresh_btn_);
     
@@ -107,9 +107,9 @@ void RollCallWidget::setupUI() {
         "}"
         "QPushButton:hover { background: %4; }"
         "QPushButton:pressed { background: %5; }")
-        .arg(theme::ACCENT, theme::BG)
+        .arg(theme::color(theme::ACCENT), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SKY, theme::SKY_PRESSED));
+        .arg(theme::color(theme::SKY), theme::color(theme::SKY_PRESSED)));
     connect(create_btn_, &QPushButton::clicked, this, &RollCallWidget::onCreateTask);
     header_layout->addWidget(create_btn_);
     
@@ -135,7 +135,7 @@ void RollCallWidget::setupUI() {
     task_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     task_table_->setShowGrid(false);
     task_table_->setAlternatingRowColors(false);
-    task_table_->verticalHeader()->setDefaultSectionSize(64);
+    task_table_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
     task_table_->setStyleSheet(
         QString("QTableWidget {"
         "  background: %1;"
@@ -162,9 +162,9 @@ void RollCallWidget::setupUI() {
         "  font-weight: 600;"
         "  text-align: left;"
         "}")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
-        .arg(theme::PANEL, theme::TEXT_MUTED, theme::ACCENT));
+        .arg(theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED), theme::color(theme::ACCENT)));
     main_layout->addWidget(task_table_, 1);
 }
 
@@ -188,7 +188,7 @@ void RollCallWidget::loadTasks() {
     // 行高与行内容器高度**必须同源**：Qt 把 setCellWidget 的容器按容器自己的 sizeHint
     // 居中塞进格子，不会拉满行格。板端实测：行 72、容器 39、里面的钮 66 ⇒ 钮被容器裁到
     // 36px，"查看/删除"四个字正好切一半。所以容器要显式给到行高，不能只靠 margin 和行高。
-    constexpr int kTaskRowH = 72;
+    const int kTaskRowH = theme::TOUCH_TABLE_ROW;
 
     task_table_->setRowCount(0);
     
@@ -203,7 +203,7 @@ void RollCallWidget::loadTasks() {
         
         // 任务名称
         auto* name_item = new QTableWidgetItem(QString::fromStdString(task.name));
-        name_item->setForeground(QBrush(QColor(theme::TEXT)));
+        name_item->setForeground(QBrush(QColor(theme::color(theme::TEXT))));
         QFont name_font = name_item->font();
         name_font.setPixelSize(20);
         name_font.setBold(true);
@@ -212,7 +212,7 @@ void RollCallWidget::loadTasks() {
         
         // 创建时间
         auto* time_item = new QTableWidgetItem(QString::fromStdString(task.create_time));
-        time_item->setForeground(QBrush(QColor(theme::TEXT_MUTED)));
+        time_item->setForeground(QBrush(QColor(theme::color(theme::TEXT_MUTED))));
         task_table_->setItem(row, 1, time_item);
         
         // 签到人数
@@ -222,7 +222,7 @@ void RollCallWidget::loadTasks() {
         count_font.setPixelSize(22);
         count_font.setBold(true);
         count_item->setFont(count_font);
-        count_item->setForeground(QBrush(QColor(theme::SUCCESS)));
+        count_item->setForeground(QBrush(QColor(theme::color(theme::SUCCESS))));
         count_item->setTextAlignment(Qt::AlignCenter);
         task_table_->setItem(row, 2, count_item);
         
@@ -231,7 +231,7 @@ void RollCallWidget::loadTasks() {
             ? QStringLiteral("已注销")
             : QStringLiteral("处理中");
         const QString status_color = task.is_cancelled
-            ? QString(theme::SUCCESS) : QString(theme::WARNING);
+            ? QString(theme::color(theme::SUCCESS)) : QString(theme::color(theme::WARNING));
         auto* status_item = new QTableWidgetItem(task_status);
         QFont status_font = status_item->font();
         status_font.setPixelSize(20);
@@ -264,11 +264,12 @@ void RollCallWidget::loadTasks() {
                 "  font-size:%3px;"
                 "  font-weight: 600;"
                 "}"
-                "QPushButton:hover { background: %2; color: white; }"
-                "QPushButton:pressed { background: %4; color: white; }")
-                .arg(theme::HOVER, accent)
+                "QPushButton:hover { background: %4; color: %5; }"
+                "QPushButton:pressed { background: %6; color: %2; }")
+                .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
                 .arg(theme::FS_BODY)
-                .arg(pressed);
+                .arg(theme::color(accent), theme::color(theme::onColor(accent)))
+                .arg(theme::color(pressed));
         };
 
         // 行内钮走 minimumSize 而不是 fixedSize —— 固定宽在文字变长时会直接截字
@@ -468,7 +469,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
     detail_dialog->setWindowTitle(QString("任务详情 - %1").arg(QString::fromStdString(task.name)));
     detail_dialog->setWindowFlags(Qt::Window);
     detail_dialog->resize(1400, 900);
-    detail_dialog->setStyleSheet(QString("QWidget { background: %1; }").arg(theme::BG));
+    detail_dialog->setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
     
     auto* main_layout = new QVBoxLayout(detail_dialog);
     main_layout->setContentsMargins(24, 24, 24, 24);
@@ -492,7 +493,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         "  left: 16px;"
         "  padding: 0 8px;"
         "}")
-        .arg(theme::FIELD, theme::BORDER, theme::TEXT)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD));
     auto* info_layout = new QGridLayout(info_group);
     info_layout->setSpacing(16);
@@ -500,13 +501,16 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
     
     int row = 0;
     
-    auto add_info_row = [&](const QString& label, const QString& value, const QString& color = theme::TEXT) {
+    auto add_info_row = [&](const QString& label, const QString& value, const char *color = theme::TEXT) {
         auto* label_widget = new QLabel(label + ":", info_group);
         label_widget->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         info_layout->addWidget(label_widget, row, 0);
-        
+
         auto* value_widget = new QLabel(value, info_group);
-        value_widget->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: 600;").arg(color).arg(theme::FS_BODY));
+        value_widget->setStyleSheet(
+            QString("color: %1; font-size:%2px; font-weight: 600;")
+                .arg(theme::color(color))
+                .arg(theme::FS_BODY));
         info_layout->addWidget(value_widget, row, 1);
         row++;
     };
@@ -548,9 +552,9 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         "QTabBar::tab:hover {"
         "  background: %2;"
         "}")
-        .arg(theme::FIELD, theme::BORDER, theme::PANEL, theme::TEXT_MUTED)
+        .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::PANEL), theme::color(theme::TEXT_MUTED))
         .arg(theme::FS_BODY)
-        .arg(theme::ACCENT));
+        .arg(theme::color(theme::ACCENT)));
     
     // 从人脸记录表按"原始照片路径"聚合出每张照片的展示项（photo_index 去重），
     // unique_count 只统计 is_duplicate==false 的人脸，与识别结果页口径一致
@@ -580,7 +584,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         auto* card = new QWidget(parent);
         card->setStyleSheet(
             QString("QWidget { background: %1; border: 2px solid %2; border-radius: 12px; }")
-                .arg(theme::PANEL, theme::BORDER));
+                .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
         auto* card_layout = new QVBoxLayout(card);
         card_layout->setContentsMargins(12, 12, 12, 12);
         card_layout->setSpacing(10);
@@ -588,7 +592,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         auto* image = new QLabel(card);
         image->setAlignment(Qt::AlignCenter);
         image->setStyleSheet(QString("background: %1; border: none; border-radius: 8px; padding: 8px;")
-                                 .arg(theme::FIELD));
+                                 .arg(theme::color(theme::FIELD)));
         const QPixmap pixmap = loadPixmapSafe(QString::fromStdString(image_path));
         if (!pixmap.isNull())
             image->setPixmap(pixmap.scaled(600, 400, Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -599,7 +603,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         auto* text = new QLabel(caption, card);
         text->setAlignment(Qt::AlignCenter);
         text->setStyleSheet(QString("color: %1; border: none; font-size:%2px; font-weight: 700;")
-                                .arg(theme::ACCENT)
+                                .arg(theme::color(theme::ACCENT))
                                 .arg(theme::FS_CARD));
         card_layout->addWidget(text);
         return card;
@@ -651,7 +655,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         if (cancellation_photos.empty()) {
             auto* unavailable = new QLabel(QStringLiteral("没有保存的注销后处理图片"), cancellation_column);
             unavailable->setAlignment(Qt::AlignCenter);
-            unavailable->setStyleSheet(QString("color: %1; padding: 40px;").arg(theme::TEXT_MUTED));
+            unavailable->setStyleSheet(QString("color: %1; padding: 40px;").arg(theme::color(theme::TEXT_MUTED)));
             cancellation_layout->addWidget(unavailable);
         }
         cancellation_layout->addStretch();
@@ -706,7 +710,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
             image->setAlignment(Qt::AlignCenter);
             image->setStyleSheet(
                 QString("background: %1; border: 1px solid %2; border-radius: 8px;")
-                    .arg(theme::FIELD, theme::HOVER));
+                    .arg(theme::color(theme::FIELD), theme::color(theme::HOVER)));
             const QPixmap pixmap = loadPixmapSafe(QString::fromStdString(path));
             if (!pixmap.isNull())
                 image->setPixmap(pixmap.scaled(image->size(), Qt::IgnoreAspectRatio,
@@ -755,7 +759,7 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
             auto* face_card = new QWidget(faces_container);
             face_card->setStyleSheet(
                 QString("QWidget { background: %1; border: 2px solid %2; border-radius: 8px; }")
-                    .arg(theme::PANEL, theme::BORDER));
+                    .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
             auto* face_card_layout = new QVBoxLayout(face_card);
             face_card_layout->setContentsMargins(8, 8, 8, 8);
             face_card_layout->setSpacing(8);
@@ -768,12 +772,12 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
                     120, 120, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             face_image->setAlignment(Qt::AlignCenter);
             face_image->setStyleSheet(QString("background: %1; border: none; border-radius: 6px;")
-                                          .arg(theme::FIELD));
+                                          .arg(theme::color(theme::FIELD)));
             face_card_layout->addWidget(face_image);
             auto* face_index = new QLabel(QStringLiteral("人脸 %1").arg(i + 1), face_card);
             face_index->setAlignment(Qt::AlignCenter);
             face_index->setStyleSheet(QString("color: %1; border: none; font-size:%2px;")
-                                          .arg(theme::TEXT_MUTED)
+                                          .arg(theme::color(theme::TEXT_MUTED))
                                           .arg(theme::FS_HINT));
             face_card_layout->addWidget(face_index);
             faces_grid->addWidget(face_card, face_row, face_column);
@@ -806,9 +810,9 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         "  font-weight: 600;"
         "}"
         "QPushButton:hover { background: %4; }")
-        .arg(theme::SUCCESS, theme::BG)
+        .arg(theme::color(theme::SUCCESS), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SUCCESS_HOVER));
+        .arg(theme::color(theme::SUCCESS)));
     connect(export_btn, &QPushButton::clicked, [this, task_id]() {
         exportTaskReport(task_id);
     });
@@ -827,9 +831,9 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
         "  font-weight: 600;"
         "}"
         "QPushButton:hover { background: %4; }")
-        .arg(theme::HOVER, theme::TEXT)
+        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER));
+        .arg(theme::color(theme::BORDER)));
     connect(close_btn, &QPushButton::clicked, detail_dialog, &QWidget::close);
     bottom_layout->addWidget(close_btn);
     

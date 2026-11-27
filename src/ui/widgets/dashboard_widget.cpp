@@ -70,7 +70,7 @@ QWidget *DashboardWidget::createCard(const QString &titleText, const QString &un
     QFrame *card = new QFrame();
     card->setFrameShape(QFrame::StyledPanel);
     card->setStyleSheet(
-        QString("QFrame { background: %1; border-radius: 8px; padding: 6px; }").arg(theme::PANEL)
+        QString("QFrame { background: %1; border-radius: 8px; padding: 6px; }").arg(theme::color(theme::PANEL))
     );
     card->setMinimumHeight(150);  // 最小高度（FS_KPI 放大到 34 后需要更高）
     card->setMinimumWidth(240);   // 最小宽度
@@ -169,7 +169,7 @@ void DashboardWidget::setupUi()
         QFrame *frame = new QFrame();
         frame->setFrameShape(QFrame::StyledPanel);
         frame->setStyleSheet(
-            QString("QFrame { background: %1; border-radius: 6px; padding: 12px; }").arg(theme::PANEL));
+            QString("QFrame { background: %1; border-radius: 6px; padding: 12px; }").arg(theme::color(theme::PANEL)));
         frame->setMinimumHeight(60);
         QHBoxLayout *h = new QHBoxLayout(frame);
         h->setContentsMargins(14, 6, 14, 6);
@@ -204,7 +204,7 @@ void DashboardWidget::setupUi()
     classStatsScroll_->setWidgetResizable(true);  // 启用组件大小调整
     classStatsScroll_->setFrameShape(QFrame::StyledPanel);
     classStatsScroll_->setStyleSheet(
-        QString("QScrollArea { background: %1; border-radius: 6px; border: 1px solid %2; }").arg(theme::PANEL, theme::BORDER));
+        QString("QScrollArea { background: %1; border-radius: 6px; border: 1px solid %2; }").arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
     classStatsScroll_->setMinimumHeight(160);  // 最小高度
 
     // 创建滚动内容组件
@@ -380,7 +380,7 @@ void DashboardWidget::refreshStats()
             // 类别名称标签：统计键是英文 class_name，展示统一走中文映射
             QLabel *nameLbl = new QLabel(alarm_labels::classNameZh(pair.first));
             nameLbl->setStyleSheet(theme::text(theme::TEXT, theme::FS_HINT));
-            nameLbl->setFixedWidth(140);
+            nameLbl->setMinimumWidth(160);   // 最长中文类别名 6 字 × 21px，24px 继承时也不截
             h->addWidget(nameLbl);
 
             // 文本进度条（使用█字符）

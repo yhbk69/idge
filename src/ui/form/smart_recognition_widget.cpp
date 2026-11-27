@@ -285,7 +285,7 @@ SmartRecognitionWidget::SmartRecognitionWidget(const std::string& workspace,
                                                QWidget* parent)
     : QWidget(parent), workspace_(workspace) {
     setObjectName(QStringLiteral("smartRecognitionPage"));
-    setStyleSheet(QStringLiteral("#smartRecognitionPage { background:%1; }").arg(theme::BG));
+    setStyleSheet(QStringLiteral("#smartRecognitionPage { background:%1; }").arg(theme::color(theme::BG)));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 40, 40, 40);
@@ -346,7 +346,8 @@ QWidget* SmartRecognitionWidget::createLargeButton(const QString& title, const Q
         "QFrame#smartRecognitionCard:hover { border-color: %3; }"
         "QFrame#smartRecognitionCard[pressed=\"true\"] { background: %4; border-color: %3; }"
         "QFrame#smartRecognitionCard QLabel { background: transparent; border: none; border-radius: 0; }")
-        .arg(theme::PANEL, theme::BORDER, enabled ? accent : theme::BORDER, theme::HOVER));
+        .arg(theme::color(theme::PANEL), theme::color(theme::BORDER),
+             theme::color(enabled ? accent : theme::BORDER), theme::color(theme::HOVER)));
 
     auto* layout = new QVBoxLayout(btn);
     layout->setContentsMargins(36, 30, 36, 30);
@@ -438,7 +439,7 @@ void SmartRecognitionWidget::showOcrPhotoDialog() {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("OCR 识别 - 拍照"));
     dialog.resize(960, 720);
-    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
 
     auto* root = new QVBoxLayout(&dialog);
     root->setContentsMargins(0, 0, 0, 0);
@@ -510,8 +511,8 @@ void SmartRecognitionWidget::showOcrPhotoDialog() {
         auto* confirmButtons = new QHBoxLayout;
         auto* cancel = new QPushButton(QStringLiteral("取消"), &confirm);
         auto* accept = new QPushButton(QStringLiteral("确认"), &confirm);
-        cancel->setMinimumHeight(46);
-        accept->setMinimumHeight(46);
+        cancel->setMinimumHeight(theme::TOUCH_MAIN_H);
+        accept->setMinimumHeight(theme::TOUCH_MAIN_H);
         // 口径：确认在左、取消在右（与 QMessageBox/QDialogButtonBox 实测出来的排位一致）
         confirmButtons->addStretch();
         confirmButtons->addWidget(accept);
@@ -568,7 +569,7 @@ void SmartRecognitionWidget::showOcrRegionDialog(const QString& imagePath) {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("OCR 识别 - 选择区域"));
     dialog.resize(960, 700);
-    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
 
     auto* root = new QVBoxLayout(&dialog);
     root->setContentsMargins(20, 20, 20, 20);
@@ -581,7 +582,7 @@ void SmartRecognitionWidget::showOcrRegionDialog(const QString& imagePath) {
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setStyleSheet(QString("background:%1; border:1px solid %2;")
-                            .arg(theme::FIELD, theme::BORDER));
+                            .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
 
     scene->addPixmap(pixmap);
     scene->setSceneRect(0, 0, image.width(), image.height());
@@ -603,20 +604,20 @@ void SmartRecognitionWidget::showOcrRegionDialog(const QString& imagePath) {
     auto* backBtn = new QPushButton(QStringLiteral("重新拍照"), &dialog);
     auto* confirmBtn = new QPushButton(QStringLiteral("确认识别"), &dialog);
 
-    backBtn->setMinimumHeight(46);
-    confirmBtn->setMinimumHeight(46);
+    backBtn->setMinimumHeight(theme::TOUCH_MAIN_H);
+    confirmBtn->setMinimumHeight(theme::TOUCH_MAIN_H);
     backBtn->setStyleSheet(QString(
         "QPushButton { background:%1; color:%2; border:none; border-radius:12px; padding:8px 24px; font-size:%3px; font-weight:600; }"
         "QPushButton:hover { background:%4; } QPushButton:pressed { background:%5; }")
-        .arg(theme::HOVER, theme::TEXT)
+        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
         .arg(theme::FS_CARD)
-        .arg(theme::BORDER, theme::PANEL));
+        .arg(theme::color(theme::BORDER), theme::color(theme::PANEL)));
     confirmBtn->setStyleSheet(QString(
         "QPushButton { background:%1; color:%2; border:none; border-radius:12px; padding:8px 32px; font-size:%3px; font-weight:700; }"
         "QPushButton:hover { background:%4; } QPushButton:pressed { background:%5; }")
-        .arg(theme::ACCENT, theme::BG)
+        .arg(theme::color(theme::ACCENT), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SKY, theme::SKY_PRESSED));
+        .arg(theme::color(theme::SKY), theme::color(theme::SKY_PRESSED)));
 
     buttons->addWidget(backBtn);
     buttons->addStretch();
@@ -677,7 +678,7 @@ void SmartRecognitionWidget::showOcrResultDialog(const QStringList& texts) {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("OCR 识别结果"));
     dialog.resize(600, 500);
-    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::BG));
+    dialog.setStyleSheet(QStringLiteral("QDialog { background:%1; }").arg(theme::color(theme::BG)));
 
     auto* root = new QVBoxLayout(&dialog);
     root->setContentsMargins(20, 20, 20, 20);
@@ -687,7 +688,7 @@ void SmartRecognitionWidget::showOcrResultDialog(const QStringList& texts) {
     auto* scrollArea = new QScrollArea(&dialog);
     scrollArea->setWidgetResizable(true);
     scrollArea->setStyleSheet(QString("QScrollArea { background:%1; border:1px solid %2; border-radius:8px; }")
-                                  .arg(theme::FIELD, theme::BORDER));
+                                  .arg(theme::color(theme::FIELD), theme::color(theme::BORDER)));
 
     auto* contentWidget = new QWidget;
     auto* contentLayout = new QVBoxLayout(contentWidget);
@@ -697,7 +698,7 @@ void SmartRecognitionWidget::showOcrResultDialog(const QStringList& texts) {
     contentLayout->addWidget(resultLabel);
     contentLayout->addStretch();
     contentWidget->setStyleSheet(QString("QWidget { background:%1; border:1px solid %2; border-radius:8px; }")
-                                     .arg(theme::PANEL, theme::BORDER));
+                                     .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
     scrollArea->setWidget(contentWidget);
     root->addWidget(scrollArea, 1);
     // 这个对话框是按需 new 的，frmMain 构造末尾那次全量扫描扫不到它，得单独挂。
@@ -711,13 +712,13 @@ void SmartRecognitionWidget::showOcrResultDialog(const QStringList& texts) {
     // 默认文案是 QPlatformTheme 给的英文 "OK"（项目带的 .qm 那个上下文没译，实测），
     // 这里不写就露出一颗英文按钮。
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("确定"));
-    buttons->button(QDialogButtonBox::Ok)->setMinimumHeight(46);
+    buttons->button(QDialogButtonBox::Ok)->setMinimumHeight(theme::TOUCH_MAIN_H);
     buttons->button(QDialogButtonBox::Ok)->setStyleSheet(QString(
         "QPushButton { background:%1; color:%2; border:none; border-radius:12px; padding:0 24px; font-size:%3px; font-weight:700; }"
         "QPushButton:hover { background:%4; } QPushButton:pressed { background:%5; }")
-        .arg(theme::ACCENT, theme::BG)
+        .arg(theme::color(theme::ACCENT), theme::color(theme::BG))
         .arg(theme::FS_CARD)
-        .arg(theme::SKY, theme::SKY_PRESSED));
+        .arg(theme::color(theme::SKY), theme::color(theme::SKY_PRESSED)));
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 

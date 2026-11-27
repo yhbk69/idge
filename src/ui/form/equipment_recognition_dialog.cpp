@@ -94,7 +94,7 @@ void EquipmentRecognitionDialog::setupUi() {
                                           : QStringLiteral("设备注销识别结果"));
     resize(1400, 900);
     setMinimumSize(1000, 700);
-    setStyleSheet(QString("QDialog { background: %1; color: %2; }").arg(theme::BG, theme::TEXT));
+    setStyleSheet(QString("QDialog { background: %1; color: %2; }").arg(theme::color(theme::BG), theme::color(theme::TEXT)));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(24, 24, 24, 24);
@@ -103,7 +103,7 @@ void EquipmentRecognitionDialog::setupUi() {
     auto* header = new QHBoxLayout;
     status_label_ = new QLabel(QStringLiteral("正在识别..."), this);
     status_label_->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
-                                     .arg(theme::ACCENT)
+                                     .arg(theme::color(theme::ACCENT))
                                      .arg(theme::FS_CARD));
     header->addWidget(status_label_);
     header->addSpacing(24);
@@ -203,7 +203,7 @@ void EquipmentRecognitionDialog::onRecognitionFinished(const EquipmentTaskResult
     renderResults();
     status_label_->setText(QStringLiteral("识别完成"));
     status_label_->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
-                                     .arg(theme::SUCCESS)
+                                     .arg(theme::color(theme::SUCCESS))
                                      .arg(theme::FS_CARD));
     total_label_->setText(QStringLiteral("标签总数\n%1").arg(countsText(result_.total_counts)));
     progress_->setVisible(false);
@@ -234,7 +234,7 @@ void EquipmentRecognitionDialog::renderResults() {
         image->setMinimumSize(0, 320);
         image->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         image->setAlignment(Qt::AlignCenter);
-        image->setStyleSheet(QString("background:%1; border:1px solid %2;").arg(theme::FIELD, theme::HOVER));
+        image->setStyleSheet(QString("background:%1; border:1px solid %2;").arg(theme::color(theme::FIELD), theme::color(theme::HOVER)));
         const QPixmap pixmap = loadPixmapSafe(path);
         if (!pixmap.isNull())
             image->setPixmap(pixmap.scaled(760, 320, Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -245,7 +245,7 @@ void EquipmentRecognitionDialog::renderResults() {
         auto* counts = new QLabel(countsText(photo.counts), table_);
         counts->setAlignment(Qt::AlignCenter);
         counts->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
-                                  .arg(theme::TEXT)
+                                  .arg(theme::color(theme::TEXT))
                                   .arg(theme::FS_CARD));
         counts->setMinimumWidth(220);
         table_->setCellWidget(row, 1, counts);

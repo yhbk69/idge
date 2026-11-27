@@ -12,6 +12,8 @@
 
 #include "fence_canvas.h"
 
+#include "theme.h"
+
 #include "fence_palette.h"   // 与视频叠加层/截图同一套配色
 
 #include <QBrush>
@@ -545,13 +547,14 @@ void FenceCanvas::paintEvent(QPaintEvent *)
     painter.setRenderHint(QPainter::Antialiasing);
     const QRect canvas = contentRect();
 
-    // 黑边打底，背景等比居中：画面比例与监控页一致，换算基准是 contentRect。
-    painter.fillRect(rect(), QColor(16, 20, 28));
+    // 打底色走 FIELD 令牌：暗色仍是深底（与视频黑边观感一致），亮色换成浅底，
+    // 消除"没有视频时整块黑区"。有画面帧时它只是被等比居中画面压住的边带。
+    painter.fillRect(rect(), QColor(theme::color(theme::FIELD)));
     if (!background_.isNull()) {
         painter.drawImage(canvas, background_.scaled(canvas.size(), Qt::KeepAspectRatio,
                                                      Qt::SmoothTransformation));
     } else {
-        painter.setPen(QColor(255, 255, 255, 120));
+        painter.setPen(QColor(theme::color(theme::TEXT_MUTED)));
         painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("等待视频画面…"));
     }
 

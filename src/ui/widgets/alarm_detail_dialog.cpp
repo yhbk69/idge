@@ -112,7 +112,7 @@ AlarmDetailDialog::~AlarmDetailDialog()
 void AlarmDetailDialog::setupUi()
 {
     setWindowTitle("报警详情");
-    setStyleSheet(QString("background: %1; color: %2;").arg(theme::PANEL, theme::TEXT));
+    setStyleSheet(QString("background: %1; color: %2;").arg(theme::color(theme::PANEL), theme::color(theme::TEXT)));
 
     // 尺寸按"父窗所在那块屏"取，不按 primaryScreen：调试机上 primary 是外接屏，
     // 而岗位用的 DSI 触摸屏才是这块对话框真正要填满的那块。
@@ -144,7 +144,7 @@ void AlarmDetailDialog::setupUi()
     imageLabel_->setMinimumSize(360, 220);
     imageLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     imageLabel_->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 4px;")
-                                   .arg(theme::BG, theme::BORDER));
+                                   .arg(theme::color(theme::BG), theme::color(theme::BORDER)));
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setText("无截图");
     mediaCol->addWidget(imageLabel_, 3);
@@ -280,7 +280,7 @@ void AlarmDetailDialog::setupUi()
         btnFalse->setStyleSheet(
             QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
                     "QPushButton:hover { background: %2; }")
-                .arg(theme::TEXT, theme::DANGER)
+                .arg(theme::color(theme::TEXT), theme::color(theme::DANGER))
                 .arg(theme::FS_BODY));
         connect(btnFalse, &QPushButton::clicked, this, &AlarmDetailDialog::onMarkFalsePositive);
         btnLay->addWidget(btnFalse);
@@ -290,7 +290,7 @@ void AlarmDetailDialog::setupUi()
         btnNormal->setStyleSheet(
             QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
                     "QPushButton:hover { background: %2; }")
-                .arg(theme::TEXT, theme::SUCCESS)
+                .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
                 .arg(theme::FS_BODY));
         connect(btnNormal, &QPushButton::clicked, this, &AlarmDetailDialog::onMarkNormal);
         btnLay->addWidget(btnNormal);
@@ -300,7 +300,7 @@ void AlarmDetailDialog::setupUi()
         btnDispose->setStyleSheet(
             QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
                     "QPushButton:hover { background: %2; }")
-                .arg(theme::TEXT, theme::INFO)
+                .arg(theme::color(theme::TEXT), theme::color(theme::INFO))
                 .arg(theme::FS_BODY));
         connect(btnDispose, &QPushButton::clicked, this, &AlarmDetailDialog::onSubmitDispose);
         btnLay->addWidget(btnDispose);
@@ -313,7 +313,7 @@ void AlarmDetailDialog::setupUi()
     btnCancel->setStyleSheet(
         QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
                 "QPushButton:hover { background: %2; }")
-            .arg(theme::TEXT, theme::HOVER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::HOVER))
             .arg(theme::FS_BODY));
     connect(btnCancel, &QPushButton::clicked, this, &QDialog::reject);
     btnLay->addWidget(btnCancel);
@@ -407,7 +407,7 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
 
     videoPoster_ = new QWidget(videoPane_);
     videoPoster_->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 4px;")
-                                    .arg(theme::BG, theme::BORDER));
+                                    .arg(theme::color(theme::BG), theme::color(theme::BORDER)));
     QVBoxLayout *posterLay = new QVBoxLayout(videoPoster_);
     posterLay->setContentsMargins(1, 1, 1, 1);
     posterLay->setSpacing(4);
@@ -542,32 +542,15 @@ void AlarmDetailDialog::resizeEvent(QResizeEvent *event)
     rescaleScreenshot();
 }
 
-// 「确认误报」：唯一的二次确认。三点注意：
-//   1) parent 传 nullptr + WindowStaysOnTopHint：确认框要压在本详情框之上，
-//      否则岗位上点不到（两层模态的老坑，见 construction_detail_dialog.h 文件头）；
-//   2) localizeMessageBoxButtons：板上的 qt_zh_CN.qm 没译 QPlatformTheme 上下文，
-//      标准按钮默认是英文 Yes/No/Cancel。全局 QEvent::Show 过滤器本来也会兜这一层
-//      （qthelper 的 installMessageBoxTextFilter），这里显式再调一次是"在 show 之前
-//      就把文案定稿"，adjustSize() 才能量到中文宽度，也让读代码的人不用去找过滤器。
-//   3) 居中按"本框所在屏"算，不是 primaryScreen——调试机上 primary 是外接屏。
+// 「确认误报」：唯一的二次确认。改用 QtHelper::askConfirm() 的大按钮框：
+//   - 系统 QMessageBox 的按钮是窗口管理器画的，实测 24~28px，戴手套按不准；
+//   - 询问框置顶 + 按本详情框所在屏居中（双屏调试机上 primary 是外接无触摸屏）；
+//   - 默认落在"取消"，避免查看报警时误把有效报警标成误报。
 void AlarmDetailDialog::onMarkFalsePositive()
 {
-    QMessageBox box(QMessageBox::Question, tr("确认误报"), tr("确定将此报警标记为误报？\n标记后状态将变为误报。"),
-                    QMessageBox::Ok | QMessageBox::Cancel, nullptr);
-    box.setWindowFlags(box.windowFlags() | Qt::WindowStaysOnTopHint);
-    QtHelper::localizeMessageBoxButtons(&box);
-    box.adjustSize();
-
-    // 按"本对话框所在屏"居中，不是 primaryScreen：双屏调试机上 primary 是外接屏，
-    // 这个确认框会整块弹到没有触摸的那台显示器上，岗位上按不到。与 frmMain::systemExit 同一条口径。
-    if (QScreen *screen = QGuiApplication::screenAt(geometry().center())) {
-        QRect scr = screen->availableGeometry();
-        box.move(scr.center() - box.rect().center());
-    }
-    box.raise();
-    box.activateWindow();
-
-    if (box.exec() == QMessageBox::Ok) {
+    if (QtHelper::askConfirm(this, tr("确认误报"),
+                             tr("确定将此报警标记为误报？\n标记后状态将变为误报。"), true)
+        == QMessageBox::Ok) {
         emit alarmMarkedFalsePositive(alarm_.id);
         accept();
     }
@@ -658,7 +641,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
         // P0/P2：点选区从 20px 抬到 36px，戴手套时不必瞄准文字本身。
         rb->setStyleSheet(QString("QRadioButton { color: %1; font-size:%2px; }"
                                   "QRadioButton::indicator { width:36px; height:36px; }")
-                              .arg(theme::TEXT)
+                              .arg(theme::color(theme::TEXT))
                               .arg(theme::FS_BODY));
         rb->setProperty("optionId", one.id);
         disposeGroup_->addButton(rb, one.id);
@@ -678,7 +661,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     disposeRemark_->setStyleSheet(
         QString("QLineEdit { color: %1; background: %2; border: 1px solid %3;"
                 " border-radius: 4px; padding: 6px 10px; font-size:%4px; }")
-            .arg(theme::TEXT, theme::FIELD, theme::BORDER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::FIELD), theme::color(theme::BORDER))
             .arg(theme::FS_BODY));
     remarkLay->addWidget(disposeRemark_, 1);
     form->addLayout(remarkLay);
@@ -712,7 +695,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     snapButton_->setStyleSheet(
         QString("QPushButton { color: %1; background: %2; border-radius: 4px;"
                 " padding: 8px 18px; font-size:%3px; }QPushButton:hover { background: %2; }")
-            .arg(theme::TEXT, theme::BTN_SECONDARY)
+            .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY))
             .arg(theme::FS_BODY));
     connect(snapButton_, &QPushButton::clicked, this, &AlarmDetailDialog::onTakeDisposePhoto);
     photoLay->addWidget(snapButton_);
@@ -722,7 +705,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     clearButton->setStyleSheet(
         QString("QPushButton { color: %1; background: %2; border-radius: 4px;"
                 " padding: 8px 18px; font-size:%3px; }QPushButton:hover { background: %2; }")
-            .arg(theme::TEXT, theme::HOVER)
+            .arg(theme::color(theme::TEXT), theme::color(theme::HOVER))
             .arg(theme::FS_BODY));
     // 清掉的是"本框现拍、还没提交"的那些，所以删文件是安全的：库里这条还是 pending。
     connect(clearButton, &QPushButton::clicked, this, [this]() {

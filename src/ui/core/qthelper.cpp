@@ -45,6 +45,9 @@
 #include <QHeaderView>
 #include <QTabBar>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QFontMetrics>
+#include <QScreen>
 #include <QDialog>
 #include <QLabel>
 #include <QLayout>
@@ -59,14 +62,14 @@
 
 namespace {
 
-// qthelper.cpp 会被若干不链接 theme.cpp 的离线测试目标单独编译（如 test_fence_canvas）。
-// TouchConfirmDialog 不能调用 theme::text()/mainButton() 这类定义在 theme.cpp 的外部符号，
-// 否则这些目标链接时报 undefined reference。这里只取 theme.h 里的 constexpr 色值/尺寸，
-// 自己拼出等价 QSS，保持视觉一致且不新增链接依赖。
-static QString touchText(const char *color, int px, bool bold = false)
+// 历史上 qthelper.cpp 会被不链接 theme.cpp 的离线目标单独编译，所以这里自己拼 QSS。
+// 2026-11-27 起主题切换要求确认框/弹窗也跟着换肤，这里改为调 theme::color()；
+// 对应地把 src/ui/core/theme.cpp 加进 test_fence_canvas 的源文件表（见 CMakeLists.txt），
+// 避免再出现 undefined reference。尺寸仍取 theme.h 的 constexpr，不引入额外依赖。
+static QString touchText(const char *c, int px, bool bold = false)
 {
     return QString("color:%1;font-size:%2px;%3")
-        .arg(color)
+        .arg(theme::color(c))
         .arg(px)
         .arg(bold ? QStringLiteral("font-weight:bold;") : QString());
 }
@@ -77,9 +80,9 @@ static QString touchButton(const char *bg)
                "QPushButton{color:%1;background:%2;border-radius:4px;"
                "min-height:%3px;padding:8px 14px;border:1px solid %4;}"
                "QPushButton:pressed{background:%2;border:2px solid %5;}")
-        .arg(theme::TEXT, bg)
+        .arg(theme::color(theme::TEXT), theme::color(bg))
         .arg(theme::TOUCH_PRIMARY_MIN_H)
-        .arg(theme::BORDER, theme::ACCENT);
+        .arg(theme::color(theme::BORDER), theme::color(theme::ACCENT));
 }
 
 // P0 工地触屏批次：全局二次确认框。QMessageBox 的按钮尺寸由窗口管理器画，
@@ -96,7 +99,7 @@ public:
         setModal(true);
         setMinimumWidth(880);
         setStyleSheet(QString("QDialog{background:%1;color:%2;}")
-                          .arg(theme::PANEL, theme::TEXT));
+                          .arg(theme::color(theme::PANEL), theme::color(theme::TEXT)));
 
         auto *root = new QVBoxLayout(this);
         root->setContentsMargins(28, 24, 28, 24);
@@ -125,6 +128,19 @@ public:
         connect(ok, &QPushButton::clicked, this, &QDialog::accept);
         (defaultCancel ? cancel : ok)->setDefault(true);
         root->addLayout(actions);
+
+        // 必须按"触发它的那块屏"居中，而不是 primaryScreen。
+        // 调试机上 primary 是外接 HDMI 屏（没有触摸屏），一旦确认框弹过去，
+        // 岗位上的人既按不到按钮也按不到标题栏 ×——等于把流程锁死。
+        // 无 parent 时退回当前激活窗口；再没有才用主屏。
+        setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
+        adjustSize();
+        QWidget *anchor = parent ? parent : qApp->activeWindow();
+        if (anchor) {
+            move(anchor->geometry().center() - rect().center());
+        } else if (QScreen *screen = QGuiApplication::primaryScreen()) {
+            move(screen->availableGeometry().center() - rect().center());
+        }
     }
 };
 
@@ -148,9 +164,11 @@ bool QtHelper::useRatio = true;
 // 【只调四个档，其余留默认】
 // 逐个说清为什么是这四个、以及为什么没有第五个：
 //   DragStartDistance —— 单位是**米**（头文件注释 "qreal [m]"），本 X server 的
-//     resolution 实测 96x96 dpi，所以 0.005m ≈ 19px ≈ 半行(56px 档)。
-//     这是 tap（点行/点钮）与 drag（划走）的唯一分界：调小会把手指按下时几像素的
+//     resolution 实测 96x96 dpi，所以 0.007m ≈ 26px ≈ 半行(80px 档)。
+//     这是 tap（点行/点钮）与 drag（划走）的唯一分界：调小会把戴手套按下时的
 //     抖动判成滚动 → "点了没反应，画面还溜走了"；调大要划很远才开始动，手感像黏住。
+//     2026-11-27 手套批次从 0.005 抬到 0.007：手套指肚接触面积大、落点抖动更明显，
+//     19px 的门槛会吃掉一部分正常点按。
 //   AxisLockThreshold —— "atan(|min(dx,dy)|/|max(dx,dy)|)"，与头文件口径一致。
 //     从默认 0.5 抬到 0.6：偏纵向（本仓的可滚动区基本都是纵向列表），
 //     划得稍微斜一点也锁在纵轴上，不锁的话斜着划会顺带把横向也推走。
@@ -169,7 +187,7 @@ bool QtHelper::useRatio = true;
 static QScrollerProperties touchScrollerProps()
 {
     QScrollerProperties props;
-    props.setScrollMetric(QScrollerProperties::DragStartDistance, 0.005);   // ≈19px @96dpi
+    props.setScrollMetric(QScrollerProperties::DragStartDistance, 0.007);   // ≈26px @96dpi
     props.setScrollMetric(QScrollerProperties::AxisLockThreshold, 0.6);
     props.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,
                           QScrollerProperties::OvershootAlwaysOff);
@@ -295,6 +313,121 @@ void QtHelper::dumpTouchGeometry(QWidget *root)
         }
         }
     }
+}
+
+void QtHelper::dumpTextTruncation(QWidget *root)
+{
+    if (!root) return;
+
+    // 与命中区探针同一口径：只看当前可见的件，顶层窗口全扫（按需 new 的对话框
+    // 不少是无父顶层窗）。fontMetrics 用的是控件自己的字体，内联 QSS 写死的字号
+    // 也能算准；contentsRect 已扣掉 QSS padding，不用自己再减 14px。
+    auto dumpOne = [](QWidget *w, const QString &text, int reserved) {
+        if (text.isEmpty() || !w->isVisible()) return;
+        const QRect r = w->contentsRect();
+        const int avail = r.width() - reserved;
+        if (avail <= 0) return;
+        const QFontMetrics fm(w->font());
+        const int need = fm.horizontalAdvance(text);
+        if (need <= avail + 1) return;
+        const QString cls = QString::fromLatin1(w->metaObject()->className());
+        const QString id = w->objectName().isEmpty() ? text.left(12) : w->objectName();
+        qInfo().noquote() << QStringLiteral("[TEXT] %1|%2|need=%3px|avail=%4px|%5")
+                                 .arg(cls, id)
+                                 .arg(need)
+                                 .arg(avail)
+                                 .arg(text.left(40));
+    };
+
+    QList<QWidget *> tops;
+    tops << root;
+    for (QWidget *top : QApplication::topLevelWidgets())
+        if (top != root && top->isVisible()) tops << top;
+
+    for (QWidget *top : tops) {
+        if (!top->isVisible()) continue;
+        const QList<QWidget *> all = top->findChildren<QWidget *>();
+        for (QWidget *w : all) {
+            if (!w->isVisible()) continue;
+            if (auto *label = qobject_cast<QLabel *>(w)) {
+                if (!label->wordWrap()) dumpOne(w, label->text(), 0);
+            } else if (auto *button = qobject_cast<QAbstractButton *>(w)) {
+                QString text = button->text();
+                text.remove(QLatin1Char('&'));   // 助记符不占宽
+                dumpOne(w, text, 0);
+            } else if (auto *combo = qobject_cast<QComboBox *>(w)) {
+                // 右侧 44px 是 QComboBox::drop-down 的视觉宽度，文字实际可用区要扣掉。
+                dumpOne(w, combo->currentText(), 44);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 运行期主题换肤
+// ============================================================================
+void QtHelper::rethemeWidgets(QWidget *root)
+{
+    const int currentMode = static_cast<int>(theme::mode());
+    auto applyTo = [currentMode](QWidget *w) {
+        if (!w) return;
+        if (w->property("idgeThemeApplied").toBool()
+            && w->property("idgeThemeMode").toInt() == currentMode) {
+            return;
+        }
+        const QString inlineStyle = w->styleSheet();
+        if (!inlineStyle.isEmpty()) {
+            w->setStyleSheet(theme::normalizeStyleSheet(inlineStyle));
+        }
+        w->setProperty("idgeThemeMode", currentMode);
+        w->setProperty("idgeThemeApplied", true);
+    };
+
+    if (!root) {
+        for (QWidget *top : QApplication::topLevelWidgets()) {
+            applyTo(top);
+            for (QWidget *child : top->findChildren<QWidget *>())
+                applyTo(child);
+        }
+        return;
+    }
+    applyTo(root);
+    for (QWidget *child : root->findChildren<QWidget *>())
+        applyTo(child);
+}
+
+namespace {
+
+// 按需 new 的对话框（报警详情、识别结果、OCR 选区等）在切主题之后才第一次 Show，
+// 构造时拿到的还是旧主题色。Show 上补一次子树归一化，属性保证只做一遍。
+class ThemeShowFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Show) {
+            if (QWidget *w = qobject_cast<QWidget *>(watched)) {
+                if (!w->property("idgeThemeApplied").toBool()
+                    || w->property("idgeThemeMode").toInt() != static_cast<int>(theme::mode())) {
+                    QtHelper::rethemeWidgets(w);
+                }
+            }
+        }
+        return false;
+    }
+};
+
+}  // namespace
+
+void QtHelper::installThemeFilter()
+{
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    qApp->installEventFilter(new ThemeShowFilter(qApp));
 }
 
 // ============================================================================

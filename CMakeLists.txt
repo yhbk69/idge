@@ -1054,6 +1054,7 @@ add_executable(test_fence_canvas
     src/ui/widgets/fence_canvas.cpp
     src/ui/widgets/fence_manage_widget.cpp
     src/ui/core/qthelper.cpp
+    src/ui/core/theme.cpp
     src/biz/geofence/fence_overlay.cpp
     src/biz/geofence/fence_manager.cpp
     src/biz/geofence/fence_checker.cpp
@@ -1373,6 +1374,7 @@ target_link_libraries(test_net_route
 add_executable(geofence_shots
     tools/geofence_shots/main.cpp
     src/ui/widgets/fence_canvas.cpp
+    src/ui/core/theme.cpp   # 画布底色/文字色走 theme::color()，不链它就是 undefined reference
     src/biz/geofence/fence_overlay.cpp
     src/biz/geofence/fence_manager.cpp
     src/biz/geofence/fence_checker.cpp

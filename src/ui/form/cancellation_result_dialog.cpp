@@ -32,7 +32,7 @@ QWidget* imageCell(const std::string& path, QWidget* parent) {
     auto* label = new QLabel(parent);
     label->setFixedSize(240, 190);
     label->setAlignment(Qt::AlignCenter);
-    label->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 8px;").arg(theme::FIELD, theme::HOVER));
+    label->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 8px;").arg(theme::color(theme::FIELD), theme::color(theme::HOVER)));
     const QPixmap pixmap = loadPixmapSafe(QString::fromUtf8(path.c_str()));
     if (!pixmap.isNull())
         label->setPixmap(pixmap.scaled(label->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
@@ -99,7 +99,7 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
     auto* header = new QHBoxLayout;
     status_ = new QLabel(QStringLiteral("\u6b63\u5728\u8bc6\u522b\u4e2d..."), this);
     status_->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: 600;")
-                               .arg(theme::ACCENT)
+                               .arg(theme::color(theme::ACCENT))
                                .arg(theme::FS_CARD));
     header->addWidget(status_);
     header->addSpacing(20);
@@ -187,7 +187,7 @@ void CancellationResultDialog::onRecognitionFinished(const CancellationProcessRe
     loading_->setVisible(false);
     status_->setText(QStringLiteral("\u8bc6\u522b\u5b8c\u6210"));
     status_->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: 600;")
-                               .arg(theme::SUCCESS)
+                               .arg(theme::color(theme::SUCCESS))
                                .arg(theme::FS_CARD));
     table_->setEnabled(true);
     count_->setEnabled(true);

@@ -74,7 +74,7 @@ void VideoAlarmWidget::setupUi()
     // 按钮像素就会从面板的透明区里透出来（2026-11-17 现场截图）。类型选择器
     // 只命中自己，不会沿对象树压住子件。
     setAttribute(Qt::WA_StyledBackground, true);
-    setStyleSheet(QStringLiteral("VideoAlarmWidget { background: %1; }").arg(theme::BG));
+    setStyleSheet(QStringLiteral("VideoAlarmWidget { background: %1; }").arg(theme::color(theme::BG)));
 
     QVBoxLayout *mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(0, 0, 0, 0);
@@ -83,14 +83,14 @@ void VideoAlarmWidget::setupUi()
     // 标题：明确是"待办"而不是历史流水，处置完会自动从这里消失。
     QLabel *title = new QLabel(QStringLiteral("未处理报警"));
     title->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: bold; padding: 8px 12px; background: %3;")
-                             .arg(theme::TEXT).arg(theme::FS_BODY).arg(theme::PANEL));
+                             .arg(theme::color(theme::TEXT)).arg(theme::FS_BODY).arg(theme::color(theme::PANEL)));
     mainLayout->addWidget(title);
 
     // 滚动区域
     scrollArea_ = new QScrollArea();
     scrollArea_->setWidgetResizable(true);
     scrollArea_->setFrameShape(QFrame::NoFrame);
-    scrollArea_->setStyleSheet(QString("QScrollArea { background: %1; border: none; }").arg(theme::BG));
+    scrollArea_->setStyleSheet(QString("QScrollArea { background: %1; border: none; }").arg(theme::color(theme::BG)));
 
     contentWidget_ = new QWidget();
     contentWidget_->setObjectName("alarmContent");
@@ -102,7 +102,7 @@ void VideoAlarmWidget::setupUi()
     // 标签因此变成一块块不透明矩形（残影就卡在这些矩形之外）。所以这里只给容器
     // 自己刷底，且用类型选择器。
     contentWidget_->setStyleSheet(
-        QStringLiteral("QWidget#alarmContent { background: %1; }").arg(theme::BG));
+        QStringLiteral("QWidget#alarmContent { background: %1; }").arg(theme::color(theme::BG)));
     contentLayout_ = new QVBoxLayout(contentWidget_);
     contentLayout_->setContentsMargins(8, 8, 8, 8);
     contentLayout_->setSpacing(8);
@@ -117,7 +117,7 @@ void VideoAlarmWidget::setupUi()
     emptyLabel_->setAlignment(Qt::AlignCenter);
     emptyLabel_->setWordWrap(true);
     emptyLabel_->setStyleSheet(QString("color: %1; font-size:%2px; padding: 24px;")
-                                   .arg(theme::TEXT_MUTED)
+                                   .arg(theme::color(theme::TEXT_MUTED))
                                    .arg(theme::FS_BODY));
     emptyLabel_->hide();
     mainLayout->addWidget(emptyLabel_, 1);
