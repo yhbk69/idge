@@ -246,11 +246,9 @@ void frmVideoWindow::ensureOnvifService()
 {
     if (onvifService_) return;
     OnvifConfig onvif;
-    QString error;
-    if (!OnvifConfig::load(RuntimePaths::configFile(), &onvif, &error)) {
-        qWarning() << "ONVIF disabled:" << error;
-        return;
-    }
+    QString note;
+    OnvifConfig::load(RuntimePaths::configFile(), &onvif, &note);
+    if (!note.isEmpty()) qInfo() << "ONVIF:" << note;
     onvifThread_ = new QThread(this);
     onvifService_ = new OnvifService;
     onvifService_->setCredentials(onvif.username, onvif.password);
