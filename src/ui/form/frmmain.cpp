@@ -1224,29 +1224,45 @@ bool frmMain::initRollCallService()
 }
 
 // 盘点模型清单解析（启动 init 与模型库变更 reload 共用的单一口径）：
-//   - 基础槽：yolo11n-ppe（人员/PPE 检测，coco 权重已删除后的盘点主力）；
+//   - 基础槽：ppe 模型（人员/PPE 检测，coco 权重已删除后的盘点主力）；
 //   - fire 槽：库内 id 含 "fire" 的模型（导入明火 .rknn 即自动生效），未入库则跳过；
-//   - tools 槽：库内 id 含 "tools" 的模型（yolo11n-tools，24 类工器具），
+//   - tools 槽：库内 id 含 "tools" 的模型（24 类工器具），
 //     与 fire 同款自动探测：导入即进盘点清单，未入库则跳过。
+//   同名任务有多代权重并存（yolo11n-* / yolo11s-*）时优先新代，缺新代回退旧代。
 // 核分配在服务层：首个模型绑 NPU 核0、其余核1（主检测流水线预算留核2）
 std::vector<EquipmentModelConfig> frmMain::equipmentModelConfigsFromLibrary()
 {
     ModelRegistry &reg = ModelRegistry::instance();
     std::vector<EquipmentModelConfig> models;
-    const QString base_id = QStringLiteral("yolo11n-ppe");
-    if (reg.contains(base_id)) {
+
+    // 不能靠"首匹配"选代次：ids() 按目录名升序，yolo11n-* 恒排在 yolo11s-* 之前。
+    auto prefer_newer = [](const QStringList &ids) -> QString {
+        for (const QString &id : ids)
+            if (id.startsWith(QStringLiteral("yolo11s"), Qt::CaseInsensitive))
+                return id;
+        return ids.isEmpty() ? QString() : ids.first();
+    };
+
+    QStringList base_ids;
+    for (const QString &id : {QStringLiteral("yolo11s-ppe"), QStringLiteral("yolo11n-ppe")}) {
+        if (reg.contains(id)) base_ids.append(id);
+    }
+    const QString base_id = prefer_newer(base_ids);
+    if (!base_id.isEmpty()) {
         models.push_back({"", reg.modelPath(base_id).toStdString(),
                           reg.labelPath(base_id).toStdString()});
     }
-    QString fire_id, tools_id;
+    QStringList fire_ids, tools_ids;
     for (const QString &id : reg.ids()) {
         if (id == base_id)
             continue;
-        if (fire_id.isEmpty() && id.contains("fire", Qt::CaseInsensitive))
-            fire_id = id;
-        else if (tools_id.isEmpty() && id.contains("tools", Qt::CaseInsensitive))
-            tools_id = id;
+        if (id.contains("fire", Qt::CaseInsensitive))
+            fire_ids.append(id);
+        else if (id.contains("tools", Qt::CaseInsensitive))
+            tools_ids.append(id);
     }
+    const QString fire_id = prefer_newer(fire_ids);
+    const QString tools_id = prefer_newer(tools_ids);
     if (!fire_id.isEmpty()) {
         models.push_back({"", reg.modelPath(fire_id).toStdString(),
                           reg.labelPath(fire_id).toStdString()});

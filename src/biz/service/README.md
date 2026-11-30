@@ -46,7 +46,7 @@ processPhotos(task_id, photos, phase)             // phase: 0=登记 1=注销
 saveResult(result)                                // 确认后落库：photo_id 数组下标 → DB rowid 重映射
 ```
 
-`initialize` 为每个模型一次性加载权重到 NPU 并常驻（避免每张照片重复 init 的秒级开销）；构造失败抛 `std::runtime_error`，被捕获后回收已加载实例、整体保持未就绪。模型清单由 `frmMain::initEquipmentService` 经 `ModelRegistry` 解析（当前基础模型 `yolo11n-ppe`；明火/工器具模型按 id 含 `fire`/`tools` 自动探测，入库后自动加入）。
+`initialize` 为每个模型一次性加载权重到 NPU 并常驻（避免每张照片重复 init 的秒级开销）；构造失败抛 `std::runtime_error`，被捕获后回收已加载实例、整体保持未就绪。模型清单由 `frmMain::initEquipmentService` 经 `ModelRegistry` 解析（基础模型优先 `yolo11s-ppe`、缺失回退 `yolo11n-ppe`；明火/工器具按 id 含 `fire`/`tools` 自动探测，多代并存时优先 `yolo11s-*`，入库后自动加入）。
 
 ## 使用方法
 
