@@ -7,7 +7,7 @@
 `src/ui/form` 是 IDGE（RK3588 施工行为监测与分析系统）的**顶层窗体目录**，包含主窗口 `frmMain` 及其挂载的全部页面控件：
 
 - **视频监控页**：4 路视频 2x2 网格实时显示（`frmVideoWindow` + `src/ui/PlayerWidget` + `src/ui/GLVideoWidget`），含单通道全屏放大；围栏只经 FenceOverlay 显示，绘制/编辑统一在「电子围栏」管理页（`src/ui/widgets/fence_manage_widget`）；
-- **调试设置页**（导航文本"调试设置" → `ui->pageSettings`）：`config.json` 的编辑界面（视频通道选流/视频流管理/模型/阈值/报警类别/围栏类别）、WebSocket 地址与连接状态、**Pad 服务端（WS 入站 8900）的开关/端口/路径/设备 ID/媒体地址前缀/同步上限**（「保存并应用」会停服再起服，已连的 Pad 自己重连）、**Pad HTTP 服务端（`/api/` 入站 8899）的开关/端口/正文上限 MB/围栏合成画面/是否暴露取流口令 + 当前路由数与连接数**（同一个「保存并应用」写法：五个 setter → `save()` → `PadHttpServer::stop()` → 按新配置 `start()`；8899 用的是自建 `QTcpServer`，可以重绑，这与 8090 那台进程级一次的 ZLM 静态服务不同）、级联模型 5 槽位配置、通道备注与清空，页底是带颜色分类的运行日志（`textBrowserLog`）。配置控件与日志同在一页，全部内嵌在 `frmmain.cpp` 的 `initDebugPage()`/`initCascadeUi()`，没有独立的"系统设置/帮助"页；
+- **调试设置页**（导航文本"调试设置" → `ui->pageSettings`）：`config.json` 的编辑界面（视频通道选流/视频流管理/模型/阈值/报警类别/围栏类别）、WebSocket 地址与连接状态、**Pad 服务端（WS 入站 8900）的开关/端口/路径/设备 ID/媒体地址前缀/同步上限**（「保存并应用」会停服再起服，已连的 Pad 自己重连）、**Pad HTTP 服务端（`/api/` 入站 8899）的开关/端口/正文上限 MB/围栏合成画面/是否暴露取流口令 + 当前路由数与连接数**（同一个「保存并应用」写法：五个 setter → `save()` → `PadHttpServer::stop()` → 按新配置 `start()`；8899 用的是自建 `QTcpServer`，可以重绑，这与 8090 那台进程级一次的 ZLM 静态服务不同）、每通道检测模型（左右两栏「可用模型 / 本通道已启用」的添加·移除·排序编辑器，入口按钮显示「模型(N)」）、通道备注与清空，页底是带颜色分类的运行日志（`textBrowserLog`）。配置控件与日志同在一页，全部内嵌在 `frmmain.cpp` 的 `initDebugPage()`/`initCascadeUi()`，没有独立的"系统设置/帮助"页；
   ⚠ **这一页的可见文案只写"这个口/这个地址做什么"，不写协议条款号**（`§4.2`/`A4 分配` 这类只留在代码注释与
   README 里，现场运维看界面不需要反查规约）。三个分组标题也按方向区分：
   「报警上报 WebSocket（本机连出去）」/「Pad 服务端（WS 入站，本机推报警给 Pad）」/
@@ -46,8 +46,8 @@
 | equipment_inventory_widget.h/.cpp | 设备盘点任务列表页（双服务注入） | caichao 合入 |
 | equipment_recognition_dialog.h/.cpp | 设备识别结果对话框（Registration/Cancellation 两阶段共用） | caichao 合入 |
 | equipment_detail_dialog.h/.cpp | 设备盘点任务详情对话框（只读快照） | caichao 合入 |
-| stream_editor_dialog.h/.cpp | 视频流注册表编辑（`video.sources[]`）：左列表 + 右表单，工作副本编辑、id 只读、确定才落盘；`touchedSourceIds()` 交回调用方决定重开哪几路 | 新增 |
-| login_widget.h/.cpp | **扫码登录页（门禁）**：左品牌块（IDGE 字样 + 品牌名）+ 右两颗竖排大按钮（扫码登录 / 退出程序，T1 档），版面自 2026-10-30 触屏复核后未再改动。2026-11-27 起全部色值经 `theme::color()` 随明暗主题取色（默认亮色浅底），页面上不放任何提示性文案，失败原因只经 `loginFailed` 进日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)/exitProgramRequested` | 新增 |
+| stream_editor_dialog.h/.cpp | 视频流注册表编辑（`video.sources[]`）：管理界面只有名称列表（每项名称 + 编辑按钮），点「编辑」弹 `StreamFormDialog` 查看/修改该条参数；工作副本编辑、id 只读、确定才落盘；完整地址/参数只进列表项 tooltip；`touchedSourceIds()` 交回调用方决定重开哪几路 | 新增 |
+| login_widget.h/.cpp | **扫码登录页（门禁）**：仅保留 logo（IDGE + 品牌标题 + 强调线）与「扫码登录 / 退出程序」两颗大按钮（96px 高、640px 宽、间距 32px），**无卡片无边框**，整页就是主题渐变背景 + logo + 两按钮；移除全部说明性文字与状态行。所有色值经 `theme::color()`，失败只写日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)/exitProgramRequested` | 新增 |
 | smart_recognition_widget.h/.cpp | 智能识别页：当前两张卡片（人员点名 / 设备盘点）只发请求信号；二维码 + OCR 铭牌文字的模态对话框代码仍在但入口已撤掉。含匿名 namespace 里的 OCR 选区控件与 `QrScanDialog::openFullScanner()` 转调（与登录页共用同一个扫码器） | 新增 |
 | photo_selection_dialog.h | **遗留未使用**旧版选图对话框声明（仅头文件，无实现无引用，含已修正的乱码注释），与 photo_selection_widget.h 同名类互斥 | caichao 合入（废弃版本） |
 
@@ -171,6 +171,15 @@
 
 ## 注意事项
 
+- **切页残像 / 卡顿（2026-12-01 根治）**：`QStackedWidget` 承载的页面里有四路 `GLVideoWidget`（QOpenGLWidget），
+  切页时窗口会在「GL 合成上屏」与「普通 raster flush」两条上屏路径之间切换，切换瞬间的 flush 覆盖不到整窗，
+  上一页像素在右栏/底部残留 0.5~1.5s（与 Qt 官方 QTBUG-54241 同源）。旧修法是 `currentChanged` 里 `repaint()`
+  外加 0/80/240ms 三连全窗同步重绘，既压不掉残像、又因三次全窗重绘成为卡顿主因。现在的修法：
+  在 `frmMain` 里放一个 1×1 透明常驻 `QOpenGLWidget`（`ComposeAnchorWidget`，见 `frmmain.cpp` 文件头注释）
+  当"合成锚点"，让上屏路径**永不切换**；`currentChanged` 只保留一次同步 `repaint()`（拿干净首帧）+ 一次异步
+  `update()` 兜底。若将来要移除锚点，必须先确认板端 xcb/EGL 已修复路径切换 flush（或整体放弃
+  `QT_XCB_GL_INTEGRATION=xcb_egl`），否则残像会回来。
+
 - **线程**：三个识别对话框的析构 `quit()+wait()` 会等待不可中断的 NPU 识别结束，关窗可能卡顿数秒（已知取舍）；`frameReady→GLVideoWidget::onFrameReady` 的 `DirectConnection` 仅在解码线程做"加锁换帧 + update()"，GL 绘制仍在 GUI 线程 paintGL；`video_decoder.cpp` 中 QImage 浅封装 FFmpeg 缓冲的覆写/悬垂风险见该文件警示注释。
 - **智能识别页的对话框延时**：`smart_recognition_widget.cpp` 里若用 `QTimer::singleShot` 延时弹窗，都必须带 `&dialog` 作上下文对象——回调按引用捕获了 dialog 的栈上成员，缺上下文时"识别成功到弹窗之间关掉对话框"会解引用野指针直接 SIGSEGV（实测复现过）。
   二维码链路是"窗格打开即实时扫描"：解码跑在**解码线程**上（`frameReady` 直连 + 250ms 限流），
@@ -197,8 +206,9 @@
   点击后 `theme::setMode()` 写 `data/ui_theme.ini` → `initStyle()` 重生成全局 QSS →
   `QtHelper::rethemeWidgets(nullptr)` 归一化所有内联样式，立即生效、无需重启。
   偏好跨进程保留；按需弹出的对话框由 Show 过滤器补换肤。
-- **截字与标题重叠**：`.ui` 里四颗「浏览...」锁成 80px 硬上限、一批中文标签 minWidth=120，
-  都在 `initDebugPage()` 里按 24px 字号抬下限（不改 `.ui`）。QGroupBox 标题压边框的根因是
+- **截字与标题重叠**：`.ui` 里一批中文标签 minWidth=120，都在 `initDebugPage()` 里按
+  24px 字号抬下限（不改 `.ui`）；原四颗「浏览...」钮（`btnBrowseChN`）现已整排隐藏，
+  建流入口只剩「视频流管理…」一颗，对应自动连接槽已删除。QGroupBox 标题压边框的根因是
   `blacksoft.css` 的多 token `border:` 吃掉后面的 `margin-top`，已拆成单 token 并给 56px 标题区（覆盖 52px 勾选指示器）。
   现场再用 `IDGE_TEXTDUMP=1` 跑一遍，按 `[TEXT]` 日志找剩余截字件。
 - **「模型参数」表是一行一个**库 id，不是一行一个通道：6 列 = `模型库id / 报警类别 / 置信度 /
@@ -250,16 +260,29 @@
     文本是给人看的，会随显示口径改。
   - 选中一条 = `setChannelSourceId()` + `save()` + `applyChannelConfigNow(ch)`：配置与画面同时走，
     不留"改了没重开"的空档。
-  - 「浏览…」不再写内联地址：它在注册表里建一条 `type=file` 的流（id 为 `local-chN`，撞车递增后缀）
-    再让本路引用它。理由：内联那条写法装不下类型/循环/硬解/超时/重连这十项参数。
+  - **通道处不再有"浏览文件并建流"，也没有各自的流库入口按钮**：四颗 `.ui` 按钮
+    （对象名 `btnBrowseChN`）在 `initDebugPage()` 里整排隐藏（不改 `.ui`，隐藏件不占布局），
+    自动连接槽已删除；建流唯一入口是下面的「视频流管理…」，不弹
+    `QFileDialog`、不写 `video.sources[]`、不改本路引用。流程引导常驻在四路与流管理入口之间
+    （`channelFlowHint_`）：① 点「视频流管理…」新建视频流并填好地址 →
+    ② 确定后回到各路下拉选择库中已有的流。流库为空时的下拉占位项
+    「（视频流库为空：请先点「视频流管理…」添加，再回来选择）」兜一层，避免误以为通道还能直接选文件。
+  - 下拉条目 tooltip 带完整地址与全部参数；折叠状态下 `combo->setToolTip()` 也同步当前项 tooltip，
+    鼠标悬停即可核对长地址，触屏则点该流「编辑」在弹窗的地址框查看。
   - 「清空」把引用、内联地址、备注一起清掉并**立刻重开本路**（结果就是这一路停流）。
-- **「视频流管理…」= `StreamEditorDialog`**（`stream_editor_dialog.{h,cpp}`）：左侧列表 + 右侧表单
+- **「视频流管理…」= `StreamEditorDialog`**（`stream_editor_dialog.{h,cpp}`）：界面只有名称列表
   （为什么不是表格：7 寸屏上表格单元格的点击目标远低于 6mm 下限）。三条硬规矩：
   ① 编辑的是 `video.sources` 的**工作副本**，取消 = 磁盘与内存都不动；
   ② 流的 **id 只读**——改 id 等于换一条流、所有引用变悬空，所以新建/删除是唯一入口；
   ③ 落盘由对话框自己调 `save()`（`setVideoSource`/`removeVideoSource` 只改 `root_`）。
   删除前按 `videoSourceReferrerCount()` 问一句"有几路正在引用"；地址为空的条目**当场拦下**、
   不让确定（跳过不写等于界面上是空的、配置里还是旧地址）。
+  **列表聚焦名称 + 编辑**：每行只显示「名称（note，空则回退 id）+ 一颗「编辑」按钮」，
+  名称 label 用 `QSizePolicy::Ignored` 横向策略（不设的话长名称把按钮顶出可视区，实测）；
+  点「编辑」弹 `StreamFormDialog`（十二行表单 + 确定/取消，值拷贝进出）查看和修改该条流，
+  取消弹窗 = 工作副本原样。完整地址/参数只进行 tooltip（鼠标悬停核对），不占列表版面。
+  弹窗里地址为单个 `QLineEdit`（可左右滚动查看长地址），**不提供「浏览」「查看全文」类按钮**。
+  选中态按 README 下条「item-view 勾选态」口径：当前行名称加粗 + 正文色。
   关闭后 `openStreamManager()` 按 `touchedSourceIds()` 重开受影响的路；**引用被删除连带清空的**
   那几路靠"对话框前后 `channelSourceId` 变了"这条判据兜住（先取快照再开对话框）。
 - **item-view 的勾选态在 QSS 下不能靠换底色表达**（2026-10-30 逐像素核对，本目录最反直觉的一条）：
@@ -274,7 +297,7 @@
   本目录的通道模型选择框两者都做了。
 - **按需 new 的对话框要显式挂 QScroller**：`frmMain` 构造末尾那次全量扫描扫不到它们
   （通道模型选择框、OCR 结果框各补了一行 `QtHelper::enableTouchScroll`；
-  `StreamEditorDialog` 的列表与右侧表单各补一行——表单十三行触屏档高过对话框最小高，
+  `StreamEditorDialog` 的列表与 `StreamFormDialog` 的表单各补一行——表单十二行触屏档高过对话框最小高，
   不滚动就只能把控件压回非触屏尺寸）。
   挂载范围与 tap/drag 分界的整体口径见 `src/ui/core/README.md`「手指拖动滚动」。
 - **日志区自动跟随必须条件化**：`logWithColor()` 只在 `verticalScrollBar()->value() >= maximum()-4`
@@ -303,4 +326,8 @@
   通道行那颗 `启用` `QCheckBox` 是另一类：皮肤对 `QCheckBox` **只有 `::indicator` 尺寸、没有整件高度档**，
   所以只能在代码里 `setMinimumHeight(theme::TOUCH_FIELD_H)`（实测 42→56）。indicator 保持 40x40 不变，
   只是从顶格变居中。
+- **每通道检测模型是两栏编辑器**（2026-12-01 重做，`openChannelModelsDialog`）：左栏「可用模型」、
+  右栏「本通道已启用（顺序=槽位 M1/M2/…）」，中间「添加→/←移除」，右栏底部「上移/下移」。
+  入口按钮由 `refreshChannelModelButtons()` 统一刷新文本 `模型(N)` 与 tooltip（列槽位顺序），
+  模型参数表重建后也会刷一次。不要回到旧的"单列表勾选"交互。
 - **中文文案编码**：`cancellation_result_dialog.*` 刻意使用 `\uXXXX` 转义书写中文，防源文件编码差异乱码，新增文案请保持该约定。

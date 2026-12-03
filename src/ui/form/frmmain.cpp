@@ -89,6 +89,58 @@
 #include <QProcess>
 #include <QComboBox>
 #include <QHash>
+#include <QOpenGLWidget>
+#include <QOpenGLFunctions>
+#include <QSurfaceFormat>
+
+// ============================================================================
+// 合成锚点（ComposeAnchorWidget）—— 切页残像的根治手段
+// ============================================================================
+//
+// 根因（板端逐帧截图 + 关闭 QT_XCB_GL_INTEGRATION 对比实测定性）：
+//   窗口里有可见的 QOpenGLWidget（四路 GLVideoWidget）时，xcb 走 **GL 合成上屏**
+//   （render-to-texture + swap 覆盖整窗）；当最后一个 rtt 部件被隐藏（切离视频页），
+//   上屏路径会**立即切回普通 raster flush**。Qt 官方早已知晓这一路径切换会产生残像
+//   （QTBUG-54241：被隐藏 rtt 部件的图像残留到下一次全量 backing store 同步才消失），
+//   修复方式是"延迟一个 flush 周期再切路径"。但现场观测到的残像方向相反——
+//   **切回视频页时**，右栏/底部会残留上一页（调试页「发送」「保存全部配置」、
+//   围栏页「版本列表」）的像素 0.5~1.5s。反复 `repaint()` 都压不掉，因为它只修
+//   backing store，修不了"那次路径切换的 flush 没把整窗推上屏"。
+//
+// 修法：放一个 **1×1、透明、常驻可见** 的 QOpenGLWidget 在窗口里当"锚点"，
+//   让 `widgetTextures` 永不为空 ⇒ 上屏路径**从头到尾都停在 GL 合成**，
+//   切页不再有"路径切换"这个瞬间，残像的触发条件被从根上拆掉。锚点透明且
+//   WA_TransparentForMouseEvents，视觉与交互零影响；1×1 的合成开销可忽略。
+// ============================================================================
+namespace {
+class ComposeAnchorWidget : public QOpenGLWidget, protected QOpenGLFunctions
+{
+public:
+    explicit ComposeAnchorWidget(QWidget *parent = nullptr)
+        : QOpenGLWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        QSurfaceFormat f = format();
+        f.setAlphaBufferSize(8);          // 透明合成：清成全透明才不可见
+        setFormat(f);
+        setFixedSize(1, 1);
+        move(0, 0);
+    }
+
+protected:
+    void initializeGL() override
+    {
+        QOpenGLFunctions::initializeOpenGLFunctions();
+    }
+
+    void paintGL() override
+    {
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+};
+} // namespace
 
 // ==========================================
 // 构造 / 析构
@@ -340,6 +392,13 @@ void frmMain::logWithColor(const QString &category, const QString &message, cons
  */
 void frmMain::initForm()
 {
+    // 0. 合成锚点：1×1 透明 QOpenGLWidget 常驻，钉住 xcb 的 GL 合成上屏路径，
+    //    使切页不再触发"GL 合成 ↔ 普通 raster flush"的路径切换（切页残像的根因，
+    //    详见文件头 ComposeAnchorWidget 的注释）。必须早于一切 GL 页面装配，
+    //    且永远可见（登录门期间也不隐藏）。
+    composeAnchor_ = new ComposeAnchorWidget(this);
+    composeAnchor_->show();
+
     // 1. 设置无边框窗体
     QtHelper::setFramelessForm(this);
 
@@ -574,22 +633,23 @@ void frmMain::initNewPages()
     ui->stackedWidget->insertWidget(1, dashboardWidget_);
     ui->stackedWidget->insertWidget(2, alarmListWidget_);
 
-    // 切页残像的根因只有一个：Qt 只重绘**脏区**，任何没人绘制的像素都会保留上一帧的
-    // 内容。本页面上"没人绘制"的地方比想象的多——frmmain.ui 的 pageMonitor /
-    // widgetLeftMain / widgetRightMain / pageSettings 全是裸 QWidget（无 autoFillBackground、
-    // 应用级 QSS 也没给它们底色），视频页右栏又与「报警数据」页的工具栏/详情列同处一列，
-    // 于是上一页的按钮会从这些空白里露出来（2026-11-17 现场截图：橙色「打开截图目录」、
-    // 绿色「截图」和成列的蓝色「详情」）。
+    // 切页残像有**两层**成因，缺一层都会残留：
     //
-    // 2026-11-24 两步修法（缺一都会残留）：
-    //   1) 栈容器与所有页面/页面容器统一铺不透明底 —— 空白区至少是纯底色；
-    //   2) 切页时**同步**重绘整窗（不是只刷栈容器，也不是异步 update()）：
-    //      buttonClick 切完页就用 singleShot(0) 排了报警面板重建（实测 600~765ms，
-    //      见 video_alarm_widget.cpp 的耗时口径），而 0 定时器并不保证排在那一帧
-    //      paint 之后——GUI 线程被占住的这几百毫秒里屏幕仍是上一页，表现就是
-    //      "切页时别的界面闪了一下"。repaint() 立即把新页面刷上屏，重活只能在
-    //      干净帧之后跑；范围取整窗是因为标题栏与栈**平级**，切页不会标脏它，
-    //      而登录门期间那条区域还被登录页占过（showLoginGate / onLoginSucceeded）。
+    // 第一层（backing store 层）：Qt 只重绘脏区，任何没人绘制的像素都保留上一帧内容。
+    //   本页面上"没人绘制"的地方比想象的多——frmmain.ui 的 pageMonitor /
+    //   widgetLeftMain / widgetRightMain / pageSettings 全是裸 QWidget（无 autoFillBackground、
+    //   应用级 QSS 也没给它们底色），视频页右栏又与「报警数据」页的工具栏/详情列同处一列，
+    //   于是上一页的按钮会从这些空白里露出来（2026-11-17 现场截图：橙色「打开截图目录」、
+    //   绿色「截图」和成列的蓝色「详情」）。修法：栈容器与所有页面/页面容器统一铺不透明底。
+    //
+    // 第二层（上屏/合成层，真正的顽固项）：窗口里有可见 QOpenGLWidget 时走 xcb 的 GL 合成
+    //   上屏，没有时切回普通 raster flush；切页恰好触发这条**路径切换**，切换瞬间的 flush
+    //   覆盖不到整窗，上一页像素在右栏/底部残留 0.5~1.5s（2026-11-24 逐帧截图比对；关掉
+    //   QT_XCB_GL_INTEGRATION 就消失，说明不在控件树而在合成上屏）。此前的 0/80/240ms
+    //   三连 `repaint()` 压不掉它——repaint 只修 backing store，修不了没被 flush 的那块屏幕，
+    //   而且三连全窗同步重绘是切页卡顿的主因。根治在 ComposeAnchorWidget（文件头注释）：
+    //   用常驻透明锚点让上屏路径**永不切换**。这里只保留一次同步 repaint 拿干净首帧，
+    //   再补一次异步 update 兜底。
     const auto opaqueBase = [](QWidget *w) {
         w->setAutoFillBackground(true);
         QPalette pal = w->palette();
@@ -603,15 +663,11 @@ void frmMain::initNewPages()
     opaqueBase(ui->widgetRightMain);
 
     connect(ui->stackedWidget, &QStackedWidget::currentChanged, this, [this](int) {
+        // 立即把新页面同步刷上屏（干净首帧）。重活（报警面板/围栏刷新）已由 buttonClick
+        // 用 singleShot(0) 排在首帧之后；范围取整窗是因为标题栏与栈平级，切页不标脏它。
         repaint();
-        // 板端实测（2026-11-24 逐帧截图比对）：带 QOpenGLWidget 的窗口走 xcb 的 GL 合成
-        // 上屏时，**一次 flush 不保证覆盖整窗**——切页后上一页的内容会在右栏继续留在屏幕上
-        // 0.5~1.5s，直到下一次报警刷新把那块区域重新推上屏才消失（关掉 QT_XCB_GL_INTEGRATION
-        // 就没有，说明问题在合成上屏这一层，不在控件树：当时控件树里跨页可见控件数为 0）。
-        // repaint() 只修 backing store，修不了没被 flush 的那块屏幕，所以这里在切页后的
-        // 短窗口内再补三次整窗上屏，把残留压到一帧以内。
-        for (int delayMs : {0, 80, 240})
-            QTimer::singleShot(delayMs, this, [this] { repaint(); });
+        // 一次异步兜底：锚点若在极端时序下尚未出首帧，再标一次全窗脏，确保残像区也被刷到。
+        QTimer::singleShot(160, this, [this] { update(); });
     });
 
     // 电子围栏管理页：尾追加（切页按控件指针，不依赖索引）。背景帧从视频页
@@ -2142,12 +2198,12 @@ void frmMain::initDebugPage()
     {
         QGridLayout *gl = ui->gridLayout_model;   // 现有通道所在的分组框网格
         for (int i = 0; i < 4; ++i) {
-            // .ui 里四颗「浏览...」被锁成 80x0（min=max），24px 字号 + 14px 内边距
-            // 下必然截掉末尾。按项目约定不改 .ui，在这里放开上限并给足下限。
-            if (QPushButton *browse = findChild<QPushButton *>(
+            // 四颗 .ui 原「浏览/视频流库」按钮整排隐藏（按项目约定不改 .ui）：
+            // 建流入口收敛到下面的「视频流管理…」一颗，通道行不再各放一颗同义按钮。
+            // 隐藏件不占布局，无需再处理对象名与自动连接槽。
+            if (QPushButton *libBtn = findChild<QPushButton *>(
                     QStringLiteral("btnBrowseCh%1").arg(i + 1))) {
-                browse->setMinimumWidth(120);
-                browse->setMaximumWidth(QWIDGETSIZE_MAX);
+                libBtn->setVisible(false);
             }
 
             // 选流下拉占在手填框原来那一格（那四颗框已摘出布局并隐藏，见上面）。
@@ -2165,7 +2221,7 @@ void frmMain::initDebugPage()
             chNoteEdit_[i] = new QLineEdit(cfg.channelNote(i));
             chNoteEdit_[i]->setPlaceholderText("备注");
             chNoteEdit_[i]->setMaximumWidth(260);   // 180→260：内边距抬到 T2 后留给文字的宽度
-            chNoteEdit_[i]->setStyleSheet(theme::field(theme::BORDER));
+            chNoteEdit_[i]->setStyleSheet(theme::field());
             connect(chNoteEdit_[i], &QLineEdit::editingFinished, this, [this, i]() {
                 ConfigManager::instance().setChannelNote(i, chNoteEdit_[i]->text().trimmed());
                 ConfigManager::instance().save();
@@ -2188,14 +2244,14 @@ void frmMain::initDebugPage()
             });
             gl->addWidget(enableBox, i, 4);
 
-            // 级联模型：勾选 + 排序，行序即槽位顺序（= result_id）
-            // 原来 setMaximumWidth(64) 撞上新 padding(8x14) 会把"模型…"吃掉，
-            // 改成只给下限、让宽度跟着文字走 —— 触屏上截字是硬伤。
+            // 级联模型：入口按钮即时显示"模型(N)"，点开是左右两栏的添加/移除/排序编辑器。
+            // 文本与 tooltip 由 refreshChannelModelButtons() 统一刷，别在这里手拼第二份。
             QPushButton *modelBtn = new QPushButton("模型…");
             modelBtn->setMinimumWidth(120);
             modelBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
             connect(modelBtn, &QPushButton::clicked, this,
                     [this, i]() { openChannelModelsDialog(i); });
+            chModelBtn_[i] = modelBtn;
             gl->addWidget(modelBtn, i, 5);
 
             // 清空按钮：撤掉本路的流引用 + 内联地址 + 备注，并立刻停本路
@@ -2228,9 +2284,20 @@ void frmMain::initDebugPage()
         connect(streamMgrBtn, &QPushButton::clicked, this, [this]() { openStreamManager(); });
         gl->addWidget(streamMgrBtn, gl->rowCount(), 0, 1, 2);
 
+        // 常驻的选流流程引导（触屏没有 hover，不能只靠按钮 tooltip）：
+        // 把"先建库、后选流"两步写在四路与流管理入口之间，
+        // 避免用户以为通道还能直接选文件、点了却没反应。
+        channelFlowHint_ = new QLabel(QStringLiteral(
+            "选流流程：① 点「视频流管理…」新建视频流并填好地址"
+            "→ ② 确定后回到上方各路下拉选择库中已有的流。"));
+        channelFlowHint_->setWordWrap(true);
+        channelFlowHint_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
+        gl->addWidget(channelFlowHint_, gl->rowCount(), 0, 1, 7);
+
         // 灌数据放在四颗下拉都建好之后：refresh 会按当前 config 把每路选中项摆对，
         // 期间全程屏蔽信号，不会在这里就触发一次重开流。
         refreshChannelSourceCombos();
+        refreshChannelModelButtons();
     }
 
     // ========== 模型参数表 + 模型库管理区（都在"模型"页签） ==========
@@ -2721,8 +2788,13 @@ void frmMain::refreshChannelSourceCombos()
         }
         if (!inlineUrl.isEmpty())
             combo->addItem(QStringLiteral("（内联地址）%1").arg(inlineUrl), kPickInline);
-        if (curId.isEmpty() && inlineUrl.isEmpty())
-            combo->addItem(QStringLiteral("（不选流，本路不开）"), kPickNone);
+        if (curId.isEmpty() && inlineUrl.isEmpty()) {
+            // 流库为空时别只写"（不选流）"：用户会去查摄像头，而不是去建流。
+            combo->addItem(streams.isEmpty()
+                    ? QStringLiteral("（视频流库为空：请先点「视频流管理…」添加，再回来选择）")
+                    : QStringLiteral("（不选流，本路不开）"),
+                kPickNone);
+        }
 
         int sel = -1;
         for (int r = 0; r < combo->count(); ++r) {
@@ -2734,6 +2806,11 @@ void frmMain::refreshChannelSourceCombos()
             if (combo->itemData(r, kSrcRoleStreamId).toString() == curId) { sel = r; break; }
         }
         combo->setCurrentIndex(sel < 0 ? 0 : sel);
+        // 折叠状态下也要能看到当前流的完整地址（条目 tooltip 鼠标用户已有）；
+        // 空状态项没写 ToolTipRole，这里就退化成空串，不会挡住按钮自身的 tooltip。
+        combo->setToolTip(combo->currentIndex() >= 0
+                              ? combo->itemData(combo->currentIndex(), Qt::ToolTipRole).toString()
+                              : QString());
         combo->blockSignals(false);
     }
 }
@@ -3291,6 +3368,28 @@ void frmMain::refreshModelParamsTable()
         });
         modelParamTable_->setCellWidget(r, 5, removeBtn);
     }
+    refreshChannelModelButtons();   // 导入/删除/移除后，各通道入口按钮的模型数要跟着变
+}
+
+// refreshChannelModelButtons: 四颗「检测模型」入口按钮的文本与 tooltip
+//   文本即时显示该路已配置模型数（"模型(2)"），空则回退"模型…"；
+//   tooltip 列槽位顺序，现场不点开也能核对这一路跑了哪些模型。
+void frmMain::refreshChannelModelButtons()
+{
+    ConfigManager &cfg = ConfigManager::instance();
+    for (int ch = 0; ch < 4; ++ch) {
+        if (!chModelBtn_[ch])
+            continue;
+        const QStringList ids = cfg.channelModelIds(ch);
+        chModelBtn_[ch]->setText(ids.isEmpty()
+                                     ? QStringLiteral("模型…")
+                                     : QStringLiteral("模型(%1)").arg(ids.size()));
+        QString tip = ids.isEmpty() ? QStringLiteral("未配置检测模型")
+                                    : QStringLiteral("顺序即槽位 M1/M2/…");
+        for (int k = 0; k < ids.size(); ++k)
+            tip += QStringLiteral("\nM%1 · %2").arg(k + 1).arg(ids[k]);
+        chModelBtn_[ch]->setToolTip(tip);
+    }
 }
 
 // ============================================================
@@ -3305,135 +3404,142 @@ void frmMain::openChannelModelsDialog(int channel)
     reg.rescan();
     const QStringList libIds = reg.ids();
     if (libIds.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("通道级联模型"),
+        QMessageBox::warning(this, QStringLiteral("通道检测模型"),
                              QStringLiteral("模型库为空，请先在『模型库管理』导入模型"));
         return;
     }
 
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("通道%1 级联模型").arg(channel + 1));
-    // 触屏档：520x420 是按鼠标时代定的，10 寸屏上列表行高 ~30、勾选靶心 ~13px，
-    // 等于"看得清但点不中"。1080x900 在 1920x1200 全屏下四周仍留白充足。
-    dlg.resize(1080, 900);
+    dlg.setWindowTitle(QStringLiteral("通道%1 检测模型").arg(channel + 1));
+    // 1080x900：左右两栏列表 + 中间操作列，10 寸触屏上每栏行高 72、按钮 T1。
+    dlg.resize(1120, 900);
     QVBoxLayout *v = new QVBoxLayout(&dlg);
 
-    QListWidget *list = new QListWidget;
-    list->setStyleSheet(theme::field(theme::PANEL));
-    // 已配置的排在最前（保持原顺序），其余库内模型跟在后面且未勾选
+    QLabel *title = new QLabel(
+        QStringLiteral("左侧为可用模型，右侧为本通道已启用模型；顺序即画面槽位 M1/M2/…"));
+    title->setWordWrap(true);
+    title->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    v->addWidget(title);
+
     const QStringList current = cfg.channelModelIds(channel);
-    QStringList ordered;
-    for (const QString &id : current)
-        if (libIds.contains(id)) ordered << id;
-    for (const QString &id : libIds)
-        if (!ordered.contains(id)) ordered << id;
 
-    // 勾选态的区分手段：**加粗 + 提亮**，不是换底色。
-    // 换底色这条路本机实测走不通：list 挂了 theme::field() 的 QSS，样式表一旦
-    // 管住 item 的 background，QListWidgetItem::setBackground 的 brush 就被忽略，
-    // 而 setForeground 仍然生效 —— 结果是"选中行底色没变、字却成了黑的"，
-    // 深底深字直接读不了（/tmp/ui2_after/model_dlg 逐像素核对过：四行底色全是 PANEL）。
-    // 所以底色交给 QSS，这里只动字：加粗给"会被跑"，暗色给"不会跑"。
-    const QColor checkedFg = QColor(theme::color(theme::TEXT));
-    const QColor normalFg = QColor(theme::color(theme::TEXT_MUTED));
-
-    // 把"勾选 + 字形"绑成一个动作：任何改状态的路径都必须走这里，否则字的
-    // 勾选态和 CheckStateRole 会各说各话（上移/下移不动状态，所以只有两处调用）。
-    auto applyChecked = [checkedFg, normalFg](QListWidgetItem *row) {
-        const bool on = row->checkState() == Qt::Checked;
-        row->setForeground(on ? checkedFg : normalFg);
-        QFont f = row->font();
-        f.setBold(on);
-        row->setFont(f);
-    };
-
-    for (const QString &id : ordered) {
-        QListWidgetItem *item = new QListWidgetItem(list);
+    // 一个库 id 一行：显示名 + 目录 id，tooltip 带上报警类别，便于不点开就看清。
+    auto makeItem = [this, &reg, &cfg](QListWidget *parent, const QString &id) {
+        QListWidgetItem *item = new QListWidgetItem(parent);
         const QStringList alarm = cfg.modelAlarmClasses(id);
         QStringList alarmZh;
         for (const QString &cls : alarm)
             alarmZh << alarmClassZhLabel(cls);
-        item->setText(QStringLiteral("%1  ·  %2  ·  报警：%3")
-                          .arg(id,
-                               reg.displayName(id),
-                               alarmZh.isEmpty() ? QStringLiteral("(无)")
-                                                 : alarmZh.join(QStringLiteral("/"))));
+        item->setText(QStringLiteral("%1 · %2").arg(reg.displayName(id), id));
         item->setData(Qt::UserRole, id);
-        // T1 档行高（54 + 2*8 + 2*1 = 72px ≈ 8.1mm）。列表行高由 sizeHint 定，
-        // 不写就还是样式管不到的默认 ~30px —— 触屏上点不中的第二个原因。
-        item->setSizeHint(QSize(0, 72));
-        // 刻意**清掉** ItemIsUserCheckable：靶心照样画（本机实测两种 flag 下
-        // 左侧像素完全一致，见 src/ui/form/README.md），但视图不再自己响应点击去切换，
-        // 切换统一由下面的 itemClicked 负责。留着它 = 视图切一次、我再取反一次 = 点了没反应。
-        item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
-        item->setCheckState(current.contains(id) ? Qt::Checked : Qt::Unchecked);
-        applyChecked(item);
-    }
-    v->addWidget(list);
-
-    // 摘要行：触屏上"顺序 = 槽位号"只看行位置容易看错，写成一行文字最省眼力
-    QLabel *summary = new QLabel(&dlg);
-    summary->setWordWrap(true);
-    summary->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    auto updateSummary = [list, summary]() {
-        QStringList picked;
-        for (int i = 0; i < list->count(); ++i) {
-            QListWidgetItem *item = list->item(i);
-            if (item->checkState() == Qt::Checked)
-                picked << item->data(Qt::UserRole).toString();
-        }
-        summary->setText(QStringLiteral("已选顺序：")
-                         + (picked.isEmpty()
-                                ? QStringLiteral("(未勾选，确定后该路将回退库内默认模型)")
-                                : picked.join(QStringLiteral(" → "))));
+        item->setToolTip(QStringLiteral("报警类别：%3")
+                             .arg(alarmZh.isEmpty() ? QStringLiteral("(无)")
+                                                    : alarmZh.join(QStringLiteral("/"))));
+        item->setSizeHint(QSize(0, 72));   // T1 行高，触屏可点
+        return item;
     };
-    v->addWidget(summary);
 
-    // 点整行任意位置切换勾选 —— 本条需求在触屏上的真正修复（放大只是看得清，
-    // 点得中靠的是这个）。itemClicked 在视图自己的 edit() 之后发射，
-    // 而 edit() 因为 flag 被清不会再改状态，所以这里是唯一的改状态点。
-    connect(list, &QListWidget::itemClicked, this,
-            [applyChecked, updateSummary](QListWidgetItem *item) {
-                if (!item) return;
-                item->setCheckState(item->checkState() == Qt::Checked
-                                        ? Qt::Unchecked : Qt::Checked);
-                applyChecked(item);
-                updateSummary();
-            });
-    updateSummary();
+    // 右栏 = 本通道已启用（顺序即槽位）；左栏 = 库内其余模型。
+    QListWidget *avail = new QListWidget;
+    QListWidget *selected = new QListWidget;
+    for (QListWidget *l : {avail, selected}) {
+        l->setStyleSheet(theme::field(theme::PANEL));
+        l->setSelectionMode(QAbstractItemView::SingleSelection);
+    }
 
-    QHBoxLayout *order = new QHBoxLayout;
+    // 已配置但库内已不存在的 id 直接丢弃（配置里的悬空引用不在 UI 上出现）。
+    for (const QString &id : current)
+        if (libIds.contains(id))
+            makeItem(selected, id);
+
+    auto selectedIds = [selected]() {
+        QStringList ids;
+        for (int i = 0; i < selected->count(); ++i)
+            ids << selected->item(i)->data(Qt::UserRole).toString();
+        return ids;
+    };
+    auto rebuildAvail = [avail, libIds, selectedIds, makeItem]() {
+        const QStringList sel = selectedIds();
+        avail->clear();
+        for (const QString &id : libIds)
+            if (!sel.contains(id))
+                makeItem(avail, id);
+    };
+    rebuildAvail();
+
+    // 左右两栏列头。
+    auto caption = [](const QString &t) {
+        QLabel *l = new QLabel(t);
+        l->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
+        return l;
+    };
+    QPushButton *addBtn = new QPushButton(QStringLiteral("添加 →"));
+    QPushButton *removeBtn = new QPushButton(QStringLiteral("← 移除"));
     QPushButton *upBtn = new QPushButton(QStringLiteral("上移"));
     QPushButton *downBtn = new QPushButton(QStringLiteral("下移"));
-    // 原来是 theme::miniButton（表格内 T3 档 48px），在这个大框里显小；
-    // 改成吃全局 T1 并给下限，跟列表行同高才好按。
-    upBtn->setMinimumSize(140, 72);
-    downBtn->setMinimumSize(140, 72);
-    connect(upBtn, &QPushButton::clicked, this, [list, updateSummary]() {
-        const int r = list->currentRow();
-        if (r > 0) {
-            list->insertItem(r - 1, list->takeItem(r));
-            list->setCurrentRow(r - 1);
-            updateSummary();
-        }
-    });
-    connect(downBtn, &QPushButton::clicked, this, [list, updateSummary]() {
-        const int r = list->currentRow();
-        if (r >= 0 && r < list->count() - 1) {
-            list->insertItem(r + 1, list->takeItem(r));
-            list->setCurrentRow(r + 1);
-            updateSummary();
-        }
-    });
-    order->addWidget(upBtn);
-    order->addWidget(downBtn);
-    order->addStretch();
-    v->addLayout(order);
+    for (QPushButton *b : {addBtn, removeBtn, upBtn, downBtn}) {
+        b->setMinimumSize(140, 72);
+        b->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    }
 
-    // 这个列表是对话框里按需 new 的，启动时那次全量扫描（frmMain 构造末尾）扫不到它
-    QtHelper::enableTouchScroll(list);
+    connect(addBtn, &QPushButton::clicked, this, [avail, selected, rebuildAvail, makeItem]() {
+        QListWidgetItem *row = avail->currentItem();
+        if (!row) return;
+        const QString id = row->data(Qt::UserRole).toString();
+        delete avail->takeItem(avail->row(row));
+        makeItem(selected, id);
+    });
+    connect(removeBtn, &QPushButton::clicked, this, [avail, selected, rebuildAvail]() {
+        QListWidgetItem *row = selected->currentItem();
+        if (!row) return;
+        delete selected->takeItem(selected->row(row));
+        rebuildAvail();
+    });
+    connect(upBtn, &QPushButton::clicked, this, [selected]() {
+        const int r = selected->currentRow();
+        if (r > 0) {
+            selected->insertItem(r - 1, selected->takeItem(r));
+            selected->setCurrentRow(r - 1);
+        }
+    });
+    connect(downBtn, &QPushButton::clicked, this, [selected]() {
+        const int r = selected->currentRow();
+        if (r >= 0 && r < selected->count() - 1) {
+            selected->insertItem(r + 1, selected->takeItem(r));
+            selected->setCurrentRow(r + 1);
+        }
+    });
+
+    // 中间操作列 + 右栏排序行。
+    auto *mid = new QVBoxLayout;
+    mid->addStretch(1);
+    mid->addWidget(addBtn);
+    mid->addWidget(removeBtn);
+    mid->addStretch(1);
+
+    auto *rightCol = new QVBoxLayout;
+    rightCol->addWidget(caption(QStringLiteral("本通道已启用（顺序 = 槽位）")));
+    rightCol->addWidget(selected, 1);
+    QHBoxLayout *orderRow = new QHBoxLayout;
+    orderRow->addWidget(upBtn);
+    orderRow->addWidget(downBtn);
+    orderRow->addStretch();
+    rightCol->addLayout(orderRow);
+
+    auto *leftCol = new QVBoxLayout;
+    leftCol->addWidget(caption(QStringLiteral("可用模型")));
+    leftCol->addWidget(avail, 1);
+
+    QHBoxLayout *panes = new QHBoxLayout;
+    panes->addLayout(leftCol, 3);
+    panes->addLayout(mid, 0);
+    panes->addLayout(rightCol, 3);
+    v->addLayout(panes, 1);
+
+    QtHelper::enableTouchScroll(avail);
+    QtHelper::enableTouchScroll(selected);
 
     QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    // 按钮文案显式中文，与 QtHelper::localizeMessageBoxButtons 那套口径一致
     box->button(QDialogButtonBox::Ok)->setText(QStringLiteral("确定"));
     box->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
     connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
@@ -3443,18 +3549,14 @@ void frmMain::openChannelModelsDialog(int channel)
     if (dlg.exec() != QDialog::Accepted)
         return;
 
-    QStringList picked;
-    for (int i = 0; i < list->count(); ++i) {
-        QListWidgetItem *item = list->item(i);
-        if (item->checkState() == Qt::Checked)
-            picked << item->data(Qt::UserRole).toString();
-    }
+    const QStringList picked = selectedIds();
     ConfigManager &c = ConfigManager::instance();
     c.setChannelModelIds(channel, picked);
     c.save();
     refreshModelParamsTable();
     refreshModelLibraryTable();
-    log("system", QStringLiteral("通道%1 级联模型: %2")
+    refreshChannelModelButtons();
+    log("system", QStringLiteral("通道%1 检测模型: %2")
                     .arg(channel + 1)
                     .arg(picked.isEmpty() ? QStringLiteral("(空，将回退库内默认模型)")
                                           : picked.join(QStringLiteral(" → "))));
@@ -4341,86 +4443,6 @@ void frmMain::testSelectedModel()
     QMessageBox::information(this, "模型测试结果", summary);
     log("model", QString("模型测试 %1: 检出 %2 个目标").arg(id).arg(detCount));
 }
-
-// ==========================================
-// 视频通道控制
-// ==========================================
-// 「把某个地址开到某一路」不再从这里走：这一路的源由 video.channels[i].source_id
-// 决定，改引用的唯一出口是 applyChannelSourceChoice() → applyChannelConfigNow()，
-// 免得留下第二条"绕过配置直接开流"的路径（它开出来的流和 config 里写的不一定一致）。
-
-// ==========================================
-// 4路视频浏览按钮
-// ==========================================
-
-// 给"浏览添加"生成一个不撞车的流 id：local-chN，被占用就递增后缀。
-// id 是注册表主键，撞车等于把另一路正在用的流改掉，所以宁可一路试到 99 再退到时间戳。
-// NOTE: "是否被占用"判的是 videoSource(id).url 为空 —— 注册表里若真存在一条
-// **同 id 但地址为空**的条目（只能由手改 JSON 造出来），这里会当成没占用并整条覆盖。
-// StreamEditorDialog::onAccept() 会当场拦下空地址，所以正常操作造不出这种条目；
-// 若以后放开"允许暂存空地址"，这个判据必须换成"按 id 查存在性"。
-static QString freeStreamIdFor(ConfigManager &c, int channel)
-{
-    const QString base = QStringLiteral("local-ch%1").arg(channel + 1);
-    for (int k = 1; k <= 99; ++k) {
-        const QString id = (k == 1) ? base : QStringLiteral("%1-%2").arg(base).arg(k);
-        if (c.videoSource(id).url.isEmpty())
-            return id;
-    }
-    return base + QStringLiteral("-%1").arg(QDateTime::currentSecsSinceEpoch());
-}
-
-/**
- * @brief 浏览某一路的视频文件，把它登记成一条流并让本路引用
- * @param channel 通道号（0-based，与 config 的 video.channels 下标同口径）
- *
- * 选中文件后：建 video.sources[] 条目 → 本路 source_id 指过去 → 落盘 → 立即重开这一路。
- * 不再写内联 source：内联那条路只装得下 url 一个参数，类型/循环/硬解/超时/重连
- * 全要落回默认值，注册表就白建了。
- */
-void frmMain::browseChannelSource(int channel)
-{
-    ConfigManager &c = ConfigManager::instance();
-    const QString curUrl = c.resolveChannelSource(channel).url;
-    const QString startDir = curUrl.isEmpty() ? QDir::homePath() : QFileInfo(curUrl).path();
-
-    QFileDialog dialog(this, QString("选择通道%1视频文件").arg(channel + 1));
-    dialog.setFileMode(QFileDialog::ExistingFile);
-    dialog.setDirectory(startDir);
-    dialog.setNameFilter("视频文件 (*.mp4 *.avi *.mkv *.mov *.flv *.ts *.webm);;所有文件 (*)");
-
-    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
-        return;
-    const QString file = dialog.selectedFiles().first();
-
-    VideoSourceCfg s;
-    s.id = freeStreamIdFor(c, channel);
-    s.type = QStringLiteral("file");
-    s.url = file;
-    s.note = QStringLiteral("浏览添加");
-    s.hardwareDecode = true;
-    // loop/timeoutMs/reconnectMs 一律留默认（关 / 0 / 0）：与"内联打开一个文件"的旧行为逐字一致。
-    // 要循环播放或断流重连，去「视频流管理…」里改那条流——参数现在有据可依了。
-    if (!c.setVideoSource(s)) {
-        log("system", QStringLiteral("通道%1 建流失败：id 或地址为空").arg(channel + 1));
-        return;
-    }
-    c.setChannelSourceId(channel, s.id);
-    c.save();
-    log("system", QStringLiteral("通道%1 已登记视频流 %2：%3")
-                    .arg(channel + 1).arg(s.id, file));
-    refreshChannelSourceCombos();
-    applyChannelConfigNow(channel);
-}
-
-// 四颗 .ui 里的浏览按钮（on_<对象名>_clicked 自动连接）。
-// 必须是四个独立槽而不是一个带参函数：自动连接按对象名匹配，没有"带控件参数的槽"这条路。
-// 1 基对象名 → 0 基通道号的换算只在这里做一次，往下传的都是 0-based。
-// 这四颗钮仍在设置页上（initDebugPage 只摘掉了同排的四颗手填地址框）。
-void frmMain::on_btnBrowseCh1_clicked() { browseChannelSource(0); }
-void frmMain::on_btnBrowseCh2_clicked() { browseChannelSource(1); }
-void frmMain::on_btnBrowseCh3_clicked() { browseChannelSource(2); }
-void frmMain::on_btnBrowseCh4_clicked() { browseChannelSource(3); }
 
 // ==========================================
 // 阈值变化 -> 保存配置 + 日志

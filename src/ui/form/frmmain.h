@@ -163,6 +163,10 @@ private:
     LoginWidget *login_ = nullptr;   ///< 扫码登录页（stackedWidget 的第 0 页，未登录时唯一可见页）
     QPushButton *sessionBadge_ = nullptr;  ///< 标题栏右上角的登录人角标（未登录时隐藏），点开=施工详情
     bool streamsRunning_ = false;    ///< 四路是否已在跑（start/stopAllStreams 的幂等守卫）
+    /// 1×1 透明常驻 QOpenGLWidget：钉住 xcb 的 GL 合成上屏路径，根治"切页闪现上一页内容"
+    /// （路径切换残像，见 frmmain.cpp 文件头 ComposeAnchorWidget 的注释）。用 QWidget* 持有，
+    /// 避免头文件引入 QOpenGLWidget 依赖。
+    QWidget *composeAnchor_ = nullptr;
     std::string workspace_;          ///< 业务资源根目录（model/face、roll_call_data 等）
 
 private:
@@ -303,11 +307,15 @@ private:
 
     // ========== 视频通道配置控件（源/备注/启用/级联模型，通道号一律 0-based） ==========
     QLineEdit *chNoteEdit_[4] = {nullptr, nullptr, nullptr, nullptr};  // 每路通道备注
+    /// 每路的「检测模型」入口按钮：文本即时显示该路已配置模型数（如「模型(2)」），
+    /// tooltip 列槽位顺序。改完模型/导入/删除后由 refreshChannelModelButtons() 统一刷新。
+    QPushButton *chModelBtn_[4] = {nullptr, nullptr, nullptr, nullptr};
+    void refreshChannelModelButtons();  ///< 按 config 重刷四颗模型入口按钮的文本与 tooltip
     /// 每路引用的视频流下拉。**只在 initDebugPage() 里建**，所以调用点都要判空
     /// （登录门在设置页之前，showLoginGate 阶段这些指针还是 nullptr）。
     QComboBox *chSourceCombo_[4] = {nullptr, nullptr, nullptr, nullptr};  // 每路引用的视频流
     QLineEdit *channelSourceEdit(int channel) const;    ///< 通道号(0..3) → 源地址输入框（已整片隐藏，不再读写）
-    void browseChannelSource(int channel);             ///< 浏览本地文件 → 建一条流并给本路引用
+    QLabel *channelFlowHint_ = nullptr;                 ///< 常驻的「先在流库建流，再回下拉选流」引导
     /// @brief 用 config 重灌四路下拉（注册表条目 + 内联/未选两项），不触发任何写盘
     /// 全程 blockSignals：任何一次调用都不该被当成"用户选了某项"去落盘/重开流。
     void refreshChannelSourceCombos();
@@ -409,15 +417,6 @@ private:
     void testSelectedModel();
 
 private slots:
-    // ========== 4路视频浏览按钮 ==========
-    // 名字是 .ui 的对象名自动连接（on_<控件名>_clicked），四颗钮在 Designer 里是四个
-    // 独立对象，所以只能有四个槽；实现全部转调 browseChannelSource(ch)，
-    // 通道号在这里 +1 基转 0 基——程序内部一律 0-based。
-    void on_btnBrowseCh1_clicked();  ///< 通道1 视频浏览
-    void on_btnBrowseCh2_clicked();  ///< 通道2 视频浏览
-    void on_btnBrowseCh3_clicked();  ///< 通道3 视频浏览
-    void on_btnBrowseCh4_clicked();  ///< 通道4 视频浏览
-
     // ========== 阈值变化槽 ==========
     /// 置信度阈值变化（全局档 = 回落链的底座）
     /// ⚠ 第一句必须是 qFuzzyCompare 早退：valueChanged 是**每一步**发一次，

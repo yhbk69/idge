@@ -1396,3 +1396,27 @@ target_link_libraries(geofence_shots
 )
 
 target_compile_definitions(geofence_shots PRIVATE ZERO_COPY)
+
+# ============================================================================
+# 视频流管理对话框离屏出图工具（tools/stream_editor_shot）
+# 实证「列表只显示名称 + 编辑按钮」的界面口径；不碰现场 config.json
+# （load 不存在的路径拿默认值，示例流只进内存）。
+# 仓库根运行：QT_QPA_PLATFORM=offscreen ./build/build_rk3588_linux/stream_editor_shot <出图.png>
+# ============================================================================
+add_executable(stream_editor_shot
+    tools/stream_editor_shot/main.cpp
+    src/ui/form/stream_editor_dialog.cpp
+    src/ui/core/theme.cpp
+    src/ui/core/qthelper.cpp
+    src/base/config/ConfigManager.cpp
+)
+
+target_link_libraries(stream_editor_shot
+    Qt5::Core
+    Qt5::Gui
+    Qt5::Widgets
+    Qt5::Network
+    pthread
+)
+
+target_compile_definitions(stream_editor_shot PRIVATE ZERO_COPY)
