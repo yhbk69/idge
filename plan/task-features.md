@@ -199,7 +199,7 @@
 
 针对「触屏弹窗右上角三钮过小 / 弹窗尺寸偏小且无法拖边缘放大」的方案讨论，
 五条取舍已确认，全部落地在 `src/ui/core/qthelper.cpp` 的 `installTouchDialogPolicy()`
-与 `src/ui/form/frmmain.cpp`。进程级事件过滤器作用于**所有 QDialog**，无需逐个改弹窗。
+与 `src/ui/mainwindow/frmmain.cpp`。进程级事件过滤器作用于**所有 QDialog**，无需逐个改弹窗。
 
 | # | 确认结论 | 落地位置与做法 |
 |---|---|---|

@@ -14,7 +14,7 @@
  *   - 本文件全是相对路径，所以一切都随 cwd 变（见下面那块"约定"注释），
  *     需要绝对路径的调用方（QStorageInfo、内嵌 http 服务的 rootPath）必须自己
  *     QFileInfo::absoluteFilePath() 之后再传出去——两边都有踩过坑的记录，
- *     分别见 src/base/sysinfo/README.md 与 src/media/server/README.md。
+ *     分别见 src/base/system_info/README.md 与 src/media/server/README.md。
  */
 // ============================================================================
 // runtime_paths.h — 运行时数据路径唯一事实源

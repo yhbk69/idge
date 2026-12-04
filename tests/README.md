@@ -4,7 +4,7 @@
 
 C++ 测试源码目录。含二十三个测试程序与一个人工联调工具：
 
-- `test_database.cpp`：针对 `src/biz/db/` 的检测记录 DAO / 报警记录 DAO /
+- `test_database.cpp`：针对 `src/business/database/` 的检测记录 DAO / 报警记录 DAO /
   DatabaseManager 做初始化、插入、批量插入、条件查询、统计、状态更新与维护
   （vacuum/过期清理）、**老库补列与 task_id 回填**的黑盒断言测试，输出 `[PASS]/[FAIL]` 与通过/失败计数。
 - `test_equipment.cpp`：设备盘点全链离线自测（无人值守板端验收），串起
@@ -75,7 +75,7 @@ C++ 测试源码目录。含二十三个测试程序与一个人工联调工具�
   以及顶层 `platform`/`streams` 老布局走同一套引用判据。
   ⚠ 测试配置里 `platform.localHost` 必须给非通配值：`advertiseHost` 缺省取它，留空就是 `0.0.0.0`，
   会被"通配地址平台回不了话"那条判据整段拒掉，测的就不是引用而是 IPv4 校验了。
-- `test_alarm_uplink.cpp`：报警上行（`src/biz/ws/alarm_uplink_engine`）的**离线契约自检**，
+- `test_alarm_uplink.cpp`：报警上行（`src/business/websocket/alarm_uplink_engine`）的**离线契约自检**，
   用 `FakeTransport` 顶掉 `WsClient`，所以不链 WebSockets、不建线程、不要 GUI，纯 `Qt5::Core`。
   十八组断言覆盖四类事：①`alarm_info` 报文形状（两种 `media_transport` 各一套字段）；
   ②`ws_binary` 档的 `media_begin`/分块/`media_end` 帧序与游标；③`url` 档只发地址——
@@ -105,7 +105,7 @@ C++ 测试源码目录。含二十三个测试程序与一个人工联调工具�
   —— 报警详情框与施工详情框共用这一份，渲染口径散成两处就等于字段契约也有两处）。
   只链 `Qt5::Core` + `Qt5::Gui` + zbar，不开摄像头、不起 GUI 线程。
 - `test_pad_wire.cpp`：Pad 接口 v1 **出站 JSON 映射**的离线契约自检（16 组，含 `deviceId` 派生）。
-  `AlarmRecord` → `alarm` / `alarm_update` 的唯一出口（`src/biz/pad/pad_wire.cpp`）：
+  `AlarmRecord` → `alarm` / `alarm_update` 的唯一出口（`src/business/pad/pad_wire.cpp`）：
   时区偏移补齐与游标反向换算的往返一致（对端按 `updatedAt` 合并与推进游标，偏移缺失=整批漏同步）、
   `rectified` 映射成 `PENDING+readAt`、只有 `disposed` 才映射 `DISPOSED`（"我看过了"不许上报成"我处理过了"）、
   `taskId` 只取 `construction_info.construction_id`（取错键对端按施工计划过滤一条都不显示）、
@@ -230,7 +230,7 @@ cmake --build build/build_rk3588_linux --target test_gb28181_source_ref -j"$(npr
 cmake --build build/build_rk3588_linux --target test_stream_params -j"$(nproc)"
 cd build/build_rk3588_linux && ./test_stream_params [3秒素材] [黑洞地址]   # 默认 /tmp/idge_probe_3s.mp4 + rtsp://192.0.2.1:554/live
 
-# Pad 接口 v1（src/biz/pad）三连：映射层 → 库侧游标 → 服务端线上。改协议字段时按顺序跑，
+# Pad 接口 v1（src/business/pad）三连：映射层 → 库侧游标 → 服务端线上。改协议字段时按顺序跑，
 # 前两个不需要网络，第三个会在 127.0.0.1:18899 上起真服务端
 ./build/build_rk3588_linux/test_pad_wire            # 纯 Qt Core，与 cwd 无关
 ./build/build_rk3588_linux/test_pad_sync            # 内存库，无 config.json 依赖
@@ -287,7 +287,7 @@ curl -o /tmp/x.jpg '<sink 打出的 snapshot/media_begin url>' && sha256sum /tmp
 早先写 `> 0` 是测试自己的历史 bug（在内存库上永远失败）。
 `test_database` 的源文件是**显式列在 CMakeLists 里**的（不像主目标那样 GLOB），
 `alarm_dao` 一旦引用新模块就会链接期报 undefined reference —— 它现在额外链
-`src/biz/session/construction_session.cpp`（`taskIdForInsert()` 在 `task_id` 列为空时要回落
+`src/business/session/construction_session.cpp`（`taskIdForInsert()` 在 `task_id` 列为空时要回落
 `ConstructionInfo::taskIdFromJsonText()` 解老行的 `construction_info`）。
 `test_equipment` 的 db 与任务目录全部落在 `/tmp/equip_check_<pid>/`、`test_rollcall` 落在
 `/tmp/rollcall_check_<pid>/`（含 test.jpg 副本，隔离 exe 的 `_faces.json` 残留），跑完即删，不碰正式 `data/roll_call_data`。
@@ -295,9 +295,9 @@ curl -o /tmp/x.jpg '<sink 打出的 snapshot/media_begin url>' && sha256sum /tmp
 ## 依赖关系
 
 - Qt5 Core / Qt5 Sql、`3rdparty/sqlite`、`3rdparty/jsoncpp`
-- `src/biz/db/`（database_manager、detection_dao、alarm_dao）
-- `test_equipment` 另链：盘点/点名服务全套（`src/biz/service`、`src/biz/db/business_db_manager`、
-  `src/base/imaging`、`src/ai/recognition`、`src/ai/model_repo`、`src/base/config`）+
+- `src/business/database/`（database_manager、detection_dao、alarm_dao）
+- `test_equipment` 另链：盘点/点名服务全套（`src/business/service`、`src/business/database/business_db_manager`、
+  `src/base/imaging`、`src/ai/recognition`、`src/ai/task`、`src/base/config`）+
   rknnrt / OpenCV / libturbojpeg / RGA（CMake 里用 `-Wl,--exclude-libs,ALL`
   阻止静态 turbojpeg 的 `jpeg_*` 符号劫持系统 OpenCV imgcodecs 的 libjpeg ABI）
 - `test_rollcall` 另链：点名服务 + 两套识别器（`face_recognizer` 对照用 exe 链路与
@@ -369,8 +369,8 @@ curl -o /tmp/x.jpg '<sink 打出的 snapshot/media_begin url>' && sha256sum /tmp
   "`run.sh` 不需要为此加 `LD_LIBRARY_PATH`"只对 RPATH 的那几个成立，说的是主程序）。临时口径：
   `LD_LIBRARY_PATH=$PWD/3rdparty/openssl1.1.0/lib:$PWD/3rdparty/zlmediakit/aarch64 ./build/.../test_pad_http_api`。
   治本是给剩下那些 target 也补上 `"LINKER:--disable-new-dtags"`，本轮没动（改动面 = 十几个 target 的链接行）。
-- 断言基于 `src/biz/db/` 接口行为（如"批量插入10条"后 `queryByTimeRange` 期望 ≥11 条），
+- 断言基于 `src/business/database/` 接口行为（如"批量插入10条"后 `queryByTimeRange` 期望 ≥11 条），
   改动 DAO 语义时需同步核对用例假设。
 - 测试进程为单线程顺序执行，`testsPassed/testsFailed` 为全局计数，多线程化时需加锁。
-- 注意与 `src/biz/db/business_db_manager`（业务库 roll_call.db）区分：本测试覆盖的是
-  `src/biz/db/`（检测/报警库 idge.db）。
+- 注意与 `src/business/database/business_db_manager`（业务库 roll_call.db）区分：本测试覆盖的是
+  `src/business/database/`（检测/报警库 idge.db）。

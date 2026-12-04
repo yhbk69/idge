@@ -68,7 +68,7 @@ task.stopBestEffort(1500);                      // UI 友好：超时 detach（�
   解码线程每帧取一次槽位参数快照填进 `TaskData`，`PpeTask::run()` 原样传给 `detect()`。
   好处是这帧用的就是采它时的阈值，也不需要新增第二条"GUI 运行期可碰"的共享状态。
   两个字段带类内默认 `0.25f/0.45f`——忘填等于今天的行为，而不是吃到未初始化的垃圾。
-- **时间单位隐患**：`TaskData::time` → `od_results.time` 回填链携带的是 **epoch 纳秒**，与 `common.hpp` 毫秒文档、`src/biz/alarm` 纳秒限流常量三方不一致；本层只是"搬运"，勿在任务层顺手换算（详见 `src/ai/yolo11/common.hpp` ⚠ 注释）。
+- **时间单位隐患**：`TaskData::time` → `od_results.time` 回填链携带的是 **epoch 纳秒**，与 `common.hpp` 毫秒文档、`src/business/alarm` 纳秒限流常量三方不一致；本层只是"搬运"，勿在任务层顺手换算（详见 `src/ai/yolo11/common.hpp` ⚠ 注释）。
 - `BaseTask` 是占位基类：调用其 init/run 即链接错误，禁止经基类指针多态删除；PpeTask 未继承它。
 - `PpeTask` 生命周期：构造后未 start 即 put → 解引用空 taskQueue_；stopBestEffort detach 后析构 delete 队列存在在途线程 UAF 风险——上层策略是只停不删。
 - `core_mask` 是位掩码（CORE_0=1、CORE_1=2、CORE_2=4），`+idx%3` 轮转依赖位值连续这一 rknn_api 细节，勿按序号理解。

@@ -3,7 +3,7 @@
 > 所属域：**base 基础设施域**（依赖方向 base ← media/ai/biz/ui）。
 > 前身是 `src/base/utils`——那个目录里同时住着 C 风格图像 I/O、软件绘制、Qt 解码兜底、
 > 路径解析、日志宏和"点名/盘点任务目录管理"，八类东西一个抽屉。
-> 2026-10-29 拆分：图像相关的留下，`task_manager` 归位 `src/biz/service/`（唯二调用者都在那），
+> 2026-10-29 拆分：图像相关的留下，`task_manager` 归位 `src/business/service/`（唯二调用者都在那），
 > `perf_probe.h` 上移到 `src/base/`（与 `runtime_paths.h` 同级），
 > 零调用的 `logging.h`/`path_utils.*`/`xml_utils.*` 与 `file_utils.cpp` 里未声明就没人调的 `load_model` 一并删除。
 
@@ -24,7 +24,7 @@
 | `draw_utils.h/.cpp` | OpenCV 版画框封装：绿色实线框（唯一/正常）、黄色虚线框（重复）、人脸区域裁剪 `cropFaceRegion`，供点名与盘点结果标注 |
 | `qt_image_utils.h` | header-only 的 Qt 安全解码：`loadPixmapSafe` 用 OpenCV 解码规避板端 Qt JPEG/libjpeg ABI 冲突，失败再回退 ImageMagick `convert`；另有 `thumbnailSidecarPath`/`loadThumbnailScaled` |
 
-同批搬走的两件（不在本目录）：`src/biz/service/task_manager.h/.cpp`（任务目录/唯一文件名/图片落盘，
+同批搬走的两件（不在本目录）：`src/business/service/task_manager.h/.cpp`（任务目录/唯一文件名/图片落盘，
 业务侧产物组织规则）、`src/base/perf_probe.h`（`IDGE_PERF`/`IDGE_NODRAW` 环境变量采样开关）。
 
 ## 核心类与流程
@@ -74,8 +74,8 @@ QPixmap pm = loadPixmapSafe(QString::fromStdString(photoPath));
   `image_buffer_t`/`_rect_t`/格式枚举）。
 - **Rockchip 专有**：`im2d.h`/`drmrga.h` 提供 RGA 2D 硬件加速，运行时不可用则自动 CPU 回退。
 - **被上层使用**：`src/ai/yolo11`（`yolo11_model.hpp` 用 `read_data_from_file` 读 .rknn、用 `letterbox_t`）、
-  `src/media/reader`（`image_utils`/`image_drawing`）、`src/biz/service`（`draw_utils`/`qt_image_utils`）、
-  `src/ui/form`+`src/ui/widgets`（`qt_image_utils`）。
+  `src/media/reader`（`image_utils`/`image_drawing`）、`src/business/service`（`draw_utils`/`qt_image_utils`）、
+  `src/ui/mainwindow`+`src/ui/widgets`（`qt_image_utils`）。
 - **内部自洽**：`image_utils.cpp` 复用同目录 `file_utils.h`，`image_drawing.cpp` 复用同目录 `font.h`；
   `draw_utils` 与 `image_drawing` 互不包含（一个 OpenCV、一个裸 buffer）。
 - ⚠ **已知域倒置（未修）**：`image_utils.h` 与 `image_drawing.h` include `common.hpp`，

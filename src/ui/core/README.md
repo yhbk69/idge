@@ -118,7 +118,7 @@ Makefile 里那条 `qrc_qss.o:` **前置依赖为空**，改 `blacksoft.css` 后
 **资源别名由「qrc 文件所在目录 + qrc 内相对路径 + prefix」决定，改目录名/挪 qss 位置会直接破坏 `:/qss/…` 字符串**：
 `qss.qrc` 必须与 `qss/` 同级，`qrc/*.qrc` 必须与 `qrc/<子目录>` 同级。
 
-皮肤生效链路（`src/ui/form/frmmain.cpp` 的 `initStyle()`）：
+皮肤生效链路（`src/ui/mainwindow/frmmain.cpp` 的 `initStyle()`）：
 
 ```cpp
 QString qss = QtHelper::getStyle(":/qss/blacksoft.css");   // 全工程唯一加载点
@@ -249,7 +249,7 @@ if (!qss.isEmpty()) {
 顶部导航已从"图标+文字（`ToolButtonTextUnderIcon`）"改为**纯文字**，`IconHelper` 只留给标题栏三钮的 glyph；
 `labIco`（日历 glyph）隐藏。顺带删掉了"双击标题栏切最大化"——触屏上是误触源。
 （当初记的第二条理由"窗口尺寸一变围栏像素坐标就漂"在 2026-10-30 已不成立：围栏顶点改存
-归一化坐标，见 `src/biz/geofence/README.md`。但双击仍然不该回来，误触源这条就够了。）
+归一化坐标，见 `src/business/geofence/README.md`。但双击仍然不该回来，误触源这条就够了。）
 
 ## 手指拖动滚动（`QtHelper::enableTouchScroll`，2026-10-30 批次）
 
@@ -304,7 +304,7 @@ mutter 的 `meta_window_is_fullscreen()` 才是它主动收起 top-bar/dash 的�
 ## 依赖关系
 
 - 依赖 `src/head.h`（聚合 QtCore/QtGui/QtWidgets）与 Qt5（Core/Gui/Widgets）；图标全部走 qrc 路径，不读文件系统；
-- 被 `src/main.cpp`、`src/ui/form/*`（theme 10 处、qthelper 6 处、iconhelper 1 处）、`src/ui/widgets/*`（theme 4 处、qthelper 2 处）引用；
+- 被 `src/main.cpp`、`src/ui/mainwindow/*`（theme 10 处、qthelper 6 处、iconhelper 1 处）、`src/ui/widgets/*`（theme 4 处、qthelper 2 处）引用；
   **本目录不反向依赖 form/widgets**；
 - 与仓库根 `res/main.qrc` 并列的三个资源入口：`res/*.qrc` 由 GLOB 收入，注册 `:/image/main_*.png`、`:/gl/*.fsh|.vsh`
   以及**同名**的 `:/font/iconfont.ttf`、`:/font/fontawesome-webfont.ttf`（与 `qrc/font.qrc` 重复注册，rcc 出警告、先到者生效；
@@ -312,7 +312,7 @@ mutter 的 `meta_window_is_fullscreen()` 才是它主动收起 top-bar/dash 的�
 
 ## 注意事项
 
-- 组件为移植通用代码，**不要随意修改**，否则影响全部窗体外观；业务改动应放在 `src/ui/form` 层。
+- 组件为移植通用代码，**不要随意修改**，否则影响全部窗体外观；业务改动应放在 `src/ui/mainwindow` 层。
 - `QtHelper::setStyle(qssFile)` 与 `frmMain::initStyle()` 都硬编码依赖 QSS 首行 `QPalette{background:#RRGGBB…`
   （`qss.mid(20, 7)`）；css 尾部 `/*TextColor:*/ … /*HighColor:*/` 标记注释同样被 `getQssColor` 解析，换色时必须保留。
 - `AppInit::eventFilter` 的拖动状态是 `static` 全局共享：同一时刻只能拖一个窗体，且只在 GUI 线程回调。

@@ -108,7 +108,7 @@ main() 事件循环结束之后
 - **`liveUrl` 不认手填前缀**：`RtspLiveService::baseUrl()` 无条件走本函数（没有 override 入参），
   所以 `media_base_url` 修不好直播，只修得好图片和片段。
 - **手填前缀会抑制本地这台服务**：装配处那两处的条件是
-  `mediaOverride.isEmpty() && !media.running()`（`src/ui/form/frmmain.cpp` 起 Pad WS 与
+  `mediaOverride.isEmpty() && !media.running()`（`src/ui/mainwindow/frmmain.cpp` 起 Pad WS 与
   Pad HTTP 的两段），`media_base_url` 非空时**连 8090 都不起**，
   填了个没人听的地址也没有任何提示。想「既手填地址、字节又由本机 8090 出」目前做不到，
   得让 `alarm_uplink.enabled` 且 `media_transport="url"`（那是另一条起服务的路）。
@@ -131,9 +131,9 @@ main() 事件循环结束之后
   `libmk_api.so` 自身 NEEDED `libssl.so.1.1`，由 `3rdparty/openssl1.1.0/lib` 进 RPATH 解决
   ——本工程链接期带 `LINKER:--disable-new-dtags`，写出来的是 **DT_RPATH**（`readelf -d` tag `0x0f`），
   会**传递**地满足下游依赖，所以 `run.sh` 不需要额外加 `LD_LIBRARY_PATH`。
-- 被 `src/ui/form/frmmain.cpp` 起、被 `src/main.cpp` 停；`AlarmUplink` 只要一个 `baseUrl` 字符串。
+- 被 `src/ui/mainwindow/frmmain.cpp` 起、被 `src/main.cpp` 停；`AlarmUplink` 只要一个 `baseUrl` 字符串。
 - **media 域不 include biz 域**，所以地址换算的 `mediaUrlFor()` 留在
-  `src/biz/ws/alarm_uplink_engine.h`，由 `AlarmUplink` 把 `rootDir` 与 `baseUrl` 喂给它，
+  `src/business/websocket/alarm_uplink_engine.h`，由 `AlarmUplink` 把 `rootDir` 与 `baseUrl` 喂给它，
   本服务不参与任何路径判断。
 - 本目录新增文件需根 `CMakeLists.txt` 的 media GLOB 覆盖到（`src/media/server/` 在 GLOB 范围内）。
 

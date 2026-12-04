@@ -235,38 +235,42 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/src/base/config             # 配置管理（JSON 解析）
     ${CMAKE_SOURCE_DIR}/src/base/queue              # 阻塞队列/优先级队列/最新帧槽
     ${CMAKE_SOURCE_DIR}/src/base/imaging            # 图像读写/绘制/letterbox/Qt 安全解码（含文件读写原语）
-    ${CMAKE_SOURCE_DIR}/src/base/sysinfo            # /proc 与 /sys 运行指标采样（看板与 Pad 接口共用同一份口径）
+    ${CMAKE_SOURCE_DIR}/src/base/system_info            # /proc 与 /sys 运行指标采样（看板与 Pad 接口共用同一份口径）
 
     # --- media 视频管线域 ---
     ${CMAKE_SOURCE_DIR}/src/media                 # 媒体运行时初始化
     ${CMAKE_SOURCE_DIR}/src/media/reader            # 视频读取（FFmpeg 硬解/MPP 解码/录像）
-    ${CMAKE_SOURCE_DIR}/src/media/rga               # RGA 色彩转换
+    ${CMAKE_SOURCE_DIR}/src/media               # RGA 色彩转换
     ${CMAKE_SOURCE_DIR}/src/media/server            # 内嵌 http 文件服务（报警媒体出地址用；全工程唯一 include mk_*.h 的目录）
 
     # --- ai 推理与模型应用域 ---
-    ${CMAKE_SOURCE_DIR}/src/ai/model_repo           # 模型库注册表（扫描/导入/级联槽位）
+    ${CMAKE_SOURCE_DIR}/src/ai/task           # 模型库注册表（扫描/导入/级联槽位）
     ${CMAKE_SOURCE_DIR}/src/ai/recognition          # 人脸识别桥接（fork+execv 调 tools/face_recognition）
     ${CMAKE_SOURCE_DIR}/src/ai/task                 # 检测任务（PpeTask 及其数据结构）
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11               # YOLOv11 RKNN 推理
 
     # --- biz 业务域 ---
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm               # 报警管理（去重、限流）
-    ${CMAKE_SOURCE_DIR}/src/biz/db                  # 数据持久层（业务 sqlite3 + 报警 QtSQL 两套）
-    ${CMAKE_SOURCE_DIR}/src/biz/geofence            # 电子围栏（形状、检测、覆盖层）
-    ${CMAKE_SOURCE_DIR}/src/biz/ladderguard         # 登高守护规则引擎（几何匹配 + 三态状态机）
-    ${CMAKE_SOURCE_DIR}/src/biz/fireguard           # 动火监护规则引擎（明火在场需≥2人）
-    ${CMAKE_SOURCE_DIR}/src/biz/pad                 # Pad 接口 v1 的服务端（WS 报警推送 + 出站 JSON 映射）
-    ${CMAKE_SOURCE_DIR}/src/biz/qrcode              # 二维码解码（ZBar 封装，登录与智能识别共用）
-    ${CMAKE_SOURCE_DIR}/src/biz/service             # 点名/盘点业务服务
-    ${CMAKE_SOURCE_DIR}/src/biz/session             # 施工信息与登录会话
-    ${CMAKE_SOURCE_DIR}/src/biz/sip                 # GB28181 国标视频推流（SIP/RTP/PS）
-    ${CMAKE_SOURCE_DIR}/src/biz/onvif               # ONVIF 自动发现与选择接入
-    ${CMAKE_SOURCE_DIR}/src/biz/ws                  # WebSocket 客户端（Pad↔Aibox 通信）
+    ${CMAKE_SOURCE_DIR}/src/business/alarm               # 报警管理（去重、限流）
+    ${CMAKE_SOURCE_DIR}/src/business/database                  # 数据持久层（业务 sqlite3 + 报警 QtSQL 两套）
+    ${CMAKE_SOURCE_DIR}/src/business/geofence            # 电子围栏（形状、检测、覆盖层）
+    ${CMAKE_SOURCE_DIR}/src/business/guards         # 登高守护规则引擎（几何匹配 + 三态状态机）
+    ${CMAKE_SOURCE_DIR}/src/business/guards           # 动火监护规则引擎（明火在场需≥2人）
+    ${CMAKE_SOURCE_DIR}/src/business/pad                 # Pad 接口 v1 的服务端（WS 报警推送 + 出站 JSON 映射）
+    ${CMAKE_SOURCE_DIR}/src/ai/recognition              # 二维码解码（ZBar 封装，登录与智能识别共用）
+    ${CMAKE_SOURCE_DIR}/src/business/service             # 点名/盘点业务服务
+    ${CMAKE_SOURCE_DIR}/src/business/session             # 施工信息与登录会话
+    ${CMAKE_SOURCE_DIR}/src/business/sip                 # GB28181 国标视频推流（SIP/RTP/PS）
+    ${CMAKE_SOURCE_DIR}/src/business/onvif               # ONVIF 自动发现与选择接入
+    ${CMAKE_SOURCE_DIR}/src/business/websocket                  # WebSocket 客户端（Pad↔Aibox 通信）
 
     # --- ui 界面域 ---
-    ${CMAKE_SOURCE_DIR}/src/ui/core                 # 主题/Qt 助手/图标字体/启动钩子 + qss 皮肤与字体翻译资源
-    ${CMAKE_SOURCE_DIR}/src/ui/form                 # 窗口界面（主窗口、视频窗口）
-    ${CMAKE_SOURCE_DIR}/src/ui/widgets              # 可复用控件与 EGL/GL 渲染
+    ${CMAKE_SOURCE_DIR}/src/ui/core                 # 主题/Qt 助手/图标字体/启动钩子
+    ${CMAKE_SOURCE_DIR}/src/ui/mainwindow           # 主窗口（frmmain 家族）
+    ${CMAKE_SOURCE_DIR}/src/ui/video                # 视频窗口与录像解码
+    ${CMAKE_SOURCE_DIR}/src/ui/dialogs              # 对话框集合
+    ${CMAKE_SOURCE_DIR}/src/ui/pages                # 业务页面（登录/点名/盘点/识别）
+    ${CMAKE_SOURCE_DIR}/src/ui/widgets              # 可复用控件
+    ${CMAKE_SOURCE_DIR}/src/ui/render               # GL/EGL 渲染
 )
 
 # ============================================================================
@@ -357,10 +361,10 @@ file(GLOB PROJECT_SOURCES CONFIGURE_DEPENDS
 # qt5_add_big_resources: 将资源文件嵌入到可执行文件中
 # 使用大资源模式（big resources），适合包含大量资源的项目
 qt5_add_big_resources(CORE_HELPER_SOURCES_QRC
-    ${CMAKE_SOURCE_DIR}/src/ui/core/qrc/font.qrc    # 字体资源
-    ${CMAKE_SOURCE_DIR}/src/ui/core/qrc/image.qrc   # 图片资源
-    ${CMAKE_SOURCE_DIR}/src/ui/core/qrc/qm.qrc      # 翻译文件
-    ${CMAKE_SOURCE_DIR}/src/ui/core/qrc/wasm.qrc    # 中文字体兜底（注册 /font/DroidSansFallback.ttf）
+    ${CMAKE_SOURCE_DIR}/res/font.qrc    # 字体资源
+    ${CMAKE_SOURCE_DIR}/res/image.qrc   # 图片资源
+    ${CMAKE_SOURCE_DIR}/res/qm.qrc      # 翻译文件
+    ${CMAKE_SOURCE_DIR}/res/wasm.qrc    # 中文字体兜底（注册 /font/DroidSansFallback.ttf）
 )
 
 # 皮肤资源单独走 qt5_add_resources（**不是** big_resources）。
@@ -371,7 +375,7 @@ qt5_add_big_resources(CORE_HELPER_SOURCES_QRC
 # qrc_resources.cpp 规则：resources.qrc + shutter.wav + .depends）。
 # qss.qrc 只有 1 个 21KB css + 23 张小图标，本来也不需要 big 模式。
 qt5_add_resources(CORE_QRC
-    ${CMAKE_SOURCE_DIR}/src/ui/core/qss.qrc         # blacksoft 皮肤（:/qss/...）
+    ${CMAKE_SOURCE_DIR}/res/qss.qrc         # blacksoft 皮肤（:/qss/...）
 )
 
 # 拍照快门音效资源（人员点名/设备盘点模块）
@@ -520,17 +524,17 @@ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
 # 数据库模块测试
 add_executable(test_database
     tests/test_database.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/db/alarm_dao.cpp
+    src/business/database/database_manager.cpp
+    src/business/database/detection_dao.cpp
+    src/business/database/alarm_dao.cpp
     # alarm_dao 的 constructionFacets 要用 ConstructionInfo 的键名常量，
     # 而测试目标显式列源文件（不像主目标那样 GLOB），漏了就链接期 undefined reference。
-    src/biz/session/construction_session.cpp
+    src/business/session/construction_session.cpp
 )
 
 target_include_directories(test_database PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/db
+    ${CMAKE_SOURCE_DIR}/src/business/database
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11
     ${CMAKE_SOURCE_DIR}/src/alarm
     ${CMAKE_SOURCE_DIR}/3rdparty/jsoncpp/include
@@ -554,18 +558,18 @@ target_compile_definitions(test_database PRIVATE ZERO_COPY)
 # ============================================================================
 add_executable(test_equipment
     tests/test_equipment.cpp
-    src/biz/service/equipment_inventory_service.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/service/roll_call_service.cpp
-    src/biz/db/business_db_manager.cpp
-    src/biz/service/task_manager.cpp
+    src/business/service/equipment_inventory_service.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/service/roll_call_service.cpp
+    src/business/database/business_db_manager.cpp
+    src/business/service/task_manager.cpp
     src/base/imaging/draw_utils.cpp
     src/base/imaging/image_utils.cpp
     src/base/imaging/image_drawing.cpp
     src/base/imaging/file_utils.cpp
     src/ai/recognition/face_recognizer.cpp
     src/ai/recognition/in_process_face_recognizer.cpp
-    src/ai/model_repo/model_registry.cpp
+    src/ai/task/model_registry.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -596,9 +600,9 @@ target_link_options(test_equipment PRIVATE -Wl,--exclude-libs,ALL)
 # ============================================================================
 add_executable(test_rollcall
     tests/test_rollcall.cpp
-    src/biz/service/roll_call_service.cpp
-    src/biz/db/business_db_manager.cpp
-    src/biz/service/task_manager.cpp
+    src/business/service/roll_call_service.cpp
+    src/business/database/business_db_manager.cpp
+    src/business/service/task_manager.cpp
     src/base/imaging/draw_utils.cpp
     src/base/imaging/image_utils.cpp
     src/base/imaging/image_drawing.cpp
@@ -683,12 +687,12 @@ target_link_libraries(test_latest_frame_slot
 # ============================================================================
 add_executable(test_alarm_uplink
     tests/test_alarm_uplink.cpp
-    src/biz/ws/alarm_uplink_engine.cpp
-    src/biz/ws/media_payload.cpp
+    src/business/websocket/alarm_uplink_engine.cpp
+    src/business/websocket/media_payload.cpp
 )
 
 target_include_directories(test_alarm_uplink PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/ws
+    ${CMAKE_SOURCE_DIR}/src/business/websocket
 )
 
 target_link_libraries(test_alarm_uplink
@@ -703,18 +707,18 @@ target_link_libraries(test_alarm_uplink
 # ============================================================================
 add_executable(test_pad_wire
     tests/test_pad_wire.cpp
-    src/biz/pad/pad_wire.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
-    src/biz/ws/alarm_uplink_engine.cpp
-    src/biz/session/construction_session.cpp   # pad_wire 的 taskId 取值判据复用这一处实现
+    src/business/pad/pad_wire.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
+    src/business/websocket/alarm_uplink_engine.cpp
+    src/business/session/construction_session.cpp   # pad_wire 的 taskId 取值判据复用这一处实现
 )
 
 target_include_directories(test_pad_wire PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/pad
-    ${CMAKE_SOURCE_DIR}/src/biz/ws
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
-    ${CMAKE_SOURCE_DIR}/src/biz/session
+    ${CMAKE_SOURCE_DIR}/src/business/pad
+    ${CMAKE_SOURCE_DIR}/src/business/websocket
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/session
 )
 
 target_link_libraries(test_pad_wire
@@ -728,16 +732,16 @@ target_link_libraries(test_pad_wire
 # ============================================================================
 add_executable(test_pad_sync
     tests/test_pad_sync.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/session/construction_session.cpp
+    src/business/database/database_manager.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/session/construction_session.cpp
 )
 
 target_include_directories(test_pad_sync PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/db
+    ${CMAKE_SOURCE_DIR}/src/business/database
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
     ${CMAKE_SOURCE_DIR}/3rdparty/jsoncpp/include
     ${CMAKE_SOURCE_DIR}/3rdparty/sqlite
 )
@@ -758,17 +762,17 @@ target_link_libraries(test_pad_sync
 # ============================================================================
 add_executable(test_pad_ws_server
     tests/test_pad_ws_server.cpp
-    src/biz/pad/pad_ws_server.cpp
-    src/biz/pad/pad_wire.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
-    src/biz/ws/alarm_uplink_engine.cpp
-    src/biz/alarm/alarm_manager.cpp
-    src/biz/alarm/alarm_track_gate.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/session/construction_session.cpp
+    src/business/pad/pad_ws_server.cpp
+    src/business/pad/pad_wire.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
+    src/business/websocket/alarm_uplink_engine.cpp
+    src/business/alarm/alarm_manager.cpp
+    src/business/alarm/alarm_track_gate.cpp
+    src/business/database/database_manager.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/database/detection_dao.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -777,11 +781,11 @@ add_executable(test_pad_ws_server
 
 target_include_directories(test_pad_ws_server PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/pad
-    ${CMAKE_SOURCE_DIR}/src/biz/ws
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
-    ${CMAKE_SOURCE_DIR}/src/biz/db
-    ${CMAKE_SOURCE_DIR}/src/biz/session
+    ${CMAKE_SOURCE_DIR}/src/business/pad
+    ${CMAKE_SOURCE_DIR}/src/business/websocket
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/database
+    ${CMAKE_SOURCE_DIR}/src/business/session
     ${CMAKE_SOURCE_DIR}/src/base
     ${CMAKE_SOURCE_DIR}/src/base/config
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11
@@ -807,12 +811,12 @@ target_link_libraries(test_pad_ws_server
 # ============================================================================
 add_executable(test_pad_http_message
     tests/test_pad_http_message.cpp
-    src/biz/pad/pad_http_message.cpp
+    src/business/pad/pad_http_message.cpp
 )
 
 target_include_directories(test_pad_http_message PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/pad
+    ${CMAKE_SOURCE_DIR}/src/business/pad
 )
 
 target_link_libraries(test_pad_http_message
@@ -830,38 +834,38 @@ target_link_libraries(test_pad_http_message
 # ============================================================================
 add_executable(test_pad_http_api
     tests/test_pad_http_api.cpp
-    src/biz/pad/pad_http_message.cpp
-    src/biz/pad/pad_http_server.cpp
-    src/biz/pad/pad_http_api.cpp
-    src/biz/pad/pad_http_alarms.cpp
-    src/biz/pad/pad_http_fences.cpp
-    src/biz/pad/pad_http_streams.cpp
-    src/biz/pad/pad_http_device.cpp
-    src/biz/pad/pad_request_cache.cpp
-    src/biz/pad/pad_wire.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
-    src/biz/pad/pad_ws_server.cpp
-    src/biz/ws/alarm_uplink_engine.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/geofence/fence_frame_renderer.cpp
+    src/business/pad/pad_http_message.cpp
+    src/business/pad/pad_http_server.cpp
+    src/business/pad/pad_http_api.cpp
+    src/business/pad/pad_http_alarms.cpp
+    src/business/pad/pad_http_fences.cpp
+    src/business/pad/pad_http_streams.cpp
+    src/business/pad/pad_http_device.cpp
+    src/business/pad/pad_request_cache.cpp
+    src/business/pad/pad_wire.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
+    src/business/pad/pad_ws_server.cpp
+    src/business/websocket/alarm_uplink_engine.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/geofence/fence_frame_renderer.cpp
     # §5.3 的 apply/disable 现在会把 Pad 围栏并进检测快照（FenceManager::refreshFromStores），
     # 所以判定那两文件也进了本目标的依赖闭包。
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/fence_checker.cpp
-    src/biz/alarm/alarm_manager.cpp
-    src/biz/alarm/alarm_track_gate.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/session/construction_session.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/fence_checker.cpp
+    src/business/alarm/alarm_manager.cpp
+    src/business/alarm/alarm_track_gate.cpp
+    src/business/database/database_manager.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/database/detection_dao.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
     src/base/config/ConfigManager_services.cpp
-    src/base/sysinfo/device_stats.cpp
-    src/ai/model_repo/model_registry.cpp
+    src/base/system_info/device_stats.cpp
+    src/ai/task/model_registry.cpp
     # pad_http_api.cpp 现在引用 RtspLiveService（§6.1 liveUrl 优先指带框 RTSP 直播源），
     # 所以把它的实现 + ZLM 环境门 + HttpFileService（firstUsableIpv4）一并拉进测试目标。
     src/media/server/rtsp_live_service.cpp
@@ -872,16 +876,16 @@ add_executable(test_pad_http_api
 
 target_include_directories(test_pad_http_api PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/pad
-    ${CMAKE_SOURCE_DIR}/src/biz/ws
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
-    ${CMAKE_SOURCE_DIR}/src/biz/db
-    ${CMAKE_SOURCE_DIR}/src/biz/geofence
-    ${CMAKE_SOURCE_DIR}/src/biz/session
+    ${CMAKE_SOURCE_DIR}/src/business/pad
+    ${CMAKE_SOURCE_DIR}/src/business/websocket
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/database
+    ${CMAKE_SOURCE_DIR}/src/business/geofence
+    ${CMAKE_SOURCE_DIR}/src/business/session
     ${CMAKE_SOURCE_DIR}/src/base
     ${CMAKE_SOURCE_DIR}/src/base/config
-    ${CMAKE_SOURCE_DIR}/src/base/sysinfo
-    ${CMAKE_SOURCE_DIR}/src/ai/model_repo
+    ${CMAKE_SOURCE_DIR}/src/base/system_info
+    ${CMAKE_SOURCE_DIR}/src/ai/task
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11
     ${CMAKE_SOURCE_DIR}/src/media/server
     ${CMAKE_SOURCE_DIR}/3rdparty/zlmediakit/include
@@ -917,11 +921,11 @@ target_link_libraries(test_pad_http_api
 # ============================================================================
 add_executable(test_geofence_role
     tests/test_geofence_role.cpp
-    src/biz/geofence/fence_checker.cpp
+    src/business/geofence/fence_checker.cpp
 )
 
 target_include_directories(test_geofence_role PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/geofence
+    ${CMAKE_SOURCE_DIR}/src/business/geofence
 )
 
 target_link_libraries(test_geofence_role
@@ -940,11 +944,11 @@ target_compile_definitions(test_geofence_role PRIVATE ZERO_COPY)
 # ============================================================================
 add_executable(test_ladder_guard
     tests/test_ladder_guard.cpp
-    src/biz/ladderguard/ladder_guard.cpp
+    src/business/guards/ladder_guard.cpp
 )
 
 target_include_directories(test_ladder_guard PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/ladderguard
+    ${CMAKE_SOURCE_DIR}/src/business/guards
 )
 
 # ============================================================================
@@ -954,11 +958,11 @@ target_include_directories(test_ladder_guard PRIVATE
 # ============================================================================
 add_executable(test_fire_guard
     tests/test_fire_guard.cpp
-    src/biz/fireguard/fire_guard.cpp
+    src/business/guards/fire_guard.cpp
 )
 
 target_include_directories(test_fire_guard PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/fireguard
+    ${CMAKE_SOURCE_DIR}/src/business/guards
 )
 
 # ============================================================================
@@ -971,14 +975,14 @@ target_include_directories(test_fire_guard PRIVATE
 # ============================================================================
 add_executable(test_alarm_track
     tests/test_alarm_track.cpp
-    src/biz/alarm/alarm_track_gate.cpp
-    src/biz/alarm/alarm_manager.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/session/construction_session.cpp
+    src/business/alarm/alarm_track_gate.cpp
+    src/business/alarm/alarm_manager.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
+    src/business/database/database_manager.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/database/detection_dao.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -987,9 +991,9 @@ add_executable(test_alarm_track
 
 target_include_directories(test_alarm_track PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
-    ${CMAKE_SOURCE_DIR}/src/biz/db
-    ${CMAKE_SOURCE_DIR}/src/biz/session
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/database
+    ${CMAKE_SOURCE_DIR}/src/business/session
     ${CMAKE_SOURCE_DIR}/src/base
     ${CMAKE_SOURCE_DIR}/src/base/config
     ${CMAKE_SOURCE_DIR}/src/ai/yolo11
@@ -1015,11 +1019,11 @@ target_link_libraries(test_alarm_track
 # ============================================================================
 add_executable(test_media_prune
     tests/test_media_prune.cpp
-    src/biz/alarm/alarm_media_prune.cpp
+    src/business/alarm/alarm_media_prune.cpp
 )
 
 target_include_directories(test_media_prune PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/alarm
+    ${CMAKE_SOURCE_DIR}/src/business/alarm
 )
 
 target_link_libraries(test_media_prune
@@ -1038,12 +1042,12 @@ target_compile_definitions(test_media_prune PRIVATE ZERO_COPY)
 # ============================================================================
 add_executable(test_fence_merge
     tests/test_fence_merge.cpp
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/fence_checker.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/session/construction_session.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/fence_checker.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/database/database_manager.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -1073,14 +1077,14 @@ add_executable(test_fence_canvas
     src/ui/widgets/fence_manage_widget.cpp
     src/ui/core/qthelper.cpp
     src/ui/core/theme.cpp
-    src/biz/geofence/fence_overlay.cpp
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/fence_checker.cpp
-    src/biz/geofence/fence_frame_renderer.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/session/construction_session.cpp
+    src/business/geofence/fence_overlay.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/fence_checker.cpp
+    src/business/geofence/fence_frame_renderer.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/database/database_manager.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -1109,13 +1113,13 @@ target_compile_definitions(test_fence_canvas PRIVATE ZERO_COPY)
 # ============================================================================
 add_executable(test_construction_qr
     tests/test_construction_qr.cpp
-    src/biz/session/construction_session.cpp
-    src/biz/qrcode/qr_decoder.cpp
+    src/business/session/construction_session.cpp
+    src/ai/recognition/qr_decoder.cpp
 )
 
 target_include_directories(test_construction_qr PRIVATE
-    ${CMAKE_SOURCE_DIR}/src/biz/session
-    ${CMAKE_SOURCE_DIR}/src/biz/qrcode
+    ${CMAKE_SOURCE_DIR}/src/business/session
+    ${CMAKE_SOURCE_DIR}/src/ai/recognition
 )
 
 target_link_libraries(test_construction_qr
@@ -1176,7 +1180,7 @@ add_executable(test_gb28181_source_ref
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
     src/base/config/ConfigManager_services.cpp
-    src/biz/sip/gb28181_config.cpp
+    src/business/sip/gb28181_config.cpp
 )
 
 target_link_libraries(test_gb28181_source_ref
@@ -1199,37 +1203,37 @@ add_executable(test_channel_reload
     src/media/reader/video_recorder.cpp
     src/ai/task/ppe_task.cpp
     src/ai/task/base_task.cpp
-    src/ai/model_repo/model_registry.cpp
+    src/ai/task/model_registry.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
     src/base/config/ConfigManager_services.cpp
     src/base/buffer/dma_alloc.cpp
     src/base/buffer/DmaFrameBuffer.cpp
-    src/biz/alarm/alarm_manager.cpp
-    src/biz/alarm/alarm_track_gate.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
+    src/business/alarm/alarm_manager.cpp
+    src/business/alarm/alarm_track_gate.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
     # alarm_manager.cpp 的 makeAlarmRecord() 现在给每条报警盖施工信息戳，
     # 于是本目标的依赖闭包里多了一个会话实现。漏了它就是三个 undefined reference
     # （instance / snapshot / toJson），而链接错误比编译错误更难归因到这里。
-    src/biz/session/construction_session.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/fence_checker.cpp
+    src/business/session/construction_session.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/database/detection_dao.cpp
+    src/business/database/database_manager.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/fence_checker.cpp
     # 登高守护：ffmpeg_video_decoder.cpp 调 Tracker::step/setParams/reset + mergeLadders，
     # 依赖闭包里漏了它就是三个 undefined reference（test_stream_params 首个撞上的就是这个）
-    src/biz/ladderguard/ladder_guard.cpp
-    src/biz/fireguard/fire_guard.cpp
+    src/business/guards/ladder_guard.cpp
+    src/business/guards/fire_guard.cpp
     src/base/imaging/image_utils.cpp
     src/base/imaging/image_drawing.cpp
     src/base/imaging/draw_utils.cpp
     src/base/imaging/file_utils.cpp
-    src/biz/service/task_manager.cpp
+    src/business/service/task_manager.cpp
     # ffmpeg_video_decoder.cpp 现在引用 RtspLiveService（带框码流推 RTSP 直播），
     # 所以把它的实现 + ZLM 环境门 + HttpFileService（firstUsableIpv4）补进本目标的依赖闭包。
     src/media/server/rtsp_live_service.cpp
@@ -1297,34 +1301,34 @@ add_executable(test_stream_params
     src/media/reader/video_recorder.cpp
     src/ai/task/ppe_task.cpp
     src/ai/task/base_task.cpp
-    src/ai/model_repo/model_registry.cpp
+    src/ai/task/model_registry.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
     src/base/config/ConfigManager_services.cpp
     src/base/buffer/dma_alloc.cpp
     src/base/buffer/DmaFrameBuffer.cpp
-    src/biz/alarm/alarm_manager.cpp
-    src/biz/alarm/alarm_track_gate.cpp
-    src/biz/alarm/alarm_labels.cpp
-    src/biz/alarm/alarm_media_prune.cpp
-    src/biz/session/construction_session.cpp
-    src/biz/db/alarm_dao.cpp
-    src/biz/db/detection_dao.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/fence_checker.cpp
+    src/business/alarm/alarm_manager.cpp
+    src/business/alarm/alarm_track_gate.cpp
+    src/business/alarm/alarm_labels.cpp
+    src/business/alarm/alarm_media_prune.cpp
+    src/business/session/construction_session.cpp
+    src/business/database/alarm_dao.cpp
+    src/business/database/detection_dao.cpp
+    src/business/database/database_manager.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/fence_checker.cpp
     # 登高守护：ffmpeg_video_decoder.cpp 调 Tracker::step/setParams/reset + mergeLadders，
     # 依赖闭包里漏了它就是三个 undefined reference（test_stream_params 首个撞上的就是这个）
-    src/biz/ladderguard/ladder_guard.cpp
-    src/biz/fireguard/fire_guard.cpp
+    src/business/guards/ladder_guard.cpp
+    src/business/guards/fire_guard.cpp
     src/base/imaging/image_utils.cpp
     src/base/imaging/image_drawing.cpp
     src/base/imaging/draw_utils.cpp
     src/base/imaging/file_utils.cpp
-    src/biz/service/task_manager.cpp
+    src/business/service/task_manager.cpp
     # 同 test_channel_reload：ffmpeg_video_decoder.cpp 依赖 RtspLiveService
     src/media/server/rtsp_live_service.cpp
     src/media/server/zlm_env.cpp
@@ -1408,14 +1412,14 @@ add_executable(geofence_shots
     tools/geofence_shots/main.cpp
     src/ui/widgets/fence_canvas.cpp
     src/ui/core/theme.cpp   # 画布底色/文字色走 theme::color()，不链它就是 undefined reference
-    src/biz/geofence/fence_overlay.cpp
-    src/biz/geofence/fence_manager.cpp
-    src/biz/geofence/fence_checker.cpp
-    src/biz/geofence/fence_frame_renderer.cpp
-    src/biz/geofence/pad_fence_store.cpp
-    src/biz/geofence/native_fence_store.cpp
-    src/biz/db/database_manager.cpp
-    src/biz/session/construction_session.cpp
+    src/business/geofence/fence_overlay.cpp
+    src/business/geofence/fence_manager.cpp
+    src/business/geofence/fence_checker.cpp
+    src/business/geofence/fence_frame_renderer.cpp
+    src/business/geofence/pad_fence_store.cpp
+    src/business/geofence/native_fence_store.cpp
+    src/business/database/database_manager.cpp
+    src/business/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
     src/base/config/ConfigManager_video.cpp
     src/base/config/ConfigManager_rules.cpp
@@ -1441,7 +1445,7 @@ target_compile_definitions(geofence_shots PRIVATE ZERO_COPY)
 # ============================================================================
 add_executable(stream_editor_shot
     tools/stream_editor_shot/main.cpp
-    src/ui/form/stream_editor_dialog.cpp
+    src/ui/dialogs/stream_editor_dialog.cpp
     src/ui/core/theme.cpp
     src/ui/core/qthelper.cpp
     src/base/config/ConfigManager.cpp
@@ -1468,7 +1472,7 @@ target_compile_definitions(stream_editor_shot PRIVATE ZERO_COPY)
 add_executable(session_detail_shot
     tools/session_detail_shot/main.cpp
     src/ui/widgets/construction_detail_dialog.cpp
-    src/biz/session/construction_session.cpp
+    src/business/session/construction_session.cpp
     src/ui/core/theme.cpp
     src/ui/core/qthelper.cpp
 )

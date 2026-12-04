@@ -193,8 +193,8 @@ RTSP 路因此做三件事把延迟压住：
 
 ## 依赖关系
 
-- **上游调用**：`src/ui/form/*`（UI 窗口持有解码器）、`main.cpp`；
-- **下游依赖**：`src/base/buffer`（DmaBufferPool/DmaFrameBuffer）、`src/media/rga`（RgaUtils）、`src/ai/yolo11`+`src/ai/task`（PpeTask/TaskData）、`src/base/queue`（PriorityQueue）、FFmpeg(libav*) + MPP、RKNN runtime（SCRFD）、EGL（fd→纹理渲染）、Qt（信号槽）。
+- **上游调用**：`src/ui/mainwindow/*`（UI 窗口持有解码器）、`main.cpp`；
+- **下游依赖**：`src/base/buffer`（DmaBufferPool/DmaFrameBuffer）、`src/media`（RgaUtils）、`src/ai/yolo11`+`src/ai/task`（PpeTask/TaskData）、`src/base/queue`（PriorityQueue）、FFmpeg(libav*) + MPP、RKNN runtime（SCRFD）、EGL（fd→纹理渲染）、Qt（信号槽）。
 
 ## 注意事项
 
@@ -202,7 +202,7 @@ RTSP 路因此做三件事把延迟压住：
   直接拖垮检测与显示，"宁可不录也不能为录制牺牲主流程"。因此 `droppedFrameCount()` 持续增长
   或日志出现 `recording disabled` 时，应先看 VPU/RGA 负载而不是改码率。
 - **RGBA stride 必须换算成像素再传**：`DmaFrameBuffer::stride()` 是字节 pitch，而 RGA 的
-  `wstride/hstride` 单位是像素/行（详见 `src/media/rga/README.md`），RGBA 要 `/4`。
+  `wstride/hstride` 单位是像素/行（详见 `src/media/README.md`），RGBA 要 `/4`。
   传错时内核会报 "required ... byte but only got ..."，`VideoRecorder::encodeFrame()`
   入口另有 `wstride` 合理性检查（`<w` 或 `>2w` 直接判为误传并丢帧）。
 - **每槽循环不能合并**：`BoxSmoother` 按**单一标签空间**做 IoU 匹配，把多个槽的框合成一份列表会让
@@ -256,7 +256,7 @@ RTSP 路因此做三件事把延迟压住：
   逐个 `isThreadFinished()` 确认"的前提下才真删，确认不了的转入 `quarantine_`（宁可漏一个对象，
   也不在 detach 的线程脚下抽走内存）；`dmaBufferPool_` 借用遵循"最后一个引用释放自动归还"，新增提前 return 必须保证归还。
 - **已知隐患**（详见各文件头注释）：
-  - `image_buffer_t::time`/`TaskData::time` 实际为 **epoch 纳秒**，而 `common.hpp` 文档写毫秒、`src/biz/alarm` 限流常量按纳秒比较——单位三方不一致，勿随手"换算"；
+  - `image_buffer_t::time`/`TaskData::time` 实际为 **epoch 纳秒**，而 `common.hpp` 文档写毫秒、`src/business/alarm` 限流常量按纳秒比较——单位三方不一致，勿随手"换算"；
   - EOF drain 分支仅 unref 尾部 packet，可能丢最后几帧；
   - `camera_preview_decoder` 的 `ppeTasks_` 生命周期策略与主流水线"只停不删"不同，退出时序敏感；
   - EAGAIN 忙等依赖 v4l2 阻塞模式，非规范做法（性能可接受，已注释登记）。

@@ -26,7 +26,7 @@
 ## 2. 工作区目录约定（IDGE_WORKSPACE）
 
 人员点名、设备盘点、智能识别三个业务模块的资源路径以环境变量 `IDGE_WORKSPACE` 为根目录，
-**缺省回退到当前工作目录**（见 `src/ui/form/frmmain.cpp`）：
+**缺省回退到当前工作目录**（见 `src/ui/mainwindow/frmmain.cpp`）：
 
 ```bash
 export IDGE_WORKSPACE=/home/pi/cc/idge_work   # 示例
@@ -78,18 +78,18 @@ $IDGE_WORKSPACE/
 | `video.channels` | 数组，**下标即通道号（0-based）**，条目里的 `channel` 字段只给人看。每路 = `source_id`（引用上面那张表）/`source`（内联地址，旧口径，仍支持）/`note`/`enabled`/`models`。**解析只有 `ConfigManager::resolveChannelSource()` 一处**：`source_id` 命中→用那条流；为空→回落内联 `source`；`source_id` 悬空→**不回退**，这一路不开 + 一条 warning。`models` 的顺序就是级联槽位顺序（画面上 `M1/M2/…` 前缀、报警 `result_id`），重排会改号；`enabled=false` 表示这一路不开流。这三项在设置页改完都会**重开该路**（见 §八 第 10 条）；换流用每路的下拉、换本地文件点「浏览」（它会在注册表里建一条 `type=file` 的流并引用），只有直接改 config 文件需要自己动一次该通道配置 |
 | `detect` | `conf_threshold`/`nms_threshold` 是**全局底座**（默认 0.25/0.45），推理侧真的读：回落链 `video.models[id].conf_threshold` → `detect.conf_threshold` → 形参默认值，唯一解析点 `ModelRegistry::resolveConfThreshold()`。conf 有**下限 0.05**（`conf=0` 会打穿量化模型的预筛、把推理线程跑死），nms 没有下限。⚠ `class_num`/`threads` 是**假开关**：已连 getter 一起删掉（类别数属于每个模型，推理线程数 = 各通道模型数之和，设置页显示的是真实值），老配置里残留的这两个键程序不再读取 |
 | （无 `video.render`） | 推理间隔是编译期的 `frame_count % 3`（`ffmpeg_video_decoder.cpp` 的 4.6 节），**没有配置键**，别在 JSON 里加 `render.sampleInterval`——它只会变成一个改了不生效的假开关 |
-| `geofence` | 围栏**不属于级联**：复用该通道已有的检测结果、只做几何判定，不额外占用 NPU。`enabled` 总开关、`alarmClass` **单值触发类别**（默认 `person`，必须是该通道某个模型 `labels.txt` 里的叫法）、`throttleSeconds` 报警**节流下限**（默认 10 秒，每通道**每角色**每类别窗口内只留一条）、`channels` 每路的矩形/多边形顶点（overlay 像素坐标，随存 `overlay_w`/`overlay_h`，改窗口布局会偏移），**每个形状自带 `role`**——`forbidden` 禁区（进去就报）/ `workzone` 岗区域（待在外面就报），同一通道可混用。`mode`（`inside_alarm`/`outside_alarm`）**已退役**：唯一读者是 `FenceManager::loadFromConfig` 里给无 `role` 键的老形状补角色的迁移分支。报警语义是**进入沿**：走进禁区报 1 条、站在里面不动不再报；人在所有岗区域之外报 1 条「离岗」、回岗待 >1.5 秒再出来才算新事件（事件表在解码器 `fenceTracks_`，按角色分池，见 `src/biz/geofence/README.md`） |
+| `geofence` | 围栏**不属于级联**：复用该通道已有的检测结果、只做几何判定，不额外占用 NPU。`enabled` 总开关、`alarmClass` **单值触发类别**（默认 `person`，必须是该通道某个模型 `labels.txt` 里的叫法）、`throttleSeconds` 报警**节流下限**（默认 10 秒，每通道**每角色**每类别窗口内只留一条）、`channels` 每路的矩形/多边形顶点（overlay 像素坐标，随存 `overlay_w`/`overlay_h`，改窗口布局会偏移），**每个形状自带 `role`**——`forbidden` 禁区（进去就报）/ `workzone` 岗区域（待在外面就报），同一通道可混用。`mode`（`inside_alarm`/`outside_alarm`）**已退役**：唯一读者是 `FenceManager::loadFromConfig` 里给无 `role` 键的老形状补角色的迁移分支。报警语义是**进入沿**：走进禁区报 1 条、站在里面不动不再报；人在所有岗区域之外报 1 条「离岗」、回岗待 >1.5 秒再出来才算新事件（事件表在解码器 `fenceTracks_`，按角色分池，见 `src/business/geofence/README.md`） |
 | `database` | `storeDetections`（报警相关检测明细是否入 `detections` 表）与 `detectionRetentionDays`（保留天数）；写成 `null` 等于吃默认值 true/30 |
 | `recording` | 报警视频硬件编码录制（**默认 `enabled=true`**，报警必带关联片段是需求验收项）；`buffer_seconds` 需 ≥ 片段窗口 3+2 秒，缺键默认 8（`config_example.json` 模板当前写 5） |
 | `smartRecognition` | 智能识别四张卡片（二维码/OCR/点名/盘点）共用的取流地址；键缺省时自动探测摄像头节点（MJPEG 优先，其次 CSI/rkisp 的 NV12、YUYV），探测不到退回 `/dev/video0`。仅 getter，设置页不编辑 |
 | `websocket` | Pad↔Aibox 客户端：`server_url`（空=整条链路不启动，设置页可改）+ 心跳/重连间隔（仅 JSON）。**本机是客户端，这条连接本身不监听端口**；它是旧协议，v1 之后由下面的 `pad_server` 取代（去留待接口方确认） |
-| `pad_server` | **Pad 接口 v1 的入站 WS 服务端**（本机是 WS 服务端，Pad 连进来收报警）。`enabled` **默认 `true`**（2026-11-04 现场定：本机就是给 Pad 连的；显式写 `false` 才关）——这是明文零鉴权的入站口，唯一的门是握手 Origin 白名单。`port` 默认 **8900**（A4 定案：8899 归 `http://<host>:8899/api/`，WS 走 `ws://<host>:8900/`；媒体出站是第三个口 `media_http_port` 8090）；`media_base_url` 空=复用内嵌文件服务的自动地址。调试设置页有「Pad 服务端（WS 入站）」分组（开关/端口/路径/设备 ID/证据地址前缀/同步上限，「保存并应用」= 写配置 + 停服再起服）；握手只放空 Origin 与 `android-app://*`（其余 403，判据 `originAllowed()` 一处）。落点 [src/biz/pad/](src/biz/pad/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md)。**这一条只推报警，写不进来**——写面是下面那台 |
-| `pad_http` | **Pad 接口 v1 的入站 HTTP `/api/` 面**（v1 §4 报警处置 · §5 围栏 · §6 实时视频 · §7 设备/健康 · §9 媒体地址口径；2026-11-05 落地）。`enabled` **默认 `true`**、`port` 默认 **8899**、`max_body_mb` 26、`expose_stream_credentials` **false**（`liveUrl` 剥掉 `rtsp://user:pass@` 的口令）、`fence_frames` true（`apply` 渲一张合成画面 PNG）、`dispose_options` 空=用内置两条措辞。**明文零鉴权而且可写**：局域网内任何设备都能改报警状态与围栏；这一台**没有** Origin 门（对端不是浏览器，判据没意义），所以"要不要开"是部署决定而不是代码决定。调试设置页有「Pad HTTP 服务端（/api/ 入站）」分组，改完点「保存并应用」= 写配置 + `stop()` + 重装路由 + `start()`（HTTP 用自建 `QTcpServer`，可以重绑；8090 那台不行）。四个写接口都按 §2.5 只认 `requestId` 做幂等，重放返回首次那份响应一字不差。落点 [src/biz/pad/](src/biz/pad/README.md) 与 [src/biz/geofence/](src/biz/geofence/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md) |
+| `pad_server` | **Pad 接口 v1 的入站 WS 服务端**（本机是 WS 服务端，Pad 连进来收报警）。`enabled` **默认 `true`**（2026-11-04 现场定：本机就是给 Pad 连的；显式写 `false` 才关）——这是明文零鉴权的入站口，唯一的门是握手 Origin 白名单。`port` 默认 **8900**（A4 定案：8899 归 `http://<host>:8899/api/`，WS 走 `ws://<host>:8900/`；媒体出站是第三个口 `media_http_port` 8090）；`media_base_url` 空=复用内嵌文件服务的自动地址。调试设置页有「Pad 服务端（WS 入站）」分组（开关/端口/路径/设备 ID/证据地址前缀/同步上限，「保存并应用」= 写配置 + 停服再起服）；握手只放空 Origin 与 `android-app://*`（其余 403，判据 `originAllowed()` 一处）。落点 [src/business/pad/](src/business/pad/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md)。**这一条只推报警，写不进来**——写面是下面那台 |
+| `pad_http` | **Pad 接口 v1 的入站 HTTP `/api/` 面**（v1 §4 报警处置 · §5 围栏 · §6 实时视频 · §7 设备/健康 · §9 媒体地址口径；2026-11-05 落地）。`enabled` **默认 `true`**、`port` 默认 **8899**、`max_body_mb` 26、`expose_stream_credentials` **false**（`liveUrl` 剥掉 `rtsp://user:pass@` 的口令）、`fence_frames` true（`apply` 渲一张合成画面 PNG）、`dispose_options` 空=用内置两条措辞。**明文零鉴权而且可写**：局域网内任何设备都能改报警状态与围栏；这一台**没有** Origin 门（对端不是浏览器，判据没意义），所以"要不要开"是部署决定而不是代码决定。调试设置页有「Pad HTTP 服务端（/api/ 入站）」分组，改完点「保存并应用」= 写配置 + `stop()` + 重装路由 + `start()`（HTTP 用自建 `QTcpServer`，可以重绑；8090 那台不行）。四个写接口都按 §2.5 只认 `requestId` 做幂等，重放返回首次那份响应一字不差。落点 [src/business/pad/](src/business/pad/README.md) 与 [src/business/geofence/](src/business/geofence/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md) |
 | `alarm_uplink` | 本机报警的**上行推送**（`enabled` **默认 `false`**——往外发数据必须人开）。两段式：报警当刻发 `alarm_info`（文字 + 媒体地址承诺），媒体写稳后再发 `media_begin`。`media_transport` 默认 `url`＝本机起内嵌 http 静态文件服务（**监听 `media_http_port`，默认 8090，明文零鉴权**）只在 JSON 里发地址；`ws_binary`＝字节走 WS 分块帧（已实测，代码保留、非默认）。只能改 JSON，设置页无控件；键表见 [src/base/config/README.md](src/base/config/README.md) |
 
-另有一整段 **`gb28181`** 不经 `ConfigManager`，由 `src/biz/sip/gb28181_config.cpp` 直接读文件
+另有一整段 **`gb28181`** 不经 `ConfigManager`，由 `src/business/sip/gb28181_config.cpp` 直接读文件
 （国标推流的平台参数与通道列表；无此段即不启用推流），但会被 `save()` 原样保留。明细见
-[src/base/config/README.md](src/base/config/README.md)、[src/biz/sip/README.md](src/biz/sip/README.md)。
+[src/base/config/README.md](src/base/config/README.md)、[src/business/sip/README.md](src/business/sip/README.md)。
 
 报警记录写入 `data/idge.db`（Qt SQL 检测库），抓拍图片保存在 `data/alarms/YYYYMMDD/` 目录。
 打开 `recording.enabled` 后（出厂即开），同一目录还会多出报警前后共 5 秒、**带检测框**的视频片段：
@@ -231,8 +231,8 @@ export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/mali:3rdparty/ffmpeg-rkmpp/lib
 之前是枚举第一个命中项，会选中板载 4G 模块那张 `usb0` 的点对点地址，Pad 侧图片+直播一起挂）。
 §6.1 的 `liveUrl` 共用同一判据但**不认** `pad_server.media_base_url`。判据与复测数字见
 `src/media/server/README.md`「自动地址挑哪张口」 |
-| **入站 TCP** | `pad_server.port`，默认 **8900** | 仅 `pad_server.enabled=true`（**出厂 `true`**，2026-11-04 起） | Pad 接口 v1 的 WS 服务端（**只读**：往外推报警，写不进来），`listen(QHostAddress::Any)`，**明文、零鉴权**（§2.3 规定不鉴权）。唯一的门是 Origin 白名单：空 Origin 与 `android-app://*` 放行，带 `http(s)://` Origin 的握手回 **403**——判据在 `pad_ws_server.cpp` 的 `originAllowed()` 一处，放行别的来源改那里并回来更新本行。口径见 `src/biz/pad/README.md` |
-| **入站 TCP** | `pad_http.port`，默认 **8899** | 仅 `pad_http.enabled=true`（**出厂 `true`**，2026-11-05 起） | Pad 接口 v1 的 HTTP `/api/` 面，`listen(QHostAddress::Any)`，**明文、零鉴权、可写**：处置/误报/已读 + 围栏建/改/下发/停用/删草稿。这是本机**唯一一个能被外部改状态的 TCP 口**——不想开就写 `pad_http.enabled=false`（关掉是不 bind，不是 bind 了再拒）。HTTP 没有 Origin 门（浏览器之外的客户端不发 Origin，这条判据对 `android-app://` 无意义），唯一的出站收敛是 `liveUrl` 默认剥掉视频源口令。**可以运行期重开**，调试设置页改端口点「保存并应用」即生效。口径与待确认清单见 `src/biz/pad/README.md` |
+| **入站 TCP** | `pad_server.port`，默认 **8900** | 仅 `pad_server.enabled=true`（**出厂 `true`**，2026-11-04 起） | Pad 接口 v1 的 WS 服务端（**只读**：往外推报警，写不进来），`listen(QHostAddress::Any)`，**明文、零鉴权**（§2.3 规定不鉴权）。唯一的门是 Origin 白名单：空 Origin 与 `android-app://*` 放行，带 `http(s)://` Origin 的握手回 **403**——判据在 `pad_ws_server.cpp` 的 `originAllowed()` 一处，放行别的来源改那里并回来更新本行。口径见 `src/business/pad/README.md` |
+| **入站 TCP** | `pad_http.port`，默认 **8899** | 仅 `pad_http.enabled=true`（**出厂 `true`**，2026-11-05 起） | Pad 接口 v1 的 HTTP `/api/` 面，`listen(QHostAddress::Any)`，**明文、零鉴权、可写**：处置/误报/已读 + 围栏建/改/下发/停用/删草稿。这是本机**唯一一个能被外部改状态的 TCP 口**——不想开就写 `pad_http.enabled=false`（关掉是不 bind，不是 bind 了再拒）。HTTP 没有 Origin 门（浏览器之外的客户端不发 Origin，这条判据对 `android-app://` 无意义），唯一的出站收敛是 `liveUrl` 默认剥掉视频源口令。**可以运行期重开**，调试设置页改端口点「保存并应用」即生效。口径与待确认清单见 `src/business/pad/README.md` |
 | 出入站 UDP | `gb28181.platform.localSipPort`（默认 5060）本机 `bind` | 仅 `gb28181` 段能凑出 platform + streams | SIP 注册/心跳/MANSCDP 收发（本机也收平台报文，但它是 UDP、不是 TCP 监听口）；RTP 推流另按 SDP 协商走 TCP/UDP。**当前 `platform.transport` 不影响发包，固定 UDP** |
 
 **出厂态三个入站口都在听**（2026-11-05 板端实测：同一 `idge` 进程 `ss -ltnp` 出 8090/8900/8899 三条）。
@@ -257,11 +257,11 @@ export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/mali:3rdparty/ffmpeg-rkmpp/lib
   `geofence.throttleSeconds`（默认 10 秒）只作每通道每角色每类别的节流下限
 - **登高守护**：梯上有人（攀爬者）且梯下无人看护（扶梯人）持续超过宽限期才报警（`ladder_no_spotter`）。
   与围栏同思路——不占新推理任务，复用同通道级联里梯子模型（`yolo11n-ladder`）与人模型（ppe）
-  的跨槽结果做几何判定 + 三态状态机（`src/biz/ladderguard/`）；几何阈值全是梯框 W/H 比例，
+  的跨槽结果做几何判定 + 三态状态机（`src/business/guards/`）；几何阈值全是梯框 W/H 比例，
   报警只在进入违规的沿出一次，扶梯人连续在场够久自动消警。配置段 `ladderguard`，设置页可改宽限/消警秒数
 - **动火监护**：画面出现明火/烟雾（动火作业）且现场人数不足门槛（默认 2 人 = 作业人 + 监火人）
   持续超过宽限期才报警（`fire_no_watcher`）。复用同通道明火模型（`yolo11n-fire`）与人模型的
-  跨槽结果，通道级三态状态机（`src/biz/fireguard/`）；与 fire/smoke 的普通检测报警分开，
+  跨槽结果，通道级三态状态机（`src/business/guards/`）；与 fire/smoke 的普通检测报警分开，
   报警只在进入违规的沿出一次，人数连续达标够久自动消警。配置段 `fireguard`，设置页可改人数门槛/宽限/消警秒数
 - **扫码登录（门禁）**：启动后先进登录页，用本机摄像头扫现场张贴的施工二维码。码内容是
   `qr-login-edge-v1.md` 定的嵌套 JSON：`person{id,name,role}` + `plan{taskId,线路/车站/作业内容/
@@ -348,12 +348,12 @@ Annex-B H.265（或 h264_rkmpp → H.264）AVPacket —— **同一份包两路�
 | 阶段 | 输入格式 | 输出格式 | 执行硬件 | 关键代码 |
 |------|----------|----------|----------|----------|
 | 解码 | H.264 码流 | NV12 DMA-BUF | VPU (MPP) | `src/media/reader/ffmpeg_video_decoder.cpp` |
-| 色彩转换 | NV12 DMA-BUF | RGBA DMA-BUF | RGA 硬件 | `src/media/rga/rga_converter.h` |
+| 色彩转换 | NV12 DMA-BUF | RGBA DMA-BUF | RGA 硬件 | `src/media/rga_converter.h` |
 | 推理预处理 | RGBA DMA-BUF | 640×640 RGB DMA-BUF | RGA 硬件 | `RgaConverter::rgba_to_rgb_resize()` |
 | NPU 推理 | 640×640 RGB | 检测结果 (80类) | NPU ×3 | `src/ai/yolo11/yolo11_model.hpp` |
 | 画框叠加 | RGBA DMA-BUF + 检测结果 | 带框的 RGBA DMA-BUF | CPU (mmap) | `src/base/imaging/draw_utils.*` |
-| 渲染 | RGBA DMA-BUF fd | 屏幕像素 | GPU (Mali) | `src/ui/widgets/EglImageRenderer.h` |
-| 围栏/报警 | 检测结果 | 报警记录 + 抓拍图 | CPU | `src/biz/geofence/`、`src/biz/alarm/` |
+| 渲染 | RGBA DMA-BUF fd | 屏幕像素 | GPU (Mali) | `src/ui/render/EglImageRenderer.h` |
+| 围栏/报警 | 检测结果 | 报警记录 + 抓拍图 | CPU | `src/business/geofence/`、`src/business/alarm/` |
 | 反向色彩转换 | RGBA DMA-BUF (带框) | NV12 DMA-BUF | RGA 硬件 | `RgaConverter::rgba_to_nv12()` |
 | 硬编码 | NV12 DMA-BUF | H.265/H.264 Annex-B 包 | VPU (MPP) | `src/media/reader/video_recorder.cpp` |
 | 片段封装 | 环形缓冲窗口包 | `.h265` 裸流 + `.mp4` 副本 | CPU (仅 memcpy/remux) | `VideoRecorder::dumpAnnexB/dumpMp4`、`src/media/reader/` ClipWriter |
@@ -364,12 +364,12 @@ Annex-B H.265（或 h264_rkmpp → H.264）AVPacket —— **同一份包两路�
 人员点名：摄像头预览(src/media/reader/camera_preview_decoder) → 抓拍 JPEG
     → SCRFD 检测 + 五点仿射对齐 + 512 维特征提取(进程内常驻
       src/ai/recognition/in_process_face_recognizer)
-    → 注册/比对/注销(src/biz/service/roll_call_service)
+    → 注册/比对/注销(src/business/service/roll_call_service)
     → 余弦相似度(归一化点积) + 贪心一对一匹配 → roll_call.db
 
 设备盘点：拍照 → 进程内 YOLO11 识别(src/ai/yolo11，权重=model/library/yolo11n-ppe，
     明火/工器具模型按 id 含 fire/tools 自动探测加入)
-    → 结果去重汇总 → src/biz/service/equipment_inventory_service → roll_call.db 任务/设备表
+    → 结果去重汇总 → src/business/service/equipment_inventory_service → roll_call.db 任务/设备表
 
 智能识别：对话框打开时新建 FFmpegVideoDecoder(InferenceMode::PreviewOnly——只解码取帧，
     不 buildCascadeTasks，一个 YOLO/RKNN 模型都不加载) 拉 smartRecognition.camera(缺省自动探测摄像头节点)
@@ -411,7 +411,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 | `src/base/` 基础设施 | buffer、queue、config、imaging、runtime_paths.h、perf_probe.h |
 | `src/media/` 视频管线 | reader、rga、server(报警上行的内嵌 http 静态文件服务) |
 | `src/ai/` 推理与模型应用 | yolo11、model_repo、recognition、task |
-| `src/biz/` 业务域 | alarm、geofence、ladderguard(登高守护规则引擎)、service、db(报警库+业务库)、sip(GB28181)、ws(Pad↔Aibox 客户端 + 报警上行引擎) |
+| `src/business/` 业务域 | alarm、geofence、ladderguard(登高守护规则引擎)、service、db(报警库+业务库)、sip(GB28181)、ws(Pad↔Aibox 客户端 + 报警上行引擎) |
 | `src/ui/` 界面层 | form、widgets(原 src/ui)、core(主题/Qt 助手 + qss 皮肤与资源) |
 
 ### 模块速查
@@ -420,29 +420,29 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 |------|------|------|
 | `src/main.cpp` | 应用入口（EGL 初始化、data/ 旧布局迁移） | — |
 | `src/base/runtime_paths.h` | 运行时数据路径唯一事实源（data/ = **当前工作目录**相对，非源码根） | [README](src/base/README.md) |
-| `src/ui/form/` | 主窗口与全部页面/对话框（视频、看板、报警、点名、盘点、智能识别、设置） | [README](src/ui/form/README.md) |
+| `src/ui/mainwindow/` | 主窗口与全部页面/对话框（视频、看板、报警、点名、盘点、智能识别、设置） | [README](src/ui/README.md) |
 | `src/ui/widgets/` | EGL/OpenGL ES 零拷贝渲染、视频控件、看板、报警列表 | [README](src/ui/widgets/README.md) |
 | `src/ui/core/` | 主题/Qt 助手/图标字体/启动钩子 + blacksoft 皮肤与字体、图片、翻译资源 | [README](src/ui/core/README.md) |
 | `src/media/reader/` | FFmpeg 解码线程、硬编环形录像(VideoRecorder/ClipWriter)、摄像头预览解码、SCRFD 人脸检测 | [README](src/media/reader/README.md) |
-| `src/media/rga/` | RGA 硬件加速封装 | [README](src/media/rga/README.md) |
+| `src/media/` | RGA 硬件加速封装 | [README](src/media/README.md) |
 | `src/media/server/` | 报警上行的内嵌 http 静态文件服务（ZLMediaKit `mk_*` 的唯一封装点，进程级单例、不可重入） | [README](src/media/server/README.md) |
 | `src/ai/yolo11/` | YOLO11 RKNN 推理核心、前后处理 | [README](src/ai/yolo11/README.md) |
-| `src/ai/model_repo/` | 模型库注册表（library 扫描/元数据/级联槽位解析） | [README](src/ai/model_repo/README.md) |
+| `src/ai/task/` | 模型库注册表（library 扫描/元数据/级联槽位解析） | [README](src/ai/task/README.md) |
 | `src/ai/task/` | 检测任务体系（PPE 任务 + 任务基类/配置/结果数据结构） | [README](src/ai/task/README.md) |
 | `src/ai/recognition/` | 人脸识别：进程内 `InProcessFaceRecognizer`（点名生产链）+ 外部 exe 桥接 `FaceRecognitionWrapper`（对照/CLI） | [README](src/ai/recognition/README.md) |
-| `src/biz/service/` | 人员点名 / 设备盘点业务服务 | [README](src/biz/service/README.md) |
-| `src/biz/alarm/` | 报警管理（限流、去重、抓拍、SQLite 持久化） | [README](src/biz/alarm/README.md) |
-| `src/biz/geofence/` | 电子围栏两套：本机判定（形状、角色、`FenceChecker`、绘制 overlay，存 `config.json`）与 **Pad v1 的围栏版本库**（`pad_fence_store` + `fence_frame_renderer`，存 idge.db，**不驱动判定**） | [README](src/biz/geofence/README.md) |
-| `src/biz/ladderguard/` | 登高守护规则引擎（纯逻辑）：梯框聚合、攀爬者/扶梯人分类、三态状态机 + 跨帧 IoU 跟踪；解码器跨槽收框喂入，报警类型 `ladder_no_spotter` | [README](src/biz/ladderguard/README.md) |
-| `src/biz/db/` | 数据持久层：报警库 idge.db（QtSQL DAO，5 张表：alarms/detections + Pad 的 request_cache/fences/fence_versions）+ 业务库 roll_call.db（sqlite3 原生） | [README](src/biz/db/README.md) |
-| `src/biz/sip/` | GB/T 28181 设备侧：SIP 注册心跳、MANSCDP、PS 复用、RTP 推流 | [README](src/biz/sip/README.md) |
-| `src/biz/ws/` | Pad↔Aibox WebSocket 客户端（入站报警 + 心跳重连，预留 get_streams/set_fence）**与本机报警上行**：报文组装、内存队列、水位闸门、ack/退避、媒体读盘泵（`alarm_uplink*`/`media_pump`）。**旧协议**，v1 之后待整块退役（报告冲突 B1） | — |
-| `src/biz/pad/` | **Pad 接口 v1 的服务端**（本机是被连的一方），两台：`QWebSocketServer` 收发 `hello_ack`/`pong`/`alarm`/`alarm_update`/`sync_result`/`error`；自建 `QTcpServer` 上的 HTTP `/api/` 面（§4 处置/误报/已读、§5 围栏六路由、§6 流与状态、§7 设备与健康），含 §2.5 的 `requestId` 幂等表；外加 `AlarmRecord`→v1 JSON 的唯一映射层。与 `src/biz/ws/` 方向相反，两套不能并存 | [README](src/biz/pad/README.md) |
+| `src/business/service/` | 人员点名 / 设备盘点业务服务 | [README](src/business/service/README.md) |
+| `src/business/alarm/` | 报警管理（限流、去重、抓拍、SQLite 持久化） | [README](src/business/alarm/README.md) |
+| `src/business/geofence/` | 电子围栏两套：本机判定（形状、角色、`FenceChecker`、绘制 overlay，存 `config.json`）与 **Pad v1 的围栏版本库**（`pad_fence_store` + `fence_frame_renderer`，存 idge.db，**不驱动判定**） | [README](src/business/geofence/README.md) |
+| `src/business/guards/` | 登高守护规则引擎（纯逻辑）：梯框聚合、攀爬者/扶梯人分类、三态状态机 + 跨帧 IoU 跟踪；解码器跨槽收框喂入，报警类型 `ladder_no_spotter` | [README](src/business/guards/README.md) |
+| `src/business/database/` | 数据持久层：报警库 idge.db（QtSQL DAO，5 张表：alarms/detections + Pad 的 request_cache/fences/fence_versions）+ 业务库 roll_call.db（sqlite3 原生） | [README](src/business/database/README.md) |
+| `src/business/sip/` | GB/T 28181 设备侧：SIP 注册心跳、MANSCDP、PS 复用、RTP 推流 | [README](src/business/sip/README.md) |
+| `src/business/websocket/` | Pad↔Aibox WebSocket 客户端（入站报警 + 心跳重连，预留 get_streams/set_fence）**与本机报警上行**：报文组装、内存队列、水位闸门、ack/退避、媒体读盘泵（`alarm_uplink*`/`media_pump`）。**旧协议**，v1 之后待整块退役（报告冲突 B1） | — |
+| `src/business/pad/` | **Pad 接口 v1 的服务端**（本机是被连的一方），两台：`QWebSocketServer` 收发 `hello_ack`/`pong`/`alarm`/`alarm_update`/`sync_result`/`error`；自建 `QTcpServer` 上的 HTTP `/api/` 面（§4 处置/误报/已读、§5 围栏六路由、§6 流与状态、§7 设备与健康），含 §2.5 的 `requestId` 幂等表；外加 `AlarmRecord`→v1 JSON 的唯一映射层。与 `src/business/websocket/` 方向相反，两套不能并存 | [README](src/business/pad/README.md) |
 | `src/base/config/` | ConfigManager 单例 + data/config.json 解析 | [README](src/base/config/README.md) |
 | `src/base/buffer/` | DMA-BUF 分配与帧缓冲池 | [README](src/base/buffer/README.md) |
 | `src/base/queue/` | 阻塞队列 / 优先级队列 / 最新帧槽 | [README](src/base/queue/README.md) |
 | `src/base/imaging/` | 图像读写/格式转换/letterbox、软件画框、Qt 安全解码、文件读写原语 | [README](src/base/imaging/README.md) |
-| `src/base/sysinfo/` | 设备运行指标采样（CPU/内存/温度/电池/NPU/磁盘/uptime/系统版本）——看板与 Pad `/api/device/status` 的同一份口径 | [README](src/base/sysinfo/README.md) |
+| `src/base/system_info/` | 设备运行指标采样（CPU/内存/温度/电池/NPU/磁盘/uptime/系统版本）——看板与 Pad `/api/device/status` 的同一份口径 | [README](src/base/system_info/README.md) |
 | `tools/face_recognition/` | 人脸识别命令行工具（CLI 验证/点名对照回归基准，产物输出 model/face/） | [README](tools/face_recognition/README.md) |
 | `model/` | 模型库 `library/<id>/`（ppe、ladder、fire、tools、ocr 等，一个模型一个目录）+ `train/`（训练侧 .pt/yaml/校准清单，程序不读） | [README](model/README.md) |
 | `data/` | 运行时数据（config/idge.db/alarms/backups/roll_call_data，内容不入库） | — |
@@ -498,7 +498,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
    "warning + 全默认值"分支——写注释不是启动报错，而是**静默丢掉整份现场配置**。且 `save()`
    是整文件重写、按键名字母序输出，任何排版都留不住。要放说明只能用数据键
    （`config_example.json` 里的 `_readme` 字符串数组即可原样往返）
-3. `src/ui/form/photo_selection_dialog.h`、`src/ui/form/video_decoder.*`、
+3. `src/ui/dialogs/photo_selection_dialog.h`、`src/ui/video/video_decoder.*`、
    `src/ai/task/base_task.*` 都在 GLOB 里被编译但无实例化点（清单见 roadmap §六；
    其余零调用文件已分两批删除——第一批 helmet_task/task_pool/frame_queue/ModelPool/ThreadPool/xml_utils，
    第二批（结构调整时顺带）core_helper 的 appdata/customstyle/delegate/base64helper 四对 + base/utils 的 logging/path_utils）
@@ -598,7 +598,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
     8090 那台仍然不行（见第 13 条）；
     ④HTTP 写接口全部按 §2.5 只认 `requestId` 幂等，**不比较请求内容**——同一个 UUID 打到另一个
     `alarmId` 也返回首次那份响应（板端实测过），这是规约要求而不是本机漏判。
-    （落点与口径见 [src/biz/pad/README.md](src/biz/pad/README.md)）
+    （落点与口径见 [src/business/pad/README.md](src/business/pad/README.md)）
 
 > 已闭环、不再在此罗列的历史项：解码线程与 `player_widget` 关闭（现 `closeEvent` 两阶段并行停 4 路）、
 > 硬解按 `codecpar->codec_id` 选 `h264_rkmpp`/`hevc_rkmpp`、

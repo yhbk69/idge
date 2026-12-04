@@ -40,7 +40,7 @@ dma_buf_free(size, &fd, va);
 ```
 
 ## 依赖关系
-- 被引用：src/media/rga（格式/句柄约定）、src/media/reader（从池取帧/回借，帧的宿主是 `PriorityQueue` 结果与 `TaskData`）、渲染链路（DmaFrameBuffer/FrameBuffer 作为信号载荷）。
+- 被引用：src/media（格式/句柄约定）、src/media/reader（从池取帧/回借，帧的宿主是 `PriorityQueue` 结果与 `TaskData`）、渲染链路（DmaFrameBuffer/FrameBuffer 作为信号载荷）。
 - 外部依赖：librga（im2d/RgaUtils）、Linux dma_heap 与 DRM 头、FFmpeg（仅头文件，关联 AVFrame）。
 
 ## 注意事项

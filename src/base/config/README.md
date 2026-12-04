@@ -85,7 +85,7 @@
 | `enabled` | bool | `true` | 总开关；有围栏数据时 `FenceManager::loadFromConfig` 会自动置 true。**通道级**——混用两种角色的通道无法只关其中一种 |
 | `mode` | string | `inside_alarm` | **已退役**：运行期无任何判断读它。唯一读者是 `FenceManager::loadFromConfig` 的迁移分支，用来给没有 `role` 键的老形状补角色；新配置不再写这个键。`geofenceMode()` 因此是遗留只读 API，**别再拿它做判断** |
 | `alarmClass` | string | `person` | 触发围栏报警的**单一类别**（旧列表 `alarmClasses` 已废弃）。产不出这个类名的通道，禁区和岗区域两条规则**都**静默失效 |
-| `throttleSeconds` | int | `10` | 围栏报警**节流下限**：每通道**每角色**每类别窗口内只出一条（节流键含角色段，闯禁区后 10 秒内的离岗不会被吞），由 `AlarmManager::ingestFenceAlarm` 执行。"同一个人站进去只报一次"不靠它，靠解码器的进入沿事件表（见 `src/biz/geofence/README.md`） |
+| `throttleSeconds` | int | `10` | 围栏报警**节流下限**：每通道**每角色**每类别窗口内只出一条（节流键含角色段，闯禁区后 10 秒内的离岗不会被吞），由 `AlarmManager::ingestFenceAlarm` 执行。"同一个人站进去只报一次"不靠它，靠解码器的进入沿事件表（见 `src/business/geofence/README.md`） |
 | `channels.<ch>` | object | — | 围栏形状（顶点是归一化视频内容坐标 0..10000，见 `fence_shape.h`）。每个形状带 `role`：`forbidden` 禁区（进去就报）/ `workzone` 岗区域（待在外面就报）；**缺键时按 `mode` 推断、并立即落盘补齐**（幂等），解析不出来的值一律回落 `forbidden`。角色创建后不可改，改角色 = 删了重画 |
 
 围栏不占推理任务：它复用该通道已有模型产出的检测结果，只做几何判定。若某通道挂了围栏却
@@ -101,7 +101,7 @@
 
 没有段级迁移：整段不存在时 getter 兜底（与 geofence 同口径），设置页「登高守护」分组
 写入后才出现。解码线程逐帧经 `ladderguardConfig()` 取整段快照，改动即时生效不用重开流。
-几何阈值（攀爬者/扶梯人判定比例、IoU 匹配、丢失超时）是 `src/biz/ladderguard/ladder_guard.h`
+几何阈值（攀爬者/扶梯人判定比例、IoU 匹配、丢失超时）是 `src/business/guards/ladder_guard.h`
 的编译期默认，不走配置。报警类型 `ladder_no_spotter`，等级在 `alarm.levels` 配（出厂 2）。
 `fireguard`（动火监护，类型 `fire_no_watcher`，出厂等级 2）结构同 `ladderguard`，另多一个 `minPersons`
 （动火现场最少在场人数，默认 2）。
@@ -116,7 +116,7 @@
 | `gop_seconds` | int | `1` | 关键帧间隔（1~10 秒），越小报警片段起点对齐误差越小 |
 
 片段**没有目录配置项**：裸流与网页副本固定落在 `RuntimePaths::alarmsDir()/yyyyMMdd`，与抓拍图
-同一棵树，好处是报警媒体只有一套按天保留 + 容量回收逻辑（见 `src/biz/alarm/README.md`）。
+同一棵树，好处是报警媒体只有一套按天保留 + 容量回收逻辑（见 `src/business/alarm/README.md`）。
 
 ### alarm_uplink 段（本机报警上行）
 | 键 | 类型 | 默认 | 说明 |
@@ -179,7 +179,7 @@ MJPEG**，只认 MJPEG 会把这颗物理摄像头整个漏掉）。只出 10-bi
 `PadWsServer::stop()` 再按新配置 `start()`（QWebSocketServer 可以重开；已连的 Pad 会被断开，
 它自己会重连）。端口/同步上限在 setter 里 qBound，与 getter 同一条判据。
 `migratePadServerDefaults()` 只补**整段缺失**的 `pad_server`，不往已有段里加键（与 `alarm_uplink` 同一条口径），
-老库上的缺键一律由 getter 回退到上面这份默认值。落点在 `src/biz/pad/`，报文形状与口径见那份 README。
+老库上的缺键一律由 getter 回退到上面这份默认值。落点在 `src/business/pad/`，报文形状与口径见那份 README。
 
 ### pad_http 段（Pad 接口 v1 的 HTTP `/api/` 入站面，2026-11-05 新增）
 | 键 | 类型 | 默认 | 说明 |
@@ -198,7 +198,7 @@ MJPEG**，只认 MJPEG 会把这颗物理摄像头整个漏掉）。只出 10-bi
 `migratePadHttpDefaults()` 同样只补**整段缺失**的 `pad_http`。
 ⚠ **默认 `enabled=true` 意味着老配置在这次启动之后就开始监听 8899**——这一条与 `pad_server`
 "出厂默认开"是同一个决定，但 HTTP 是写面，所以启动日志里那句是一整句中文说明而不是"started"。
-落点在 `src/biz/pad/`（路由）与 `src/biz/geofence/`（围栏存储与渲图），报文形状与口径见 `src/biz/pad/README.md`。
+落点在 `src/business/pad/`（路由）与 `src/business/geofence/`（围栏存储与渲图），报文形状与口径见 `src/business/pad/README.md`。
 
 ### qr_login 段（扫码登录校验，2026-11-04 引入）
 | 键 | 类型 | 默认 | 说明 |
@@ -225,7 +225,7 @@ MJPEG**，只认 MJPEG 会把这颗物理摄像头整个漏掉）。只出 10-bi
 
 | 段 | 读取方 | 说明 |
 | --- | --- | --- |
-| `gb28181` | `src/biz/sip/gb28181_config.cpp` 自己 `QJsonDocument::fromJson` | 国标推流的平台参数与通道列表，见 `src/biz/sip/README.md`；`main()` 用它做"要不要启动 manager"的判据。`streams[]` 只写国标身份（`deviceCode`/`channelCode`/`deviceName`/`serialNumber`/`ssrc`/`bitrate`/`enabled`）+ `source_id`，**取流字段一律来自本表的 `video.sources[]`**；引用判据用 `ConfigManager::videoSourceInRoot()` 在**它自己读到的那份文档**里查（`main()` 里这次 load 早于 `ConfigManager::load()`，查单例会把所有流误判成悬空），离线契约 `tests/test_gb28181_source_ref.cpp` |
+| `gb28181` | `src/business/sip/gb28181_config.cpp` 自己 `QJsonDocument::fromJson` | 国标推流的平台参数与通道列表，见 `src/business/sip/README.md`；`main()` 用它做"要不要启动 manager"的判据。`streams[]` 只写国标身份（`deviceCode`/`channelCode`/`deviceName`/`serialNumber`/`ssrc`/`bitrate`/`enabled`）+ `source_id`，**取流字段一律来自本表的 `video.sources[]`**；引用判据用 `ConfigManager::videoSourceInRoot()` 在**它自己读到的那份文档**里查（`main()` 里这次 load 早于 `ConfigManager::load()`，查单例会把所有流误判成悬空），离线契约 `tests/test_gb28181_source_ref.cpp` |
 
 数据流：
 ```

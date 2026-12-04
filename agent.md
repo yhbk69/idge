@@ -9,8 +9,8 @@
   - `src/base/`：配置、运行时路径等基础设施。
   - `src/ai/`：模型仓库、检测、任务定义。
   - `src/media/reader/`：解码、推理节拍、抓拍/片段、各业务报警的触发源。
-  - `src/biz/alarm/`：报警判定、限流/去重、记录组装、通知编排。
-  - `src/biz/db/`、`src/biz/pad/`、`src/biz/ws/`：持久化、Pad 接口、报警上行。
+  - `src/business/alarm/`：报警判定、限流/去重、记录组装、通知编排。
+  - `src/business/database/`、`src/business/pad/`、`src/business/websocket/`：持久化、Pad 接口、报警上行。
   - `src/ui/`：Qt 界面；`tests/`：离线自检。
 
 ## 2. 报警链路主线
@@ -39,8 +39,8 @@ alarmGenerated / statsUpdated → UI + AlarmUplink → Pad
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/biz/alarm/alarm_track_gate.h/.cpp` | `alarmtrack::Gate`：跨推理批 IoU 关联、`hits` + 存活时长双条件、`recorded` 抑制、过期淘汰。 |
-| `src/biz/alarm/alarm_manager.h/.cpp` | 四条 `ingest*()` 入口、限流键、报警记录组装、存储通知编排、`resetThrottles()`。 |
+| `src/business/alarm/alarm_track_gate.h/.cpp` | `alarmtrack::Gate`：跨推理批 IoU 关联、`hits` + 存活时长双条件、`recorded` 抑制、过期淘汰。 |
+| `src/business/alarm/alarm_manager.h/.cpp` | 四条 `ingest*()` 入口、限流键、报警记录组装、存储通知编排、`resetThrottles()`。 |
 | `config_example.json`、`ConfigManager` | `alarm.track.minSeconds/minHits/keepSeconds` 默认值与非法值回退。 |
 | `tests/test_alarm_track.cpp` | Gate 纯逻辑 C1~C12 + `ingest()` 接线 I1~I3。 |
 
@@ -76,7 +76,7 @@ alarmGenerated / statsUpdated → UI + AlarmUplink → Pad
 
 ### 4.4 文档与测试同步
 
-- `src/biz/alarm/README.md` 的键描述同步为 `TrackKey` 三元组。
+- `src/business/alarm/README.md` 的键描述同步为 `TrackKey` 三元组。
 - `CMakeLists.txt` 中 `test_alarm_track` 目标无需改动；交叉构建目录下 `test_alarm_track` 与 `idge` 均已增量编译通过。
 
 ## 5. 维护约定
