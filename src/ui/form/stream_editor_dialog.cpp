@@ -10,9 +10,8 @@
  *      要不要重开那几路、怎么重开，是调用方 frmMain::openStreamManager() 的决定。
  *
  * 线程：纯 GUI 线程模态对话框（exec 期间主窗被挡住），没有后台线程、没有定时器。
- * 触屏口径：管理界面只有「名称 + 每行一颗编辑按钮」的列表；点「编辑」弹
- * StreamFormDialog（十二行表单，QScrollArea）查看和修改该条流。完整地址/参数
- * 只进列表行的 tooltip（鼠标悬停核对），界面聚焦名称与编辑操作。
+ * 触屏口径：管理界面每行「名称 + 开启功能 + 编辑按钮」，点「编辑」弹
+ * StreamFormDialog 查看和修改该条流及其开启的功能。完整地址/参数只进 tooltip，界面保持简洁。
  * 两个对话框都是运行期才 new 的，frmMain 构造末尾那次全量扫描扫不到，
  * 滚动件要显式挂 QScroller（见各自 buildUi 与 src/ui/form/README.md）。
  */
@@ -63,17 +62,6 @@ QString streamListName(const VideoSourceCfg &s)
     return s.note.isEmpty() ? s.id : s.note;
 }
 
-// 完整地址/参数只进 tooltip（鼠标悬停），不占列表版面——界面保持简洁。
-QString streamToolTipText(const VideoSourceCfg &s)
-{
-    return QStringLiteral("流 id：%1\n类型：%2\n地址：%3\n备注：%4\n打开超时：%5 ms ｜ 断流重连：%6 ms")
-        .arg(s.id, s.type.isEmpty() ? QStringLiteral("(自动判型)") : s.type,
-             s.url.isEmpty() ? QStringLiteral("(空)") : s.url,
-             s.note.isEmpty() ? QStringLiteral("(无)") : s.note)
-        .arg(s.timeoutMs)
-        .arg(s.reconnectMs);
-}
-
 // "要不要重开这一路"的判据：影响解码线程的参数任一项变了才算。
 // 只改备注不算 touched——备注不影响解码，重开一次要漏一份 NPU 上下文，不能白重开。
 bool paramsChanged(const VideoSourceCfg &a, const VideoSourceCfg &b)
@@ -102,9 +90,9 @@ StreamFormDialog::StreamFormDialog(const VideoSourceCfg &in, QWidget *parent)
     : QDialog(parent), src_(in)
 {
     setWindowTitle(QStringLiteral("编辑视频流"));
-    // 默认给大屏幅：十三行表单在 10 寸屏上尽量一屏多看几行，减少滚动
-    setMinimumSize(680, 620);
-    resize(1200, 1600);
+    // 加宽弹窗，高度保持不变；横向铺开更多字段，减少滚动与截断
+    setMinimumSize(980, 620);
+    resize(1600, 1600);
     buildUi();
 }
 
@@ -137,7 +125,7 @@ void StreamFormDialog::buildUi()
     for (const char *t : kTypes) {
         typeCombo_->addItem(QString::fromLatin1(t), QString::fromLatin1(t));
     }
-    typeCombo_->insertItem(0, QStringLiteral("(自动判型)"), QString());
+    typeCombo_->insertItem(0, QStringLiteral("自动判型"), QString());
     const int typeIdx = typeCombo_->findData(src_.type);
     typeCombo_->setCurrentIndex(typeIdx >= 0 ? typeIdx : 0);
     form->addRow(QStringLiteral("类型"), typeCombo_);
@@ -155,7 +143,7 @@ void StreamFormDialog::buildUi()
     widthSpin_->setSuffix(QStringLiteral(" px"));
     widthSpin_->setMinimumHeight(theme::TOUCH_FIELD_H);
     widthSpin_->setValue(src_.width);
-    form->addRow(QStringLiteral("宽（仅摄像头）"), widthSpin_);
+    form->addRow(QStringLiteral("宽 摄像头"), widthSpin_);
 
     heightSpin_ = new QSpinBox;
     heightSpin_->setRange(0, 8192);
@@ -163,7 +151,7 @@ void StreamFormDialog::buildUi()
     heightSpin_->setSuffix(QStringLiteral(" px"));
     heightSpin_->setMinimumHeight(theme::TOUCH_FIELD_H);
     heightSpin_->setValue(src_.height);
-    form->addRow(QStringLiteral("高（仅摄像头）"), heightSpin_);
+    form->addRow(QStringLiteral("高 摄像头"), heightSpin_);
 
     fpsSpin_ = new QSpinBox;
     fpsSpin_->setRange(0, 240);
@@ -171,7 +159,7 @@ void StreamFormDialog::buildUi()
     fpsSpin_->setSuffix(QStringLiteral(" fps"));
     fpsSpin_->setMinimumHeight(theme::TOUCH_FIELD_H);
     fpsSpin_->setValue(src_.fps);
-    form->addRow(QStringLiteral("帧率（仅摄像头）"), fpsSpin_);
+    form->addRow(QStringLiteral("帧率 摄像头"), fpsSpin_);
 
     inputFormatCombo_ = new QComboBox;
     inputFormatCombo_->setMinimumHeight(theme::TOUCH_FIELD_H);
@@ -181,19 +169,19 @@ void StreamFormDialog::buildUi()
     // 空串=不指定，只换显示文案。
     for (const char *f : kInputFormats) {
         const QString data = QString::fromLatin1(f);
-        inputFormatCombo_->addItem(data.isEmpty() ? QStringLiteral("自动（三档协商）") : data,
+        inputFormatCombo_->addItem(data.isEmpty() ? QStringLiteral("自动三档协商") : data,
                                    data);
     }
     const int fmtIdx = inputFormatCombo_->findData(src_.inputFormat);
     inputFormatCombo_->setCurrentIndex(fmtIdx >= 0 ? fmtIdx : 0);
     form->addRow(QStringLiteral("输入格式"), inputFormatCombo_);
 
-    loopCheck_ = new QCheckBox(QStringLiteral("文件播完回到开头（loop）"));
+    loopCheck_ = new QCheckBox(QStringLiteral("文件播完回到开头"));
     loopCheck_->setMinimumHeight(theme::TOUCH_FIELD_H);
     loopCheck_->setChecked(src_.loop);
     form->addRow(QString(), loopCheck_);
 
-    hwCheck_ = new QCheckBox(QStringLiteral("硬件解码（rkmpp；关掉走 CPU 软解）"));
+    hwCheck_ = new QCheckBox(QStringLiteral("硬件解码 rkmpp"));
     hwCheck_->setMinimumHeight(theme::TOUCH_FIELD_H);
     hwCheck_->setChecked(src_.hardwareDecode);
     form->addRow(QString(), hwCheck_);
@@ -257,6 +245,7 @@ VideoSourceCfg StreamFormDialog::result() const
     s.timeoutMs = timeoutSpin_->value();
     s.reconnectMs = reconnectSpin_->value();
     s.note = noteEdit_->text().trimmed();
+    // s.features 保持传入值：开启功能归通道设置管，这里不改
     return s;
 }
 
@@ -276,9 +265,9 @@ StreamEditorDialog::StreamEditorDialog(QWidget *parent)
     : QDialog(parent)
 {
     setWindowTitle(QStringLiteral("视频流管理"));
-    // 触屏优先：列表行要够大；默认给大屏幅，一屏尽量多列几条流
-    setMinimumSize(680, 560);
-    resize(760, 680);
+    // 弹窗保持加宽，高度不变；列表只列名称，字段在编辑弹窗里看
+    setMinimumSize(1180, 560);
+    resize(1480, 680);
 
     ConfigManager &cfg = ConfigManager::instance();
     streams_ = cfg.videoSources();
@@ -292,15 +281,15 @@ void StreamEditorDialog::buildUi()
     auto *root = new QVBoxLayout(this);
     root->setSpacing(10);
 
-    auto *hint = new QLabel(QStringLiteral(
-        "同一只摄像头/同一路地址只写一次，通道与国标推流都按 id 引用它。"));
-    hint->setWordWrap(true);
-    hint->setStyleSheet(theme::text(theme::TEXT, theme::FS_BODY));
-    root->addWidget(hint);
-
     list_ = new QListWidget;
-    list_->setMinimumWidth(420);
-    list_->setStyleSheet(theme::field());
+    list_->setMinimumWidth(1100);   // 弹窗加宽后列表直接铺满
+    // ⚠ theme::field() 是裸声明，会漏给行内每个 QLabel/QPushButton，把 min-height 50、
+    // padding 和边框套到子件上，行高被撑破 → 文字重叠、按钮被裁。这里必须带选择器只作用于列表本身。
+    list_->setStyleSheet(QStringLiteral("QListWidget { color:%1; background:%2; "
+                                        "border:1px solid %3; border-radius:4px; }")
+                             .arg(theme::color(theme::TEXT),
+                                  theme::color(theme::FIELD),
+                                  theme::color(theme::BORDER)));
     QtHelper::enableTouchScroll(list_);   // 流一多就得拖着滚，触屏没有滚轮
     connect(list_, &QListWidget::currentItemChanged, this,
             [this](QListWidgetItem *, QListWidgetItem *) { updateRowHighlight(); });
@@ -352,23 +341,26 @@ void StreamEditorDialog::refreshList(const QString &selectId)
     for (const VideoSourceCfg &s : streams_) {
         auto *it = new QListWidgetItem;
         it->setData(Qt::UserRole, s.id);
-        it->setToolTip(streamToolTipText(s));   // 完整地址/参数只进 tooltip，不占列表版面
-        it->setSizeHint(QSize(0, theme::TOUCH_FIELD_H + 8));
+        // 编辑按钮走 T1 档：min-height 64 + padding 16 + border 2 = 82px，
+        // 再算上对 4px 上下边距与全局 QListView::item 的 12px 上下 padding，
+        // 行高必须给足；同时把行部件高度钉成同一值，否则按钮下半截被 item 裁掉。
+        const int rowH = 120;
+        it->setSizeHint(QSize(0, rowH));
         list_->addItem(it);
 
-        // 每行：名称 + 编辑。名称取 note（空回退 id），编辑按钮是唯一入口，聚焦名称与编辑。
+        // 列表只留「名称 + 编辑」，其余字段全部收进编辑弹窗，界面保持简洁。
         auto *rowWidget = new QWidget;
+        rowWidget->setFixedHeight(rowH);
         auto *hl = new QHBoxLayout(rowWidget);
         hl->setContentsMargins(8, 4, 8, 4);
         hl->setSpacing(8);
         auto *name = new QLabel(streamListName(s));
-        // Ignored 横向策略：长名称可被压到任意短，编辑按钮不会被顶出条目可视区
-        // （不设置的话 QLabel 的 minimumSizeHint = 全文宽，名称一长按钮就整颗消失）。
+        // Ignored 横向策略：长名称可被压到任意短，编辑按钮不会被顶出可视区。
         name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         name->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         hl->addWidget(name, 1);
         auto *editBtn = new QPushButton(QStringLiteral("编辑"));
-        editBtn->setMinimumHeight(theme::TOUCH_FIELD_H);
+        editBtn->setMinimumSize(140, theme::TOUCH_FIELD_H);
         editBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
         const int rowIdx = list_->count() - 1;
         connect(editBtn, &QPushButton::clicked, this, [this, rowIdx]() { editStreamRow(rowIdx); });
@@ -394,8 +386,7 @@ void StreamEditorDialog::refreshList(const QString &selectId)
  * @brief 点某行的「编辑」：弹出 StreamFormDialog 查看/修改该条流
  *
  * 弹窗拿到的是那条流的**值拷贝**：取消什么都不发生；确定才写回工作副本，
- * 并按 paramsChanged()（影响解码线程的参数）记 touched——只改备注不算。
- * 写回后同步该行名称与 tooltip，两种口径不能各说各话。
+ * 并按 paramsChanged() 记 touched——只改备注不算。写回后重建列表行，信息全部可见。
  */
 void StreamEditorDialog::editStreamRow(int row)
 {
@@ -417,11 +408,7 @@ void StreamEditorDialog::editStreamRow(int row)
         if (paramsChanged(before, next) && !touched_.contains(id)) {
             touched_.append(id);
         }
-        list_->item(row)->setToolTip(streamToolTipText(next));
-        if (QLabel *lbl = nameLabels_.value(id)) {
-            lbl->setText(streamListName(next));
-        }
-        updateRowHighlight();
+        refreshList(id);   // 行内所有字段直接重建，不依赖悬停提示
         return;
     }
 }
@@ -495,8 +482,8 @@ void StreamEditorDialog::removeStream()
         // 不可逆的一删：默认按钮落"取消"，回车不会把流删掉。
         if (QtHelper::askConfirm(
                 this, QStringLiteral("删除视频流"),
-                QStringLiteral("这条流正被 %1 处引用（视频通道 + 国标推流）。\n"
-                               "通道侧的引用会一起清掉（内联地址还在的会继续用内联）；\n"
+                QStringLiteral("这条流正被 %1 处引用，视频通道与国标推流。\n"
+                               "通道侧的引用会一起清掉，内联地址保留。\n"
                                "国标那段程序不写回，引用断掉的流下次启动会被整条丢弃。\n确认删除？")
                     .arg(users),
                 true)

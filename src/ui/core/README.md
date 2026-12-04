@@ -80,6 +80,26 @@
    `qr_scan_dialog` 的手动确认档）。
    单颗按钮（关闭/保存/确定）不构成"对"，不参与这条判据。
 
+## 触屏弹窗统一策略（`installTouchDialogPolicy()`）
+
+`main.cpp` 启动时挂一支进程级事件过滤器，作用于**所有 `QDialog`**，包括静态版
+`QMessageBox::information` / `QFileDialog::getOpenFileName` / `QInputDialog::getText`
+（`Qt::AA_DontUseNativeDialogs` 保证它们都是 Qt 的 QDialog，不走平台原生框）。
+靠动态属性防重复处理，不用维护 `QDialog*` 集合——弹窗多为栈对象。
+
+| 结论 | 落地方式 |
+|---|---|
+| 弹窗都在非监控界面 | 按触发屏 `availableGeometry()` 的 88% 预设尺寸并居中；`QMessageBox` 与 `askConfirm` 保持紧凑。`initDialog()` 的 `setFixedSize` 会被解开 |
+| 隐藏右上三钮 | `Qt::CustomizeWindowHint \| Qt::WindowTitleHint`，并清掉 Min/Max/Close/SystemMenu/ContextHelp hint；仍保留标题栏→可发现性不丢 |
+| 只能通过确认键退出 | 吞掉 Esc；`spontaneous` 的 `QEvent::Close`（WM ×、Alt+F4）一律 `ignore()` 拦下；程序内部 `close()` 放行以保留各 Dialog 的 `closeEvent()` 收尾；不实现点击遮罩关闭。全局 QSS 把弹窗按钮抬到 220×106 |
+| 有未保存修改时关闭一律二次确认 | Show 时把 `textEdited/activated/clicked/valueChanged/textChanged/itemChanged/cellChanged` 接成脏标记；所有「取消/关闭/退出/返回/放弃」按钮先过 `askConfirm()` 大按钮确认框，默认落「取消」。确认动作异步投递，避免事件过滤器里开嵌套模态循环 |
+| 主窗只保留退出登录 | `frmMain::initForm()` 隐藏整个 `widgetMenu`；登录页不再有「退出程序」；`systemExit()` 只记日志。停机由 `main.cpp` 的 SIGTERM/SIGINT 优雅关闭触发 |
+
+注意：`QEvent::Polish` 里改 `windowFlags` 不会打断 `exec()`；Show 里只作为兜底，
+且 `setWindowFlags` 会连带 hide，必须显式补一次 `show()`。
+`QDialog` 上的按钮若带「取消/关闭/退出/返回/放弃」等字样，点击会被二次确认接管，
+因此新弹窗避免给「确定/保存」类按钮起这类名字。
+
 已随死代码清理删除（零 include、零调用）：`appdata.*`、`customstyle.*`、`delegate.*`（`DelegateComboBox`）、
 `base64helper.*`。注意旧 README 把 `frmMain::initStyle()` 当成 `CustomStyle` 的使用者，那是错的——它是 frmMain 自己的私有函数。
 

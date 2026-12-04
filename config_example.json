@@ -8,12 +8,17 @@
         "  是唯一事实源，配置只用【库目录名】引用模型。老配置（model.path + cascade.models + alarm.classes）",
         "  由 ConfigManager::migrateSchemaV2() 在首次启动时一次性改写并落盘，之后不再触发。",
         "video.channels 是数组，【下标即通道号】（0-based），条目里的 channel 字段只给人看、不参与解析；",
-        "  models 数组的顺序就是级联槽位顺序，也就是画面上 M1/M2/… 的前缀与报警 result_id，重排会改号。",
+        "  引用注册表的通道【不再写 models】：该路跑哪些检测 = 其引用的流开启的 features 经 video.tasks 展开（见下）。",
+        "  只有内联通道（无 source_id）才保留 models 数组（兼容老配置）。",
         "  enabled=false 表示这一路不开流；设置页勾选即时生效（停用=停本路，启用=按解析出的那条流重开），",
         "  但直接改本文件不会被运行中的程序感知——手改 JSON 后要么重启，要么在设置页随便动一次该通道配置把它重开。",
         "video.sources 是【视频流注册表】：一条 = 一路可被复用的取流地址 + 它的全部打开参数（类型/尺寸/帧率/",
-        "  输入格式/循环/硬解/超时/重连间隔）。同一只摄像头或同一个文件【只写一次】，几路通道用 source_id 引用它，",
-        "  改一处就几路一起改；设置页每路的下拉就是选这里的一条，「视频流管理…」按钮编辑这张表。",
+        "  输入格式/循环/硬解/超时/重连间隔）+ features（该流开启哪些任务）。同一只摄像头或同一个文件【只写一次】，",
+        "  几路通道用 source_id 引用它，改一处就几路一起改；设置页每路的下拉选这里的一条，「视频流管理…」按钮改取流参数，",
+        "  features 在「通道与检测」页的通道「功能」入口里勾选。",
+        "video.tasks 是【任务模型表】：5 个内建任务（ppe 安全着装 / smoking 吸烟行为 / fire 明火监测 /",
+        "  ladder_guard 登高看护 / fire_guard 动火看护），每个任务绑定 model（库目录名）+ 可选 alarm_class；",
+        "  模型在别处按任务配，改模型只影响该任务及开启它的流。详见 plan/task-features.md。",
         "  通道解析口径（ConfigManager::resolveChannelSource，唯一出口，全工程不要再拼 if-else）：",
         "    ① source_id 非空且命中注册表 → 用那条流【整条】（十个参数全带上）；",
         "    ② source_id 为空但内联 source 非空 → 用内联地址，type 留空=按地址前缀嗅探，其余参数全默认（=加注册表之前的行为）；",
@@ -26,8 +31,8 @@
         "本模板通道 0~2 引用 demo-mp4（开箱即有画面）、通道 3 故意保留内联写法，用来验证②这条路仍然通；",
         "  csi-cam/net-cam 是【没被任何通道引用】的样板条目，接上设备后把某路的 source_id 改成它们就生效。",
         "  新装现场请一律用 source_id，内联写法只为兼容老 config.json 才保留。",
-        "报警类别是【模型的参数】（video.models[<库id>].alarm_class）：可多选，写成逗号分隔的字符串（如 \"un_helmet,vest\"），也兼容 JSON 数组；留空=这个模型只画框不报警。",
-        "  它不属于通道也不属于槽位，同一个模型挂在哪一路触发的都是这同一组类别；设置页改动即时生效（槽位数不变就在线换，变了就重开那一路）。",
+        "报警类别是【任务的参数】（video.tasks[<任务id>].alarm_class）：可多选，写成逗号分隔的字符串（如 \"fire,smoke\"），也兼容 JSON 数组；留空=该任务不产普通检测报警。",
+        "  只有三个检测任务（ppe/smoking/fire）配报警类别；ladder_guard/fire_guard 是规则任务，各自报 ladder_no_spotter/fire_no_watcher，与普通检测报警分开。",
         "围栏不属于级联：它复用该通道已有的检测结果、只做几何判定，类别是 geofence.alarmClass 单值（默认 person）。",
         "每个围栏形状自带角色 role：forbidden=禁区（目标脚点落进形状内就报）、workzone=岗区域（目标出现在所有岗区域之外就报）。",
         "  同一条通道可以混着画，两条规则同时生效；【禁区优先】—— 一次判定只出一条报警，既在禁区里又在岗区域外时算闯入。",
@@ -93,7 +98,8 @@
                 "note": "演示视频（播完回到开头）",
                 "loop": true,
                 "hardwareDecode": true,
-                "reconnectMs": 0
+                "reconnectMs": 0,
+                "features": ["ppe"]
             },
             {
                 "id": "csi-cam",
@@ -106,7 +112,8 @@
                 "inputFormat": "",
                 "hardwareDecode": true,
                 "timeoutMs": 5000,
-                "reconnectMs": 3000
+                "reconnectMs": 3000,
+                "features": ["ppe", "smoking", "fire"]
             },
             {
                 "id": "net-cam",
@@ -115,7 +122,8 @@
                 "note": "网络摄像头示例（现场改成自己的地址；断流每 3 秒重连一次）",
                 "hardwareDecode": true,
                 "timeoutMs": 8000,
-                "reconnectMs": 3000
+                "reconnectMs": 3000,
+                "features": ["ppe"]
             },
             {
                 "id": "onvif-slot-3",
@@ -124,7 +132,8 @@
                 "note": "ONVIF 第 3 路身份占位；选中摄像机后运行时覆盖，不写回配置",
                 "hardwareDecode": true,
                 "timeoutMs": 8000,
-                "reconnectMs": 3000
+                "reconnectMs": 3000,
+                "features": []
             },
             {
                 "id": "onvif-slot-4",
@@ -133,29 +142,45 @@
                 "note": "ONVIF 第 4 路身份占位；选中摄像机后运行时覆盖，不写回配置",
                 "hardwareDecode": true,
                 "timeoutMs": 8000,
-                "reconnectMs": 3000
+                "reconnectMs": 3000,
+                "features": []
             }
         ],
+        "tasks": {
+            "ppe": {
+                "model": "yolo11n-ppe",
+                "alarm_class": "un_helmet"
+            },
+            "smoking": {
+                "model": "yolo11n-cigarette",
+                "alarm_class": "cigarette"
+            },
+            "fire": {
+                "model": "yolo11n-fire",
+                "alarm_class": "fire,smoke"
+            },
+            "ladder_guard": {
+                "model": "yolo11n-ladder"
+            },
+            "fire_guard": {
+                "model": "yolo11n-fire"
+            }
+        },
         "models": {
             "yolo11n-ppe": {
-                "alarm_class": "un_helmet",
                 "note": "PPE安全装备检测：un_helmet/helmet/person/vest/workWear"
             },
             "yolo11n-cigarette": {
-                "alarm_class": "cigarette",
-                "note": "吸烟检测：检测到吸烟动作即报警；库内模型为 yolo11n-cigarette，加进需要管控的通道 models 即可，不必四路全挂"
+                "note": "吸烟检测"
             },
             "yolo11n-ladder": {
-                "alarm_class": "",
-                "note": "梯子检测（登高守护触发源）：本报警类留空——违规由守护规则引擎报 ladder_no_spotter，不是见到梯子就报；加进某路 models 且该路有人模型即激活守护"
+                "note": "梯子检测（登高看护触发源，报 ladder_no_spotter）"
             },
             "yolo11n-fire": {
-                "alarm_class": "",
-                "note": "明火/烟雾检测（动火监护触发源）：本报警类留空——违规由动火监护规则报 fire_no_watcher，不是见到明火就报；加进某路 models 且该路有人模型即激活（动火现场需≥2人）"
+                "note": "明火/烟雾检测：明火监测（fire/smoke）与动火看护（fire_no_watcher）共用该模型"
             },
             "yolo11n-tools": {
-                "alarm_class": "",
-                "note": "工器具检测（24类）：设备盘点按 id 含 tools 自动探测、入库即生效，不需要写进通道；挂视频级联时报警类留空=只画框，计数走盘点"
+                "note": "工器具检测（设备盘点按 id 含 tools 自动探测，不进任务）"
             }
         },
         "channels": [
@@ -163,28 +188,19 @@
                 "channel": 0,
                 "source_id": "demo-mp4",
                 "note": "东门",
-                "enabled": true,
-                "models": [
-                    "yolo11n-ppe"
-                ]
+                "enabled": true
             },
             {
                 "channel": 1,
                 "source_id": "demo-mp4",
                 "note": "",
-                "enabled": true,
-                "models": [
-                    "yolo11n-ppe"
-                ]
+                "enabled": true
             },
             {
                 "channel": 2,
                 "source_id": "demo-mp4",
                 "note": "",
-                "enabled": true,
-                "models": [
-                    "yolo11n-ppe"
-                ]
+                "enabled": true
             },
             {
                 "channel": 3,

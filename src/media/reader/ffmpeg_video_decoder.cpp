@@ -1064,7 +1064,8 @@ void FFmpegVideoDecoder::buildCascadeTasks()
     if (resolved.isEmpty()) {
         // 兜底：这一路没配模型（或配的全不在库中），回退库内默认模型，
         // 保证画面仍有检测框，而不是整路不建推理任务。
-        const QString fbId = QStringLiteral("yolo11n-ppe");
+        // 兜底模型取「安全着装」任务绑定的模型（缺省 yolo11n-ppe），报警类别跟着任务走
+        const QString fbId = cfg.taskModel(QStringLiteral("ppe"));
         const QString fbModel = ModelRegistry::instance().modelPath(fbId);
         if (fbModel.isEmpty() || !QFile::exists(fbModel)) {
             qWarning() << "[decoder] 通道" << channel_
@@ -1075,7 +1076,7 @@ void FFmpegVideoDecoder::buildCascadeTasks()
         fb.libId = fbId;
         fb.modelPath = fbModel;
         fb.labelPath = ModelRegistry::instance().labelPath(fbId);
-        fb.alarmClasses = cfg.modelAlarmClasses(fbId);
+        fb.alarmClasses = cfg.taskAlarmClasses(QStringLiteral("ppe"));
         // 兜底槽也必须走同一条阈值链：不填的话它拿的是 ResolvedSlot 的类内默认 0.25，
         // 于是"这一路没配模型"的通道会静默无视 config 里的阈值——正是最难查的那种不一致。
         fb.confThreshold = ModelRegistry::resolveConfThreshold(fbId);

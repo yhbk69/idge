@@ -18,6 +18,7 @@
 #include "qthelper.h"
 
 #include "qdebug.h"
+#include <QApplication>
 
 #include <dlfcn.h>
 #include <stdio.h>
@@ -124,6 +125,11 @@ int main(int argc, char *argv[])
     // QT_XCB_GL_INTEGRATION=xcb_egl: 使用 EGL 后端，支持硬件加速
     qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
 
+    // 静态版 QFileDialog::getOpenFileName 等默认走平台原生对话框（不是 QDialog，
+    // 全局弹窗策略拦不到）。关掉它，让所有系统对话框都成为 Qt QDialog，
+    // 才能被 installTouchDialogPolicy() 统一处理（确认结论⑤）。
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+
     QApplication a(argc, argv);
 
     // ============================================================================
@@ -165,6 +171,10 @@ int main(int argc, char *argv[])
     // 亮/暗主题换肤：全局 QSS 由 frmMain::initStyle() 按当前主题生成；
     // 这里挂的是"按需新建窗口第一次 Show"时的内联样式补换过滤器。
     QtHelper::installThemeFilter();
+
+    // 统一触屏弹窗策略：隐藏三钮、预设大尺寸、脏数据二次确认、
+    // 只能通过确认键退出；覆盖静态版 QMessageBox / QFileDialog / QInputDialog。
+    QtHelper::installTouchDialogPolicy();
 
     // 初始化数据库
     AlarmManager::instance().initDatabase(RuntimePaths::database());

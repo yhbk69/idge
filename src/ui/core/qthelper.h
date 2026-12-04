@@ -207,6 +207,22 @@ public:
     // 第一次显示时自动跟进当前主题（否则切主题后新建的框还会是旧配色）。
     static void installThemeFilter();
 
+    /**
+     * @brief 进程级一次：统一触屏弹窗策略，覆盖所有 QDialog，含静态版
+     *        QMessageBox / QFileDialog / QInputDialog（配合 AA_DontUseNativeDialogs）。
+     *
+     * 落实的确认结论：
+     *  ① 弹窗都在非监控界面，按可用区预设大尺寸，无需考虑遮挡监控；
+     *  ② 有未保存修改时，关闭一律走大按钮二次确认，默认落「取消」；
+     *  ③ 隐藏系统标题栏三个按键，主窗只保留「退出登录」；
+     *  ④ 只能通过弹窗内的确认键退出：吞掉 Esc、拦住系统关闭请求；
+     *  ⑤ 系统对话框也纳入统一策略。
+     *
+     * 必须在任何 QDialog 显示之前调用（main.cpp 初始化段）；与
+     * installThemeFilter()/installMessageBoxTextFilter() 一样靠属性防重复处理。
+     */
+    static void installTouchDialogPolicy();
+
     // ========================================================================
     // 样式/字体/编码
     // ========================================================================

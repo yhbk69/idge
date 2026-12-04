@@ -679,18 +679,22 @@ QList<ResolvedSlot> ModelRegistry::resolveChannelSlots(int ch)
     ConfigManager &cfg = ConfigManager::instance();
 
     QList<ResolvedSlot> resolved;
-    const QStringList ids = cfg.channelModelIds(ch);
-    for (const QString &libId : ids) {
+    // 通道有效槽位 = 流功能 → 任务 → 模型（报警类别来自任务，不是模型）。
+    // 明火监测(fire)与动火看护(fire_guard)可能共用同一个火模型：前者给该槽位 alarm_class
+    // fire/smoke（普通检测报警），后者只把该槽位当触发源，最终报警是 fire_no_watcher。
+    const QList<ConfigManager::ChannelSlotPlan> plan = cfg.channelSlotPlan(ch);
+    for (const ConfigManager::ChannelSlotPlan &slot : plan) {
+        const QString &libId = slot.modelId;
         if (!instance().contains(libId)) {
             qWarning() << "[ModelRegistry] 通道" << ch << "引用的模型不在库中，该槽位跳过:"
-                       << libId << QStringLiteral("（请在『模型管理』页导入 model/library/%1/model.rknn）").arg(libId);
+                       << libId << QStringLiteral("（请在『模型库』导入 model/library/%1/model.rknn，或到『任务模型』改绑其它模型）").arg(libId);
             continue;
         }
         ResolvedSlot s;
         s.libId = libId;
         s.modelPath = instance().modelPath(libId);  // 绝对路径，给加载器用
         const VideoModelParam param = cfg.modelParam(libId);
-        s.alarmClasses = param.alarmClasses;        // 空 = 这个模型只画框不报警
+        s.alarmClasses = slot.alarmClasses;         // 空 = 只画框/只供规则，不产普通检测报警
         // 标签优先级：参数表显式 label（库外标签文件的逃生口）> 库内 labels.txt
         s.labelPath = param.label.isEmpty() ? instance().labelPath(libId) : param.label;
         if (!QFile::exists(s.labelPath)) {

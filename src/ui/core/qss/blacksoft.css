@@ -809,10 +809,12 @@ background-color:#0B1220;
 color:#FFFFFF;
 }
 
-/* 对话框标准钮（确定/取消，全仓 ~74 处 QMessageBox 走这里）：
-   min-height 由上面的 T1 全局档继承，这里只把宽度抬到能放下"确定取消"四字不截。 */
-QDialogButtonBox>QPushButton{
-min-width:96px;
+/* 弹窗确认键（QMessageBox / QFileDialog / QInputDialog 与自定义弹窗走这里）：
+   T0 档 220x106 ≈ 11.9mm，戴手套也按得准；弹窗退出只走这些显式按钮。
+   只作用于标准按钮盒与统一策略注入的关闭键，不动弹窗内表格/工具栏的小图标按钮。 */
+QDialogButtonBox>QPushButton,QPushButton#idgeTouchDialogClose{
+min-width:220px;
+min-height:106px;
 }
 
 QListView[noborder="true"],QTreeView[noborder="true"],QTabWidget[noborder="true"]::pane{

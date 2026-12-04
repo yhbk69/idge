@@ -257,7 +257,7 @@ private slots:
     void onWsAlarmReceived(const QJsonObject &data);
     void initLeftMain();           ///< 初始化视频监控页左侧导航（NOTE: 现为死路，见 btnsMain）
     void leftMainClick();          ///< 视频监控页左侧按钮点击（NOTE: btnsMain 为空，实际什么都不做）
-    void systemExit();             ///< 系统退出确认
+    void systemExit();             ///< 已禁用：纯 Kiosk 下仅记日志，不退出程序
     /// 初始化调试帮助页（从 config.json 读取配置），并把"改一下就落盘"的 handler 接上
     /// ⚠ 前置：必须在 ConfigManager::load() 之后调用（本函数通篇读 cfg 灌控件）。
     /// ⚠ 落盘纪律：给控件灌初值的那几句 setValue/addItems **必须 blockSignals 包住**，
@@ -305,17 +305,17 @@ private:
     QVBoxLayout *settingsTabLayouts_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     QVBoxLayout *settingsTabLayout(int tabIndex) const;
 
-    // ========== 视频通道配置控件（源/备注/启用/级联模型，通道号一律 0-based） ==========
+    // ========== 视频通道配置控件（源/备注/启用/功能，通道号一律 0-based） ==========
     QLineEdit *chNoteEdit_[4] = {nullptr, nullptr, nullptr, nullptr};  // 每路通道备注
-    /// 每路的「检测模型」入口按钮：文本即时显示该路已配置模型数（如「模型(2)」），
-    /// tooltip 列槽位顺序。改完模型/导入/删除后由 refreshChannelModelButtons() 统一刷新。
-    QPushButton *chModelBtn_[4] = {nullptr, nullptr, nullptr, nullptr};
-    void refreshChannelModelButtons();  ///< 按 config 重刷四颗模型入口按钮的文本与 tooltip
+    /// 每路「功能」入口按钮：文本显示该路引用流开启的任务数。功能配置入口只在通道设置里。
+    QPushButton *chFeatureBtn_[4] = {nullptr, nullptr, nullptr, nullptr};
+    void refreshChannelFeatureButtons();     ///< 按 config 重刷四颗功能入口按钮
+    /// @brief 打开某通道的「开启功能」勾选框；改的是该通道引用流的 features
+    void openChannelFeaturesDialog(int channel);
     /// 每路引用的视频流下拉。**只在 initDebugPage() 里建**，所以调用点都要判空
     /// （登录门在设置页之前，showLoginGate 阶段这些指针还是 nullptr）。
     QComboBox *chSourceCombo_[4] = {nullptr, nullptr, nullptr, nullptr};  // 每路引用的视频流
     QLineEdit *channelSourceEdit(int channel) const;    ///< 通道号(0..3) → 源地址输入框（已整片隐藏，不再读写）
-    QLabel *channelFlowHint_ = nullptr;                 ///< 常驻的「先在流库建流，再回下拉选流」引导
     /// @brief 用 config 重灌四路下拉（注册表条目 + 内联/未选两项），不触发任何写盘
     /// 全程 blockSignals：任何一次调用都不该被当成"用户选了某项"去落盘/重开流。
     void refreshChannelSourceCombos();
@@ -356,25 +356,21 @@ private:
     /// @brief 全局 conf/nms 改动推给所有通道（回落链底座变了，所有"跟随全局"的槽位都受影响）
     void applyGlobalThresholdNow();
 
-    // ========== 模型参数表（报警类别与置信度都是"模型的参数"，键 = 模型库目录名） ==========
-    /// 一行一个**库 id**（不是一行一个通道），6 列全按绝对列号写格子：
-    /// 模型库id / 报警类别 / 置信度 / 备注 / 被引用通道 / 操作。
-    /// 加一列必须把 refreshModelParamsTable() 里的 setCellWidget 列号与
-    /// initModelParamsUi() 里的 setSectionResizeMode 一起顺次挪（漏一处 = Stretch 落到错的列）。
-    QTableWidget *modelParamTable_ = nullptr;
-    void initModelParamsUi();       ///< 在"模型"页签插入"模型参数"表格区
-    /// 重建表格行（库内模型 + config 里残留的键）。
-    /// ⚠ 里面第一句就是 reg.rescan()：**在 GUI 线程重扫整个模型库（逐模型 sha256）**。
-    ///   改置信度/报警类别这类"每帧都点得到"的 handler 一律只 apply 不 refresh，
-    ///   否则每次点下拉都要重扫一遍库、界面直接卡住（见 README「模型参数」那条）。
-    void refreshModelParamsTable();
-    /// 勾选并排序该通道的级联模型列表：**列表行序 = 槽位顺序 = result_id = 画面上的 M1/M2**，
-    /// 所以必须能上下移动，只勾不排序会静默改变推理链顺序。确定后走整路重开。
-    void openChannelModelsDialog(int channel);
-    /// 勾选该模型的报警类别（多选）：候选 = 库内 labels.txt 类名，配置里不在标签的
-    /// 旧类别仍列出并勾选（不改写配置）。确定后只 applyModelParamsNow + 就地更新按钮文字，
-    /// 不 refreshModelParamsTable（那会在 GUI 线程重扫整库 sha256）。btn 用于回写显示。
-    void openModelAlarmClassesDialog(const QString &libId, QPushButton *btn);
+    // ========== 任务模型配置（一行一个任务：模型 / 报警类别 / 置信度） ==========
+    /// 5 个内建任务，4 列按绝对列号写格子：任务 / 模型 / 报警类别 / 置信度。
+    /// 报警类别只对普通检测任务（安全着装/吸烟/明火）可配；登高/动火看护是规则任务，
+    /// 该列显示"—"。模型改动 = 槽位形状可能变，按引用该任务的通道整路重开。
+    QTableWidget *taskConfigTable_ = nullptr;
+    void initTaskConfigUi();        ///< 在"模型"页签插入"任务模型"表格区
+    /// @brief 重建 5 行任务表（模型下拉按库内模型重灌）。
+    /// ⚠ 首句 reg.rescan() 在 GUI 线程逐模型 sha256；改置信度/报警类别只 apply 不 refresh。
+    void refreshTaskConfigTable();
+    /// @brief 勾选某任务的报警类别（仅检测任务）；确定后写任务报警类别并即时生效
+    void openTaskAlarmClassesDialog(const QString &taskId, QPushButton *btn);
+    /// @brief 某任务报警类别改动的即时生效：推给所有开启该任务的通道
+    void applyTaskConfigNow(const QString &taskId);
+    /// @brief 哪些通道的流开启了该任务（0-based）
+    QList<int> channelsUsingTask(const QString &taskId) const;
 
     // ========== 围栏（独立于级联：类别单值 + 节流窗口） ==========
     /// 在"报警规则"页签加"电子围栏"分组：围栏类别（单值，默认 person）+ 报警最小间隔秒数。

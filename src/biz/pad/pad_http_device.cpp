@@ -56,7 +56,7 @@ QString activeModelVersion()
     const ConfigManager &cfg = ConfigManager::instance();
     QStringList parts;
     for (int ch = 0; ch < cfg.channelCount(); ++ch) {
-        const QStringList ids = cfg.channelModelIds(ch);
+        const QStringList ids = cfg.channelEffectiveModelIds(ch);
         for (const QString &id : ids) {
             const ModelMeta meta = ModelRegistry::instance().meta(id);
             if (meta.id.isEmpty())

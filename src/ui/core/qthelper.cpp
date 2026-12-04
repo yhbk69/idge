@@ -55,12 +55,39 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QBoxLayout>
+#include <QGridLayout>
+#include <QFormLayout>
+#include <QDialogButtonBox>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QSlider>
+#include <QSpinBox>
+#include <QTextEdit>
+#include <QPlainTextEdit>
+#include <QListWidget>
+#include <QTableWidget>
+#include <QKeyEvent>
+#include <QCloseEvent>
+#include <QTimer>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QScrollArea>
 #include <QDebug>
 
 // 时间戳宏,用于调试输出
 #define TIMEMS qPrintable(QTime::currentTime().toString("HH:mm:ss zzz"))
 
 namespace {
+
+// 触屏弹窗统一策略的动态属性名（用属性而不是维护 QDialog* 集合：
+// 弹窗大多栈上创建，属性跟着对象一起销毁，不会留下悬空指针）。
+const char *const kDlgPrepared = "idgeTouchDialogPrepared";
+const char *const kDlgFlags    = "idgeTouchDialogFlagsApplied";
+const char *const kDlgDirty    = "idgeTouchDialogDirty";
+const char *const kDlgExitKey  = "idgeTouchDialogExitKey";
+const char *const kDlgCloseOk  = "idgeTouchDialogCloseAllowed";
+const char *const kDlgCompact  = "idgeTouchDialogCompact";
 
 // 历史上 qthelper.cpp 会被不链接 theme.cpp 的离线目标单独编译，所以这里自己拼 QSS。
 // 2026-11-27 起主题切换要求确认框/弹窗也跟着换肤，这里改为调 theme::color()；
@@ -98,6 +125,7 @@ public:
         setWindowTitle(title);
         setModal(true);
         setMinimumWidth(880);
+        setProperty(kDlgCompact, true);   // 确认框保持紧凑，不套近全屏尺寸
         setStyleSheet(QString("QDialog{background:%1;color:%2;}")
                           .arg(theme::color(theme::PANEL), theme::color(theme::TEXT)));
 
@@ -428,6 +456,275 @@ void QtHelper::installThemeFilter()
     if (installed) return;
     installed = true;
     qApp->installEventFilter(new ThemeShowFilter(qApp));
+}
+
+// ============================================================================
+// 触屏弹窗统一策略（2026-12-04 确认结论落地）
+// ============================================================================
+// 背景：弹窗由 mutter 画服务端装饰，右上角三钮实测 24~28px，QSS 管不到；
+// 且弹窗数量多、默认尺寸偏小，靠拖边缘放大在触屏上不可行。
+//
+// 五条确认结论对应的处理：
+//  ① 弹窗都在非监控界面，无需考虑遮挡监控 —— 按触发屏可用区预设大尺寸；
+//  ② 有未保存修改时，关闭一律二次确认 —— 输入控件用户改动打脏标记，
+//     任何「关闭/取消/退出」类按钮与系统关闭请求都先过大按钮确认框；
+//  ③ 主窗隐藏三个窗口钮，仅允许「退出登录」—— 见 frmMain::initForm()；
+//  ④ 只能通过确认键退出 —— 吞掉 Esc、拦下 QEvent::Close，不实现点遮罩关闭；
+//  ⑤ 系统对话框纳入 —— 过滤器作用于所有 QDialog（含静态版 QMessageBox /
+//     QFileDialog / QInputDialog），配合 Qt::AA_DontUseNativeDialogs。
+//
+// 为什么用全局事件过滤器而不是基类：静态版 QMessageBox::information /
+// QFileDialog::getOpenFileName / QInputDialog::getText 无法改成子类，靠 Show
+// 事件兜底才能一处覆盖全部调用点（与 DefaultTextFilter 同一手法）。
+// 为什么用动态属性而不是维护 QDialog* 集合：弹窗多为栈对象，属性随对象销毁。
+// ============================================================================
+namespace {
+
+constexpr int kTouchDialogBtnW = 220;
+constexpr int kTouchDialogBtnH = 106;   // TOUCH_PRIMARY_MIN_H(88) + 上下余量
+
+QRect touchDialogScreenRect(QWidget *anchor)
+{
+    QPoint p;
+    if (anchor) p = anchor->geometry().center();
+    else if (QWidget *active = QApplication::activeWindow()) p = active->geometry().center();
+    for (QScreen *s : QGuiApplication::screens()) {
+        const QRect g = s->availableGeometry();
+        if (g.contains(p)) return g;
+    }
+    QScreen *primary = QGuiApplication::primaryScreen();
+    return primary ? primary->availableGeometry() : QRect(0, 0, 1920, 1080);
+}
+
+// 只保留标题栏、去掉最小化/最大化/关闭/系统菜单：三钮消失但标题仍可见，
+// 用户仍能看出「这是什么框」——隐藏三钮后可发现性靠标题 + 底部大按钮补上。
+void applyTouchWindowHints(QDialog *dlg)
+{
+    Qt::WindowFlags f = dlg->windowFlags();
+    f |= Qt::CustomizeWindowHint | Qt::WindowTitleHint;
+    f &= ~(Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint
+           | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint
+           | Qt::WindowContextHelpButtonHint);
+    dlg->setWindowFlags(f);
+}
+
+void applyTouchDialogSize(QDialog *dlg)
+{
+    if (dlg->property(kDlgCompact).toBool()) return;   // 二次确认框保持紧凑
+    QWidget *anchor = dlg->parentWidget() ? dlg->parentWidget()->window()
+                                          : QApplication::activeWindow();
+    const QRect avail = touchDialogScreenRect(anchor);
+    QSize want(avail.width() * 88 / 100, avail.height() * 88 / 100);
+    want = want.boundedTo(QSize(1600, 1000)).expandedTo(QSize(1000, 660));
+    dlg->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);   // 解开 initDialog 的 setFixedSize
+    const QSize target = dlg->size().expandedTo(want).boundedTo(avail.size());
+    dlg->resize(target);
+    dlg->move(avail.topLeft() + QPoint((avail.width() - target.width()) / 2,
+                                       (avail.height() - target.height()) / 2));
+}
+
+// 弹窗内一颗按钮都没有时补一颗大号「关闭」，保证永远有显式出口。
+// 绝大多数弹窗自带按钮，由全局 QSS 统一放大，不重复注入。
+void ensureTouchExitKey(QDialog *dlg)
+{
+    for (QPushButton *b : dlg->findChildren<QPushButton *>())
+        if (!b->text().trimmed().isEmpty()) return;
+
+    auto *close = new QPushButton(QStringLiteral("关闭"), dlg);
+    close->setObjectName(QStringLiteral("idgeTouchDialogClose"));
+    close->setMinimumSize(kTouchDialogBtnW, kTouchDialogBtnH);
+    close->setStyleSheet(touchButton(theme::BTN_SECONDARY));
+    close->setProperty(kDlgExitKey, true);
+    QObject::connect(close, &QPushButton::clicked, dlg, &QDialog::reject);
+
+    QLayout *lay = dlg->layout();
+    if (auto *box = qobject_cast<QBoxLayout *>(lay)) {
+        box->addWidget(close);
+    } else if (auto *grid = qobject_cast<QGridLayout *>(lay)) {
+        grid->addWidget(close, grid->rowCount(), 0, 1, qMax(1, grid->columnCount()));
+    } else if (auto *form = qobject_cast<QFormLayout *>(lay)) {
+        form->addRow(close);
+    } else {
+        auto *v = new QVBoxLayout(dlg);
+        v->addStretch(1);
+        v->addWidget(close, 0, Qt::AlignRight);
+    }
+}
+
+// 脏标记只接「用户动作」信号：textEdited / activated / clicked / sliderMoved，
+// 避开构造期与刷新时的程序化赋值。连线发生在 Show 之后，进一步避开初始灌值。
+void wireDirtySignals(QDialog *dlg)
+{
+    auto mark = [dlg]() { dlg->setProperty(kDlgDirty, true); };
+    for (QLineEdit *w : dlg->findChildren<QLineEdit *>())
+        QObject::connect(w, &QLineEdit::textEdited, dlg, [mark](const QString &) { mark(); });
+    for (QComboBox *w : dlg->findChildren<QComboBox *>())
+        QObject::connect(w, QOverload<int>::of(&QComboBox::activated), dlg,
+                         [mark](int) { mark(); });
+    for (QCheckBox *w : dlg->findChildren<QCheckBox *>())
+        QObject::connect(w, &QCheckBox::clicked, dlg, [mark](bool) { mark(); });
+    for (QRadioButton *w : dlg->findChildren<QRadioButton *>())
+        QObject::connect(w, &QRadioButton::clicked, dlg, [mark](bool) { mark(); });
+    for (QSpinBox *w : dlg->findChildren<QSpinBox *>())
+        QObject::connect(w, QOverload<int>::of(&QSpinBox::valueChanged), dlg,
+                         [mark](int) { mark(); });
+    for (QDoubleSpinBox *w : dlg->findChildren<QDoubleSpinBox *>())
+        QObject::connect(w, QOverload<double>::of(&QDoubleSpinBox::valueChanged), dlg,
+                         [mark](double) { mark(); });
+    for (QTextEdit *w : dlg->findChildren<QTextEdit *>())
+        QObject::connect(w, &QTextEdit::textChanged, dlg, [mark]() { mark(); });
+    for (QPlainTextEdit *w : dlg->findChildren<QPlainTextEdit *>())
+        QObject::connect(w, &QPlainTextEdit::textChanged, dlg, [mark]() { mark(); });
+    for (QSlider *w : dlg->findChildren<QSlider *>())
+        QObject::connect(w, &QSlider::sliderMoved, dlg, [mark](int) { mark(); });
+    for (QListWidget *w : dlg->findChildren<QListWidget *>())
+        QObject::connect(w, &QListWidget::itemChanged, dlg,
+                         [mark](QListWidgetItem *) { mark(); });
+    for (QTableWidget *w : dlg->findChildren<QTableWidget *>())
+        QObject::connect(w, &QTableWidget::cellChanged, dlg,
+                         [mark](int, int) { mark(); });
+}
+
+QDialog *touchDialogFor(QObject *watched)
+{
+    QWidget *w = qobject_cast<QWidget *>(watched);
+    if (!w) return nullptr;
+    QDialog *dlg = qobject_cast<QDialog *>(w->window());
+    return (dlg && dlg->property(kDlgPrepared).toBool()) ? dlg : nullptr;
+}
+
+bool isTouchExitButton(QAbstractButton *btn)
+{
+    if (btn->property(kDlgExitKey).toBool()) return true;
+    if (auto *box = qobject_cast<QDialogButtonBox *>(btn->parent())) {
+        const auto role = box->buttonRole(btn);
+        if (role == QDialogButtonBox::RejectRole || role == QDialogButtonBox::NoRole)
+            return true;
+    }
+    const QString t = btn->text();
+    static const QStringList words = {
+        QStringLiteral("取消"), QStringLiteral("关闭"), QStringLiteral("退出"),
+        QStringLiteral("返回"), QStringLiteral("放弃"), QStringLiteral("否"),
+        QStringLiteral("Cancel"), QStringLiteral("Close"), QStringLiteral("Back")};
+    for (const QString &w : words)
+        if (t.contains(w, Qt::CaseInsensitive)) return true;
+    return false;
+}
+
+// 一律二次确认：脏弹窗的任何关闭尝试都先过大按钮确认框，默认落「取消」。
+// 返回 false 表示本次点击要被吞掉；确认动作异步投递，避免在事件过滤器里开嵌套模态循环。
+// 确认通过后置 kDlgCloseOk 并由代码执行 reject()；每次 Show 会重置，复用弹窗不受影响。
+bool allowDialogExit(QDialog *dlg)
+{
+    if (dlg->property(kDlgCloseOk).toBool()) return true;
+    if (!dlg->property(kDlgDirty).toBool()) {
+        dlg->setProperty(kDlgCloseOk, true);
+        return true;
+    }
+    QTimer::singleShot(0, dlg, [dlg]() {
+        if (!dlg || dlg->property(kDlgCloseOk).toBool()) return;
+        if (QtHelper::askConfirm(dlg, QStringLiteral("未保存的修改"),
+                                 QStringLiteral("有未保存的修改，确认放弃并关闭吗？"), true)
+            != QMessageBox::Ok) {
+            return;   // 留在弹窗里，脏标记不清
+        }
+        dlg->setProperty(kDlgCloseOk, true);
+        dlg->reject();
+    });
+    return false;
+}
+
+class TouchDialogPolicyFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Polish: {
+            // 在窗口首次显示前改 flags，不会触发 hide/show 重入
+            QDialog *dlg = qobject_cast<QDialog *>(watched);
+            if (dlg && !dlg->property(kDlgFlags).toBool()) {
+                dlg->setProperty(kDlgFlags, true);
+                applyTouchWindowHints(dlg);
+            }
+            return false;
+        }
+        case QEvent::Show: {
+            QDialog *dlg = qobject_cast<QDialog *>(watched);
+            if (!dlg) return false;
+            // 提示类弹窗保持紧凑：文字短、控件少，撑到近全屏反而降低可读性
+            if (qobject_cast<QMessageBox *>(dlg) && !dlg->property(kDlgCompact).toBool())
+                dlg->setProperty(kDlgCompact, true);
+            if (!dlg->property(kDlgFlags).toBool()) {
+                // Polish 未送达时的兜底。setWindowFlags 会连带 hide，
+                // 所以要显式补一次 show()，保证弹窗不会消失。
+                dlg->setProperty(kDlgFlags, true);
+                applyTouchWindowHints(dlg);
+                if (!dlg->isVisible()) dlg->show();
+            }
+            dlg->setProperty(kDlgDirty, false);
+            dlg->setProperty(kDlgCloseOk, false);
+            if (!dlg->property(kDlgPrepared).toBool()) {
+                dlg->setProperty(kDlgPrepared, true);
+                applyTouchDialogSize(dlg);
+                ensureTouchExitKey(dlg);
+                wireDirtySignals(dlg);
+                QtHelper::enableTouchScrollAll(dlg);
+            }
+            return false;
+        }
+        case QEvent::Close: {
+            // 窗口管理器发起的 × / Alt+F4（spontaneous）一律吞掉：确认结论④
+            // 「只能通过确认键退出」，系统装饰不再提供第二条出口。三钮已隐藏，
+            // 这里只是把 Alt+F4 之类的残余途径也封死。
+            // 程序内部 close()（非 spontaneous）放行，保留各 Dialog 自己
+            // closeEvent() 里的收尾，如 CaptureDialog 删除抓拍文件。
+            QCloseEvent *ce = static_cast<QCloseEvent *>(event);
+            if (!ce->spontaneous()) return false;
+            QDialog *dlg = qobject_cast<QDialog *>(watched);
+            if (!dlg || !dlg->property(kDlgPrepared).toBool()) return false;
+            ce->ignore();
+            return true;
+        }
+        case QEvent::KeyPress: {
+            QKeyEvent *ke = static_cast<QKeyEvent *>(event);
+            QDialog *dlg = touchDialogFor(watched);
+            if (!dlg) return false;
+            if (ke->key() == Qt::Key_Escape) return true;   // 吞掉 Esc
+            if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter
+                || ke->key() == Qt::Key_Space) {
+                QAbstractButton *btn = qobject_cast<QAbstractButton *>(watched);
+                if (btn && isTouchExitButton(btn) && !allowDialogExit(dlg))
+                    return true;
+            }
+            return false;
+        }
+        case QEvent::MouseButtonPress: {
+            // 触屏在本机是合成鼠标事件，拦下 Press 即可阻止 clicked 发出
+            QDialog *dlg = touchDialogFor(watched);
+            if (!dlg) return false;
+            QAbstractButton *btn = qobject_cast<QAbstractButton *>(watched);
+            if (btn && isTouchExitButton(btn) && !allowDialogExit(dlg))
+                return true;
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+};
+
+}  // namespace
+
+void QtHelper::installTouchDialogPolicy()
+{
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    qApp->installEventFilter(new TouchDialogPolicyFilter(qApp));
 }
 
 // ============================================================================

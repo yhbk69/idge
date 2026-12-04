@@ -51,6 +51,7 @@
 #include "construction_session.h"
 #include "construction_detail_dialog.h"  // 点右上角登录人弹出的施工详情
 #include "stream_editor_dialog.h"        // 视频流注册表（video.sources[]）编辑对话框
+#include "stream_model_link.h"           // 视频流 ↔ 模型 的双向只读展示口径
 #include "roll_call_service.h"
 #include "equipment_inventory_service.h"
 #include "model_registry.h"
@@ -402,13 +403,16 @@ void frmMain::initForm()
     // 1. 设置无边框窗体
     QtHelper::setFramelessForm(this);
 
-    // 2. 设置标题栏图标
-    IconHelper::setIcon(ui->btnMenu_Min, 0xf068);       // 最小化
-    IconHelper::setIcon(ui->btnMenu_Max, 0xf067);       // 最大化
-    IconHelper::setIcon(ui->btnMenu_Close, 0xf00d);     // 关闭
-    // 标题左侧那个日历 glyph 与"施工行为监测与分析"没有语义关系（模板遗留），
-    // 触屏上去掉它可以给标题与导航行多留横向空间。三枚窗口钮的 glyph 保留 ——
-    // 去掉就没有窗口控制入口了。
+    // 2. 标题栏图标（三枚窗口钮只保留 glyph，控件本身按确认结论③隐藏）
+    IconHelper::setIcon(ui->btnMenu_Min, 0xf068);
+    IconHelper::setIcon(ui->btnMenu_Max, 0xf067);
+    IconHelper::setIcon(ui->btnMenu_Close, 0xf00d);
+    // 纯 Kiosk：最小化 / 最大化 / 关闭三个小钮（64px、glyph 仅 12px）全部隐藏，
+    // 唯一允许的退出动作是顶部导航的「退出登录」。程序退出只由外部停机信号触发。
+    // 隐藏的是 widgetMenu 这个子件本身，showLoginGate()/onLoginSucceeded() 之后
+    // 即便 widgetTitle 重新显示，它也不会跟着露出来。
+    ui->widgetMenu->hide();
+    // 标题左侧那个日历 glyph 与"施工行为监测与分析"没有语义关系（模板遗留），去掉它。
     ui->labIco->hide();
 
     // 3. 标题栏属性
@@ -449,10 +453,9 @@ void frmMain::initForm()
         connect(btn, SIGNAL(clicked()), this, SLOT(buttonClick()));
     }
 
-    // 标题栏三钮区在 .ui 里被锁成 100px 宽；上一轮把三钮放大到 64px 后
-    // 160px 已经不够放，本轮随全局字号/标题栏调整一并抬到 220px。
-    ui->widgetMenu->setMinimumWidth(220);
-    ui->widgetMenu->setMaximumWidth(220);
+    // 三钮区已整块隐藏，不再为它预留横向空间，把宽度让给导航与登录人角标。
+    ui->widgetMenu->setMinimumWidth(0);
+    ui->widgetMenu->setMaximumWidth(0);
 
     // 6.5 登录人角标：插在 spacer 与三钮区之间 ⇒ 贴着标题栏右上角，未登录时整颗隐藏。
     //     它是 widgetTitle 的直接子件、不在 widgetTop 里，所以第 6 步那句
@@ -601,8 +604,8 @@ void frmMain::initNewPages()
     ui->btnEquipCheck->setText("报警数据");
     ui->btnHelp->setText("调试设置");
     // 「退出」改成「退出登录」：进程不死，只回到扫码页并停流。
-    // 真正的退出程序入口在登录页那颗按钮与标题栏 ×（buttonClick 里按对象身份分派，
-    // 不再按文字 —— 改文字不改分派会让这颗钮静默失效）。
+    // 纯 Kiosk 下这也是用户侧唯一的退出动作：标题栏三钮与登录页「退出程序」均已移除。
+    // buttonClick 里按对象身份分派，不再按文字 —— 改文字不改分派会让这颗钮静默失效。
     ui->btnExit->setText("退出登录");
     // 与页面切换钮做视觉分隔：竖线在「退出登录」左侧（.ui 不手改，运行时插入布局）。
     if (QHBoxLayout *topLayout = qobject_cast<QHBoxLayout *>(ui->widgetTop->layout())) {
@@ -710,7 +713,7 @@ void frmMain::initNewPages()
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
         appendLog(QString::fromUtf8("登录失败：%1").arg(reason));
     });
-    connect(login_, &LoginWidget::exitProgramRequested, this, &frmMain::systemExit);
+    // 不再接「退出程序」：纯 Kiosk 下用户只能「退出登录」，停机由外部信号触发。
 
     // 设置背景
     dashboardWidget_->setStyleSheet(QString("DashboardWidget{background:%1;}").arg(theme::color(theme::BG)));
@@ -1548,30 +1551,26 @@ void frmMain::on_btnMenu_Max_clicked()
 }
 
 /**
- * @brief 标题栏 × = 退出整个程序（不是退出登录）
+ * @brief 标题栏 × 槽（按钮已隐藏）
  *
- * 走 systemExit() 的确认框，因此登录页上也按得到它（widgetMenu 在合门时**不收起**，
- * 与登录页那颗「退出程序」同义、不冲突）。与导航「退出登录」（只回登录页、进程不死）
- * 是两件事，改这两处文案时别把它们合并。
+ * 纯 Kiosk 口径：三个窗口钮整块隐藏，登录页的「退出程序」也已移除，
+ * 全机唯一的用户侧退出动作是顶部导航的「退出登录」。这里保留槽只为兼容
+ * .ui 的按名连接，绝不能再走到退出程序。
  */
 void frmMain::on_btnMenu_Close_clicked()
 {
-    systemExit();
+    log("system", "退出程序已禁用，仅支持退出登录");
 }
 
 /**
- * @brief 系统退出确认
- * 弹出确认对话框，用户确认后关闭窗口
+ * @brief 系统退出入口（已按确认结论③关闭）
+ *
+ * 程序退出只由外部停机信号触发（main.cpp 的 SIGTERM/SIGINT 优雅关闭），
+ * 这里只留日志，不弹确认框、不 close()。closeEvent() 仍保留，供外部关闭时收尾。
  */
 void frmMain::systemExit()
 {
-    // 统一走 QtHelper::askConfirm：220x104 的大按钮，系统 QMessageBox 的 WM 按钮
-    // 实测只有 24~28px，戴手套按不准。默认落在"取消"，避免误触退出；
-    // 询问框自身按触发窗口所在屏居中（双屏口径见 qthelper.cpp 的 TouchConfirmDialog）。
-    if (QtHelper::askConfirm(nullptr, tr("退出系统"), tr("确认要退出系统吗？"), false)
-        == QMessageBox::Ok) {
-        close();
-    }
+    log("system", "退出程序已禁用，仅支持退出登录");
 }
 
 // ==========================================
@@ -1686,13 +1685,13 @@ void frmMain::stopAllStreams()
  * 调用点两处：构造的**最后一步**（门必须盖住所有已建好的页面）与退出登录后。
  * login_ 为空直接返回——它是在 initNewPages() 里建的，构造顺序若被打乱（比如有人
  * 把合门提前到 initForm 末尾），这里就会静默什么都不做，表现是"启动直接进主页"。
- * 登录页要一块干净的整屏：整个标题栏（widgetTitle，含右侧最小化/最大化/× 的
- * widgetMenu）一并收起，不放宽这一条的理由：.ui 里 widgetTitle 与 stackedWidget
- * **是平级的**，登录页盖不住标题栏。只收导航行（widgetTop）的话，最小化/最大化
- * 三钮仍露在角上；而导航行露着就能点「智能识别」，那页一进去就开
+ * 登录页要一块干净的整屏：整个标题栏（widgetTitle）一并收起，不放宽这一条的理由：
+ * .ui 里 widgetTitle 与 stackedWidget **是平级的**，登录页盖不住标题栏。只收导航行
+ * （widgetTop）的话导航行露着就能点「智能识别」，那页一进去就开
  * smartRecognition.camera 的设备节点，与登录页的扫码器抢同一个 /dev/videoNN
  * （ConfigManager.h 明令禁止第二次打开）。
- * 退出通道不受影响：登录页右列有「退出程序」，与 × 同义。
+ * 三个窗口钮（widgetMenu）已在 initForm() 里整块隐藏，登录页也不再放「退出程序」；
+ * 用户侧唯一的退出动作是登录后的「退出登录」。
  */
 void frmMain::showLoginGate()
 {
@@ -1800,7 +1799,7 @@ void frmMain::onLoginSucceeded()
 /**
  * @brief 导航「退出登录」：确认 → 停流 → 清限流窗口 → 登出 → 合门
  *
- * 进程**不死**，只回到登录页（真正的退出程序是 × 与登录页那颗按钮，走 systemExit）。
+ * 进程**不死**，只回到登录页（纯 Kiosk 下这是用户侧唯一的退出动作）。
  * 清什么：四路解码、AlarmManager 的限流内存 map、会话、上一班的 toast 与角标显示。
  * 不清什么（都是有意保留，别"顺手加clean"）：
  *   - DB 历史与 data/alarms 文件——归属在 makeAlarmRecord() 就写死了，属于上一班；
@@ -1895,11 +1894,11 @@ static int configuredTaskCount()
  * 从 config.json 读取配置并填充 UI（schema V2：一切按通道 + 按模型）：
  *   - 系统信息：平台、NPU核心数、视频接入方式、最大通道数
  *   - 视频通道：每路的 源地址 / 备注 / 启用 / 级联模型列表（可勾选可排序）
- *   - 模型参数：一行一个模型库 id，报警类别与备注写在这里
- *   - 模型库管理：库内模型的 类别数 / 输入尺寸 / 被引用通道
+ *   - 模型管理：一行一个在用的模型库 id，展示使用它的视频流、报警类别、置信度与备注
+ *   - 模型库：库内全部模型的 类别数 / 输入尺寸 / 使用视频流（未被使用者只在这里出现）
  *   - 电子围栏：围栏类别（单值，默认 person）+ 报警最小间隔秒数
  *   - 检测配置：全局置信度/NMS 阈值（真开关：随帧透传到 detect()，改完即时生效，
- *     每模型还可在模型参数表里覆盖置信度）
+ *     每模型还可在模型管理表里覆盖置信度）
  *
  * 同时输出初始日志到运行日志面板
  */
@@ -1920,7 +1919,7 @@ constexpr int kLogLineH = 24;           ///< 16px 字的行高
 
 // 调试设置页五个子标签的索引——分组归属的唯一事实源：
 //   页0 通道与检测：系统信息 / 视频通道 / 检测配置 / 报警配置
-//   页1 模型：模型参数 / 模型库管理
+//   页1 模型：模型管理 / 模型库
 //   页2 报警规则：电子围栏 / 登高守护
 //   页3 服务链路：WebSocket / Pad 服务端 / Pad HTTP 面
 //   页4 运行日志：运行日志
@@ -2096,7 +2095,7 @@ void frmMain::initDebugPage()
         row->setContentsMargins(16, 12, 16, 12);
         row->setSpacing(16);
 
-        auto *lightBtn = new QPushButton(QStringLiteral("亮色主题（默认）"));
+        auto *lightBtn = new QPushButton(QStringLiteral("亮色主题"));
         auto *darkBtn = new QPushButton(QStringLiteral("暗色主题"));
         for (QPushButton *b : {lightBtn, darkBtn}) {
             b->setCheckable(true);
@@ -2127,7 +2126,7 @@ void frmMain::initDebugPage()
             QtHelper::rethemeWidgets(nullptr); // 内联样式（含本页按钮、弹窗、登录页）
             syncButtons();
             log(QStringLiteral("system"),
-                m == theme::Mode::Light ? QStringLiteral("界面主题：亮色（默认）")
+                m == theme::Mode::Light ? QStringLiteral("界面主题：亮色")
                                         : QStringLiteral("界面主题：暗色"));
         };
         connect(lightBtn, &QPushButton::clicked, this,
@@ -2136,7 +2135,15 @@ void frmMain::initDebugPage()
                 [apply]() { apply(theme::Mode::Dark); });
 
         if (QVBoxLayout *tab = settingsTabLayout(kTabChannelDetect))
-            tab->insertWidget(0, themeGroup);
+            tab->insertWidget(tab->count() - 1, themeGroup);   // 沉底，不占首屏
+    }
+
+    // 系统信息分组同样移到页签最下方（与界面主题并列沉底）
+    if (ui->grpSystemInfo) {
+        if (QVBoxLayout *tab = settingsTabLayout(kTabChannelDetect)) {
+            tab->removeWidget(ui->grpSystemInfo);
+            tab->insertWidget(tab->count() - 1, ui->grpSystemInfo);
+        }
     }
 
     // 运行日志至少 12 行。这个下限**只能写在它自己的样式表里**：皮肤层
@@ -2244,15 +2251,15 @@ void frmMain::initDebugPage()
             });
             gl->addWidget(enableBox, i, 4);
 
-            // 级联模型：入口按钮即时显示"模型(N)"，点开是左右两栏的添加/移除/排序编辑器。
-            // 文本与 tooltip 由 refreshChannelModelButtons() 统一刷，别在这里手拼第二份。
-            QPushButton *modelBtn = new QPushButton("模型…");
-            modelBtn->setMinimumWidth(120);
-            modelBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
-            connect(modelBtn, &QPushButton::clicked, this,
-                    [this, i]() { openChannelModelsDialog(i); });
-            chModelBtn_[i] = modelBtn;
-            gl->addWidget(modelBtn, i, 5);
+            // 开启功能：入口放在通道设置里，改的是该通道引用流的 features。
+            // 一条流被多路引用时，任一入口的修改对这几路一起生效（流是能力的唯一载体）。
+            QPushButton *featureBtn = new QPushButton;
+            featureBtn->setMinimumWidth(120);
+            featureBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+            connect(featureBtn, &QPushButton::clicked, this,
+                    [this, i]() { openChannelFeaturesDialog(i); });
+            chFeatureBtn_[i] = featureBtn;
+            gl->addWidget(featureBtn, i, 5);
 
             // 清空按钮：撤掉本路的流引用 + 内联地址 + 备注，并立刻停本路
             QPushButton *clearBtn = new QPushButton("清空");
@@ -2269,6 +2276,7 @@ void frmMain::initDebugPage()
                 c.save();
                 log("system", QString("通道%1 视频流引用与备注已清空").arg(i + 1));
                 refreshChannelSourceCombos();
+                refreshChannelFeatureButtons();
                 // 清完就重开本路：只改配置不停流，画面还在跑刚才那条引用，
                 // 现场会以为"清空没生效"。
                 applyChannelConfigNow(i);
@@ -2284,26 +2292,15 @@ void frmMain::initDebugPage()
         connect(streamMgrBtn, &QPushButton::clicked, this, [this]() { openStreamManager(); });
         gl->addWidget(streamMgrBtn, gl->rowCount(), 0, 1, 2);
 
-        // 常驻的选流流程引导（触屏没有 hover，不能只靠按钮 tooltip）：
-        // 把"先建库、后选流"两步写在四路与流管理入口之间，
-        // 避免用户以为通道还能直接选文件、点了却没反应。
-        channelFlowHint_ = new QLabel(QStringLiteral(
-            "选流流程：① 点「视频流管理…」新建视频流并填好地址"
-            "→ ② 确定后回到上方各路下拉选择库中已有的流。"));
-        channelFlowHint_->setWordWrap(true);
-        channelFlowHint_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
-        gl->addWidget(channelFlowHint_, gl->rowCount(), 0, 1, 7);
-
         // 灌数据放在四颗下拉都建好之后：refresh 会按当前 config 把每路选中项摆对，
         // 期间全程屏蔽信号，不会在这里就触发一次重开流。
         refreshChannelSourceCombos();
-        refreshChannelModelButtons();
+        refreshChannelFeatureButtons();
     }
 
-    // ========== 模型参数表 + 模型库管理区（都在"模型"页签） ==========
-    // 两者都插进"模型"页，所以先插参数表、后插库管理，
-    // 页内的先后顺序才是 模型参数 → 模型库（与改造前一致）。
-    initModelParamsUi();
+    // ========== 任务模型 + 模型库（都在"模型"页签） ==========
+    // 任务模型只配每个任务绑定的模型/报警类别/置信度，模型库列全部模型；顺序保持任务 → 库。
+    initTaskConfigUi();
     initModelLibraryUi();
 
     // ========== 围栏配置区（独立于级联） ==========
@@ -2320,7 +2317,7 @@ void frmMain::initDebugPage()
 
     // ========== 报警上报 WebSocket（本机连出去） ==========
     {
-        QGroupBox *grpWs = new QGroupBox("报警上报 WebSocket（本机连出去）");
+        QGroupBox *grpWs = new QGroupBox("报警上报 WebSocket");
         grpWs->setStyleSheet(QString("QGroupBox{font-size:%1px; font-weight:bold;}"
                                      "QLabel{font-size:%2px;}"
                                      "QLineEdit{font-size:%2px;}"
@@ -2440,7 +2437,7 @@ void frmMain::initDebugPage()
     // 停服再起服（QWebSocketServer 可以重开，端口换了必须重启监听器才生效；
     // 已连的 Pad 会被断开，它自己会重连）。
     {
-        QGroupBox *grpPad = new QGroupBox("Pad 服务端（WS 入站，本机推报警给 Pad）");
+        QGroupBox *grpPad = new QGroupBox("Pad 服务端");
         grpPad->setStyleSheet(QString("QGroupBox{font-size:%1px; font-weight:bold;}"
                                       "QLabel{font-size:%2px;}"
                                       "QLineEdit{font-size:%2px;}"
@@ -2464,7 +2461,7 @@ void frmMain::initDebugPage()
         spinPort->setValue(cfg.padServerPort());
         glPad->addWidget(new QLabel("端口:"), 1, 0);
         glPad->addWidget(spinPort, 1, 1);
-        auto *labPortHint = new QLabel("本口：Pad 连进来收报警推送（ws://本机IP:端口）");
+        auto *labPortHint = new QLabel("本口：Pad 连进来收报警推送 ws://本机IP:端口");
         labPortHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         glPad->addWidget(labPortHint, 1, 2, 1, 2);
 
@@ -2565,7 +2562,7 @@ void frmMain::initDebugPage()
     // 「保存并应用」= 写配置 + 存盘 + 停服再装路由起服（QTcpServer 与 QWebSocketServer
     // 一样可以重开；路由里 ctx 是按值捕获的，不重装就还是旧配置）。
     {
-        QGroupBox *grpHttp = new QGroupBox("Pad HTTP 服务端（/api/ 入站，Pad 写入处置与围栏）");
+        QGroupBox *grpHttp = new QGroupBox("Pad HTTP 服务端");
         grpHttp->setStyleSheet(QString("QGroupBox{font-size:%1px; font-weight:bold;}"
                                        "QLabel{font-size:%2px;}"
                                        "QCheckBox{font-size:%2px;}"
@@ -2589,14 +2586,14 @@ void frmMain::initDebugPage()
         spinHttpPort->setValue(cfg.padHttpPort());
         glHttp->addWidget(new QLabel("端口:"), 1, 0);
         glHttp->addWidget(spinHttpPort, 1, 1);
-        auto *labHttpPortHint = new QLabel("本口：Pad 写入接口（http://本机IP:端口/api/）");
+        auto *labHttpPortHint = new QLabel("本口：Pad 写入接口 http://本机IP:端口/api/");
         labHttpPortHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         glHttp->addWidget(labHttpPortHint, 1, 2, 1, 2);
 
         auto *spinBody = new QSpinBox;
         spinBody->setRange(1, 100);
         spinBody->setValue(cfg.padHttpMaxBodyMb());
-        glHttp->addWidget(new QLabel("正文上限(MB):"), 2, 0);
+        glHttp->addWidget(new QLabel("正文上限 MB:"), 2, 0);
         glHttp->addWidget(spinBody, 2, 1);
         auto *labBodyHint = new QLabel("处置提交最多带 5 张照片，每张 5MB，再加余量");
         labBodyHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
@@ -2679,7 +2676,7 @@ void frmMain::initDebugPage()
 
     // 各通道级联模型（路径由 model/library 解析，这里只列库 id 便于现场核对）
     for (int ch = 0; ch < cfg.channelCount(); ++ch) {
-        const QStringList ids = cfg.channelModelIds(ch);
+        const QStringList ids = cfg.channelEffectiveModelIds(ch);
         log("info", QString("通道%1 模型: %2")
                 .arg(ch + 1)
                 .arg(ids.isEmpty() ? "(未配置，回退库内默认模型)" : ids.join(" → ")));
@@ -2759,40 +2756,24 @@ void frmMain::refreshChannelSourceCombos()
         combo->clear();
 
         for (const VideoSourceCfg &s : streams) {
-            // 显示 "id · 备注(没有备注就显示地址)"：id 是唯一键，必须打头，
-            // 否则两条备注相同的流在下拉里长得一样。完整参数留在 tooltip。
+            // 显示 "id · 备注"：id 是唯一键，必须打头，否则两条备注相同的流长得一样。
+            // 触屏设备没有悬停提示，流的完整参数在「视频流管理」弹窗里查看。
             combo->addItem(QStringLiteral("%1 · %2")
                                .arg(s.id, s.note.isEmpty() ? s.url : s.note), kPickStream);
-            const int row = combo->count() - 1;
-            combo->setItemData(row, s.id, kSrcRoleStreamId);
-            combo->setItemData(row,
-                               QStringLiteral("地址：%1\n类型：%2 ｜ 尺寸：%3 ｜ 帧率：%4\n循环：%5 ｜ 硬解：%6 ｜ 超时：%7ms ｜ 重连：%8ms")
-                                   .arg(s.url,
-                                        s.type.isEmpty() ? QStringLiteral("(按地址自动识别)") : s.type)
-                                   .arg(s.width > 0 && s.height > 0
-                                            ? QStringLiteral("%1x%2").arg(s.width).arg(s.height)
-                                            : QStringLiteral("(不指定)"))
-                                   .arg(s.fps > 0 ? QString::number(s.fps) : QStringLiteral("(不指定)"))
-                                   .arg(s.loop ? QStringLiteral("开") : QStringLiteral("关"))
-                                   .arg(s.hardwareDecode ? QStringLiteral("开") : QStringLiteral("关"))
-                                   .arg(s.timeoutMs)
-                                   .arg(s.reconnectMs),
-                               Qt::ToolTipRole);
+            combo->setItemData(combo->count() - 1, s.id, kSrcRoleStreamId);
         }
 
         if (!curId.isEmpty() && cfg.videoSource(curId).url.isEmpty()) {
-            // 悬空引用要**显式列出来**而不是悄悄不选中：这一路不开流，界面却看不出为什么，
-            // 现场就会去查摄像头而不是查配置（ConfigManager 那边的口径是"宁可不黑屏也要留告警"）。
-            combo->addItem(QStringLiteral("（流 %1 已不存在）").arg(curId), kPickBroken);
+            // 悬空引用要显式列出来：这一路不开流，界面却看不出为什么，现场会去查摄像头。
+            combo->addItem(QStringLiteral("流 %1 已不存在").arg(curId), kPickBroken);
             combo->setItemData(combo->count() - 1, curId, kSrcRoleStreamId);
         }
         if (!inlineUrl.isEmpty())
-            combo->addItem(QStringLiteral("（内联地址）%1").arg(inlineUrl), kPickInline);
+            combo->addItem(QStringLiteral("内联地址 %1").arg(inlineUrl), kPickInline);
         if (curId.isEmpty() && inlineUrl.isEmpty()) {
-            // 流库为空时别只写"（不选流）"：用户会去查摄像头，而不是去建流。
             combo->addItem(streams.isEmpty()
-                    ? QStringLiteral("（视频流库为空：请先点「视频流管理…」添加，再回来选择）")
-                    : QStringLiteral("（不选流，本路不开）"),
+                    ? QStringLiteral("视频流库为空，请先建流")
+                    : QStringLiteral("不选流"),
                 kPickNone);
         }
 
@@ -2806,11 +2787,6 @@ void frmMain::refreshChannelSourceCombos()
             if (combo->itemData(r, kSrcRoleStreamId).toString() == curId) { sel = r; break; }
         }
         combo->setCurrentIndex(sel < 0 ? 0 : sel);
-        // 折叠状态下也要能看到当前流的完整地址（条目 tooltip 鼠标用户已有）；
-        // 空状态项没写 ToolTipRole，这里就退化成空串，不会挡住按钮自身的 tooltip。
-        combo->setToolTip(combo->currentIndex() >= 0
-                              ? combo->itemData(combo->currentIndex(), Qt::ToolTipRole).toString()
-                              : QString());
         combo->blockSignals(false);
     }
 }
@@ -2851,7 +2827,85 @@ void frmMain::applyChannelSourceChoice(int channel)
                       .arg(channel + 1).arg(c.channelInlineSource(channel))
                 : QStringLiteral("通道%1 已不引用任何流，本路不开").arg(channel + 1));
     }
+    refreshChannelFeatureButtons();
     applyChannelConfigNow(channel);
+}
+
+// ============================================================
+// refreshChannelFeatureButtons: 按通道引用流的 features 重刷功能入口按钮
+// ============================================================
+void frmMain::refreshChannelFeatureButtons()
+{
+    ConfigManager &cfg = ConfigManager::instance();
+    for (int ch = 0; ch < cfg.channelCount(); ++ch) {
+        if (!chFeatureBtn_[ch])
+            continue;
+        const QString sid = cfg.channelSourceId(ch);
+        const int n = sid.isEmpty() ? 0 : cfg.streamFeatures(sid).size();
+        chFeatureBtn_[ch]->setText(QStringLiteral("功能 %1").arg(n));
+    }
+}
+
+// ============================================================
+// openChannelFeaturesDialog: 在通道设置里配置该流开启哪些任务
+// ============================================================
+void frmMain::openChannelFeaturesDialog(int channel)
+{
+    ConfigManager &cfg = ConfigManager::instance();
+    const QString sid = cfg.channelSourceId(channel);
+    if (sid.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("开启功能"),
+                                 QStringLiteral("请先为该通道选择视频流"));
+        return;
+    }
+
+    QStringList picked = cfg.streamFeatures(sid);
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("通道%1 开启功能").arg(channel + 1));
+    dlg.setMinimumSize(640, 480);
+    dlg.resize(760, 560);
+    auto *v = new QVBoxLayout(&dlg);
+
+    QList<QCheckBox *> checks;
+    for (const QString &task : ConfigManager::builtinTaskIds()) {
+        auto *cb = new QCheckBox(ConfigManager::taskDisplayName(task));
+        cb->setChecked(picked.contains(task));
+        cb->setMinimumHeight(theme::TOUCH_FIELD_H);
+        cb->setStyleSheet(theme::text(theme::TEXT, theme::FS_BODY));
+        checks << cb;
+        v->addWidget(cb);
+    }
+
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    box->button(QDialogButtonBox::Ok)->setText(QStringLiteral("确定"));
+    box->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    v->addWidget(box);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    QStringList next;
+    for (int i = 0; i < checks.size(); ++i) {
+        if (checks.at(i)->isChecked())
+            next << ConfigManager::builtinTaskIds().at(i);
+    }
+    if (next == picked)
+        return;
+    cfg.setStreamFeatures(sid, next);
+    cfg.save();
+    refreshChannelFeatureButtons();
+    QStringList names;
+    for (const QString &t : next)
+        names << ConfigManager::taskDisplayName(t);
+    log("system", QStringLiteral("视频流 %1 开启功能: %2")
+                      .arg(sid, names.isEmpty() ? QStringLiteral("无")
+                                                : names.join(QStringLiteral("、"))));
+    // 功能变了 = 槽位可能增删；所有引用这条流的通道都要整路重开
+    for (int ch = 0; ch < cfg.channelCount(); ++ch)
+        if (cfg.channelSourceId(ch) == sid)
+            applyChannelConfigNow(ch);
 }
 
 // ============================================================
@@ -2872,6 +2926,7 @@ void frmMain::openStreamManager()
 
     const QStringList touched = dlg.touchedSourceIds();
     refreshChannelSourceCombos();
+    refreshChannelFeatureButtons();
     if (touched.isEmpty())
         return;
     for (int i = 0; i < 4; ++i) {
@@ -2911,7 +2966,7 @@ void frmMain::applyChannelConfigNow(int channel)
     pw->waitForStop();
     if (dec->isLoopAlive()) {
         // 上一轮解码卡在驱动里没退（此时 releaseTasks/start 都不安全）：交给下一次点击
-        log("system", QStringLiteral("通道%1 解码线程仍在退出中，本次重开已跳过（配置已保存，稍后再改一次即可生效）")
+        log("system", QStringLiteral("通道%1 解码线程仍在退出中，本次重开已跳过，配置已保存")
                             .arg(channel + 1));
         return;
     }
@@ -2921,11 +2976,11 @@ void frmMain::applyChannelConfigNow(int channel)
     // 解析整条流（不只是地址）：这一路重开时要带走的是 type/尺寸/帧率/loop/超时/重连，
     // 只取 url 的话注册表里改这些参数就得重启才生效——而"改了不生效"正是本仓最忌讳的假开关。
     const VideoSourceCfg source = cfg.resolveChannelSource(channel);
-    const QStringList ids = cfg.channelModelIds(channel);
+    const QStringList ids = cfg.channelEffectiveModelIds(channel);
     if (!cfg.channelEnabled(channel))
         log("system", QStringLiteral("通道%1 已停用，本路不开流").arg(channel + 1));
     else if (source.url.isEmpty())
-        log("system", QStringLiteral("通道%1 没有可用的视频流（未配置，或 source_id 悬空），本路不开流")
+        log("system", QStringLiteral("通道%1 没有可用的视频流，未配置或 source_id 悬空，本路不开流")
                           .arg(channel + 1));
     else {
         videoWindow->openVideo(channel, source);
@@ -2934,8 +2989,8 @@ void frmMain::applyChannelConfigNow(int channel)
                             .arg(source.url)
                             .arg(source.id.isEmpty()
                                      ? QString()
-                                     : QStringLiteral("（流 %1）").arg(source.id))
-                            .arg(ids.isEmpty() ? QStringLiteral("(未配置，回退库内默认模型)")
+                                     : QStringLiteral("流 %1").arg(source.id))
+                            .arg(ids.isEmpty() ? QStringLiteral("未配置，回退库内默认模型")
                                                : ids.join(QStringLiteral(" → "))));
     }
     // 界面显示的"推理线程数 = Σ各通道模型"，重建后必须跟着刷新，否则是旧值
@@ -3010,7 +3065,7 @@ void frmMain::applyModelParamsNow(const QString &libId)
             live << QString::number(ch + 1);
     }
     if (!live.isEmpty())
-        log("system", QStringLiteral("模型参数（报警类别/置信度）已即时生效（无需重开流）: 通道%1")
+        log("system", QStringLiteral("模型参数报警类别与置信度已即时生效，无需重开流: 通道%1")
                       .arg(live.join(QStringLiteral("、"))));
 }
 
@@ -3028,7 +3083,7 @@ void frmMain::applyGlobalThresholdNow()
             live << QString::number(ch + 1);
     }
     if (!live.isEmpty())
-        log("system", QStringLiteral("检测阈值已即时生效（无需重开流）: 通道%1")
+        log("system", QStringLiteral("检测阈值已即时生效，无需重开流: 通道%1")
                       .arg(live.join(QStringLiteral("、"))));
 }
 
@@ -3069,50 +3124,40 @@ static QString touchComboQss()
 }
 
 // ============================================================
-// initModelParamsUi: "模型参数"分组框（一行一个模型库 id）
-//   报警类别与置信度都是**模型的参数**而不是槽位的参数：同一个模型不管挂在哪个通道、
-//   哪个槽位，触发的都是同一个类别、用的都是同一个阈值。旧 schema 把它写在
-//   cascade.models[i] 上，换个槽位就换行为，语义不成立。
-//   ⚠ "每模型"≠"每通道"：键是库 id，两个通道都挂同一个模型就共用同一个阈值。
-//   备注只写在这里（video.models[<id>].note），路径/标签一律不出现——
-//   那些是 model/library 的事。
-//   位置：设置页"模型"页签，参数表在模型库管理之前（调用顺序见 initDebugPage）。
+// initTaskConfigUi: "任务模型"分组框（一行一个任务）
+//   每个任务单独绑定模型 + 报警类别（普通检测任务）+ 置信度（该模型覆盖）。
+//   报警类别只对 安全着装/吸烟/明火 三个检测任务可配；登高/动火看护是规则任务，
+//   不产普通检测报警，该列显示"—"。
 // ============================================================
-void frmMain::initModelParamsUi()
+void frmMain::initTaskConfigUi()
 {
     QVBoxLayout *contentLayout = settingsTabLayout(kTabModels);
     if (!contentLayout) {
-        qWarning() << "initModelParamsUi: 模型页布局未找到，模型参数表未加入";
+        qWarning() << "initTaskConfigUi: 模型页布局未找到，任务模型表未加入";
         return;
     }
 
-    QGroupBox *group = new QGroupBox("模型参数（报警类别 / 置信度按模型配置）");
+    QGroupBox *group = new QGroupBox(QStringLiteral("任务模型"));
     group->setStyleSheet(theme::panel(theme::PANEL));
     QVBoxLayout *v = new QVBoxLayout(group);
 
-    modelParamTable_ = new QTableWidget(0, 6);
-    modelParamTable_->setHorizontalHeaderLabels(
-        {"模型库id", "报警类别", "置信度", "备注", "被引用通道", "操作"});
-    modelParamTable_->verticalHeader()->setVisible(false);
-    // 行高只能在这里设：CSS 的 ::item padding 是 delegate 内边距，撑不起 section 高度
-    modelParamTable_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
-    modelParamTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-    modelParamTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    modelParamTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    modelParamTable_->setShowGrid(false);
-    // 只有"备注"这一列吃 Stretch：新插入的置信度列在 2，后面三列顺次挪位。
-    // 这几处索引必须与 refreshModelParamsTable() 里的 setCellWidget 列号同步改，
-    // 漏一处就是 Stretch 落到下拉上、"移除"按钮被挤没。
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    modelParamTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-    // 行高 56 后按"表头 48 + N 行"重算上下限，否则可见行数会被行长挤没
-    modelParamTable_->setMinimumHeight(kTableHeaderH + kModelTableMinRows * theme::TOUCH_TABLE_ROW);
-    modelParamTable_->setMaximumHeight(kTableHeaderH + kModelTableMaxRows * theme::TOUCH_TABLE_ROW);
-    modelParamTable_->setStyleSheet(QString(
+    taskConfigTable_ = new QTableWidget(0, 4);
+    taskConfigTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("任务"), QStringLiteral("模型"), QStringLiteral("报警类别"),
+         QStringLiteral("置信度")});
+    taskConfigTable_->verticalHeader()->setVisible(false);
+    taskConfigTable_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
+    taskConfigTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    taskConfigTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    taskConfigTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    taskConfigTable_->setShowGrid(false);
+    taskConfigTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    taskConfigTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    taskConfigTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    taskConfigTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    taskConfigTable_->setMinimumHeight(kTableHeaderH + kModelTableMinRows * theme::TOUCH_TABLE_ROW);
+    taskConfigTable_->setMaximumHeight(kTableHeaderH + kModelTableMaxRows * theme::TOUCH_TABLE_ROW);
+    taskConfigTable_->setStyleSheet(QString(
         "QTableWidget { background: %1; border: 1px solid %2; color: %3; font-size: %4px; }"
         "QTableWidget::item { padding: 4px 8px; border-bottom: 1px solid %2; }"
         "QTableWidget::item:selected { background: %5; }"
@@ -3120,26 +3165,10 @@ void frmMain::initModelParamsUi()
         .arg(theme::color(theme::FIELD), theme::color(theme::BORDER), theme::color(theme::TEXT))
         .arg(theme::FS_BODY)
         .arg(theme::color(theme::HOVER)));
-    v->addWidget(modelParamTable_);
-
-    // 特殊模型单独说明：它们不是"按类别直接报警"的普通检测模型，
-    // 而是给规则引擎提供触发源，最终产出的是独立的规则报警。
-    // 审计 P3-2：约 150 字常驻提示挤占表格，压成一行短句，全文进长按/悬停 tooltip。
-    QLabel *specialHint = new QLabel(
-        QStringLiteral("特殊模型：ladder / fire 由「报警规则」页的登高守护、动火监护驱动，"
-                       "报警类别一般留空（长按看说明）"));
-    specialHint->setWordWrap(true);
-    specialHint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    specialHint->setToolTip(QStringLiteral(
-        "ladder / fire 除普通检测外，还会驱动独立规则。<br>"
-        "ladder →「报警规则 → 登高守护」（梯上有人时需梯下有人扶梯）；<br>"
-        "fire →「报警规则 → 动火监护」（动火作业现场需至少两人在场）。<br>"
-        "规则最终分别产出「登高无人看护」「动火无人监护」报警；<br>"
-        "若在上表为它们配置了报警类别，普通检测报警仍会照常产生（一般留空）。"));
-    v->addWidget(specialHint);
+    v->addWidget(taskConfigTable_);
 
     contentLayout->insertWidget(contentLayout->count() - 1, group);
-    refreshModelParamsTable();
+    refreshTaskConfigTable();
 }
 
 // 模型任务名中文优先：界面显示"中文（英文 task）"，配置与 labels.txt 仍用英文
@@ -3163,14 +3192,14 @@ static QString modelTaskDisplayLabel(const QString &task)
         {QStringLiteral("tools"), QStringLiteral("工器具识别")},
     };
     const QString zh = kTaskLabels.value(task.toLower());
-    return zh.isEmpty() ? task : QStringLiteral("%1（%2）").arg(zh, task);
+    return zh.isEmpty() ? task : QStringLiteral("%1 %2").arg(zh, task);
 }
 
 // 报警类别中文优先：显示"中文（英文类名）"，存储/匹配仍用英文类名
 static QString alarmClassDisplayLabel(const QString &cls)
 {
     const QString zh = alarm_labels::classNameZh(cls);
-    return zh == cls ? cls : QStringLiteral("%1（%2）").arg(zh, cls);
+    return zh == cls ? cls : QStringLiteral("%1 %2").arg(zh, cls);
 }
 
 // 表格行内的类别按钮空间小，只显示中文；完整"中文（英文）"放 tooltip
@@ -3188,413 +3217,180 @@ static QStringList alarmClassDisplayList(const QStringList &classes)
     return display;
 }
 
-// 报警类别按钮的显示文字：空="(不报警)"；≤3 类全列（顿号分隔）；
-// >3 类只列前 2 个再缀"等N类"，完整名单交给 tooltip——表格列宽有限，
-// 把十几个类名平铺进一颗钮会把整列撑爆。
+// 报警类别按钮文字：全部类名行内列出。触屏设备没有悬停提示，不再省略。
 static QString alarmClassesButtonText(const QStringList &classes)
 {
     if (classes.isEmpty())
-        return QStringLiteral("(不报警)");
+        return QStringLiteral("不报警");
     QStringList display;
     display.reserve(classes.size());
     for (const QString &cls : classes)
         display << alarmClassZhLabel(cls);
-    if (display.size() <= 3)
-        return display.join(QStringLiteral("、"));
-    return QStringLiteral("%1、%2 等%3类")
-        .arg(display.at(0), display.at(1)).arg(display.size());
+    return display.join(QStringLiteral("、"));
 }
 
+
 // ============================================================
-// refreshModelParamsTable: 重建模型参数表
-//   行 = 库内模型 ∪ 配置里残留的键。后者标红提示"参数表指向的模型已不在库中"，
-//   否则现场会出现"config 里有、界面上看不到"的幽灵条目。
+// refreshTaskConfigTable: 重建任务模型表（5 个任务）
+//   每个任务一行：任务 / 模型 / 报警类别 / 置信度。报警类别只对检测任务可配。
+// ⚠ 首句 reg.rescan() 在 GUI 线程逐模型 sha256；改置信度/报警类别只 apply 不 refresh。
 // ============================================================
-void frmMain::refreshModelParamsTable()
+void frmMain::refreshTaskConfigTable()
 {
-    if (!modelParamTable_) return;
+    if (!taskConfigTable_)
+        return;
     ConfigManager &cfg = ConfigManager::instance();
     ModelRegistry &reg = ModelRegistry::instance();
-    reg.rescan();   // 库目录可能被外部改动（与"模型库管理"区同一口径）
+    reg.rescan();
+    const QStringList libIds = reg.ids();
 
-    QStringList rows = reg.ids();
-    const QStringList keys = cfg.modelParamKeys();
-    for (const QString &k : keys)
-        if (!rows.contains(k)) rows << k;
+    taskConfigTable_->setRowCount(0);
+    for (const QString &task : ConfigManager::builtinTaskIds()) {
+        const int r = taskConfigTable_->rowCount();
+        taskConfigTable_->insertRow(r);
+        const QString modelId = cfg.taskModel(task);
 
-    modelParamTable_->setRowCount(0);
-    for (const QString &id : rows) {
-        const int r = modelParamTable_->rowCount();
-        modelParamTable_->insertRow(r);
-        const bool inLib = reg.contains(id);
-        // 引用名单在建列之前取一次：列 2 的 tooltip 要说清"这个值会 fan 到哪几路"，
-        // 列 4 显示的也是它，两处必须同一个来源。
-        const QList<int> users = cfg.modelParamUsers(id);
-        QStringList chs;
-        for (int ch : users) chs << QString::number(ch + 1);
+        // --- 列 0：任务名 ---
+        QTableWidgetItem *nameItem = new QTableWidgetItem(ConfigManager::taskDisplayName(task));
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
+        taskConfigTable_->setItem(r, 0, nameItem);
 
-        // --- 列 0：库 id（只读） ---
-        QTableWidgetItem *idItem = new QTableWidgetItem(id);
-        idItem->setFlags(idItem->flags() & ~Qt::ItemIsEditable);
-        if (!inLib) {
-            idItem->setForeground(QColor(theme::color(theme::DANGER)));
-            idItem->setToolTip(QStringLiteral("模型不在 model/library 中，导入或删除该条目后即可消除"));
-        } else if (!cfg.modelAlarmClasses(id).isEmpty() && users.isEmpty()
-                   && !id.contains(QStringLiteral("tools"), Qt::CaseInsensitive)) {
-            // 审计 P1-10：配了报警类别却没挂进任何通道 = 死参数，运行态永远不产报警
-            // （tools 例外：盘点按 id 自动探测，本就不需要通道挂载）。
-            idItem->setForeground(QColor(theme::color(theme::WARNING)));
-            idItem->setToolTip(QStringLiteral(
-                "该模型配置了报警类别，但没有任何通道挂载它——报警永远不会产生。\n"
-                "请在下方通道级联（或视频设置页）把它加进至少一路 models。"));
+        // --- 列 1：模型（库内下拉；改模型 = 槽位形状可能变，整路重开） ---
+        QComboBox *modelCombo = new QComboBox;
+        modelCombo->setStyleSheet(touchComboQss());
+        theme::makeComboTouch(modelCombo);
+        for (const QString &id : libIds)
+            modelCombo->addItem(QStringLiteral("%1 · %2").arg(reg.displayName(id), id), id);
+        if (!libIds.contains(modelId))
+            modelCombo->addItem(QStringLiteral("%1 不在库中").arg(modelId), modelId);
+        modelCombo->setCurrentIndex(modelCombo->findData(modelId));
+        connect(modelCombo, QOverload<int>::of(&QComboBox::activated), this,
+                [this, task, modelCombo](int) {
+                    const QString next = modelCombo->currentData().toString();
+                    ConfigManager &c = ConfigManager::instance();
+                    if (c.taskModel(task) == next)
+                        return;
+                    c.setTaskModel(task, next);
+                    c.save();
+                    log("system", QStringLiteral("任务 %1 模型: %2")
+                                      .arg(ConfigManager::taskDisplayName(task), next));
+                    // 模型变了 → 槽位集合可能增删；重扫表 + 重开用到该任务的通道
+                    refreshTaskConfigTable();
+                    refreshModelLibraryTable();
+                    for (int ch : channelsUsingTask(task))
+                        applyChannelConfigNow(ch);
+                });
+        taskConfigTable_->setCellWidget(r, 1, modelCombo);
+
+        // --- 列 2：报警类别（检测任务可配，看护任务显示"—"） ---
+        if (ConfigManager::taskHasAlarmClass(task)) {
+            QPushButton *clsBtn = new QPushButton;
+            clsBtn->setStyleSheet(theme::miniButton(theme::BTN_SECONDARY));   // 行内 T3 档
+            clsBtn->setText(alarmClassesButtonText(cfg.taskAlarmClasses(task)));
+            connect(clsBtn, &QPushButton::clicked, this,
+                    [this, task, clsBtn]() { openTaskAlarmClassesDialog(task, clsBtn); });
+            taskConfigTable_->setCellWidget(r, 2, clsBtn);
+        } else {
+            QTableWidgetItem *ruleItem = new QTableWidgetItem(QStringLiteral("规则任务"));
+            ruleItem->setFlags(ruleItem->flags() & ~Qt::ItemIsEditable);
+            taskConfigTable_->setItem(r, 2, ruleItem);
         }
-        modelParamTable_->setItem(r, 0, idItem);
 
-        // --- 列 1：报警类别（多选，点开勾选对话框） ---
-        // 为什么不是下拉：报警类别现在可多选，QComboBox 单选模型表达不了"勾几个"，
-        // 改成一颗显示当前选择的钮 + 触屏勾选列表（与通道级联模型对话框同一套交互）。
-        QPushButton *clsBtn = new QPushButton;
-        clsBtn->setStyleSheet(theme::miniButton(theme::BTN_SECONDARY));  // 表格行内 T3 档
-        const QStringList curClasses = cfg.modelAlarmClasses(id);
-        clsBtn->setText(alarmClassesButtonText(curClasses));
-        clsBtn->setToolTip(curClasses.isEmpty()
-                               ? QStringLiteral("点击选择报警类别（可多选）；当前不报警")
-                               : QStringLiteral("已选报警类别：%1")
-                                     .arg(alarmClassDisplayList(curClasses)
-                                              .join(QStringLiteral("、"))));
-        connect(clsBtn, &QPushButton::clicked, this, [this, id, clsBtn]() {
-            openModelAlarmClassesDialog(id, clsBtn);
-        });
-        modelParamTable_->setCellWidget(r, 1, clsBtn);
-
-        // --- 列 2：置信度（档位点选） ---
-        // 为什么是档位下拉而不是输入框：本轮不做虚拟键盘，任何输入框在 10 寸触屏上
-        // 都落不了地（隔壁那两颗全局 QDoubleSpinBox 现在就是这个状态：0.25→0.95 要按 14 下 ▲）。
-        // 首项「(跟随全局)」对应**删掉这个键**而不是写一个 0.25 进去——写死之后这个模型
-        // 就再也不跟全局档走了，那恰恰是这一项要避免的事。
+        // --- 列 3：置信度（该任务绑定模型的每模型覆盖） ---
         QComboBox *confCombo = new QComboBox;
         confCombo->setStyleSheet(touchComboQss());
         theme::makeComboTouch(confCombo);
-        confCombo->addItem(QStringLiteral("(跟随全局)"), kConfFollowGlobal);
-        for (int step = 1; step <= 19; ++step)              // 0.05 … 0.95
+        confCombo->addItem(QStringLiteral("跟随全局 %1")
+                               .arg(cfg.confThreshold(), 0, 'f', 2), kConfFollowGlobal);
+        for (int step = 1; step <= 19; ++step)
             confCombo->addItem(QString::number(step / 20.0, 'f', 2), step);
-        // 档位值用 step/20.0 而不是 step*0.05：后者在 double 里 3*0.05 = 0.15000000000000002，
-        // 与存盘再读回来的 0.15 不是同一个数，任何按值比对的写法都会当场判成"没配"。
-        const float storedConf = cfg.modelConfThreshold(id);   // 负数 = 未配置
+        const float storedConf = cfg.modelConfThreshold(modelId);
         int confIdx = 0;
         if (storedConf >= 0.f) {
             const int step = qRound(storedConf * 20.f);
             confIdx = confCombo->findData(step);
             if (confIdx < 0 || qAbs(step / 20.0 - static_cast<double>(storedConf)) > 1e-3) {
-                // 手改 JSON 改出了一个非档位值：如实列出来，不吸附到最近的档位，
-                // 否则界面写着 0.35、实际跑的是 0.333，现场只会认为阈值没生效。
                 confCombo->addItem(QStringLiteral("自定义 %1")
                                    .arg(QString::number(storedConf, 'f', 3)), kConfCustom);
                 confIdx = confCombo->count() - 1;
             }
         }
         confCombo->setCurrentIndex(confIdx);
-        confCombo->setToolTip(QStringLiteral(
-            "越高框越少、漏检越多；本模型当前生效 %1（%2）。\n按模型配置：改动会同时作用于引用它的通道 %3")
-            .arg(QString::number(ModelRegistry::resolveConfThreshold(id), 'f', 3))
-            .arg(storedConf >= 0.f ? QStringLiteral("每模型覆盖")
-                                   : QStringLiteral("来自全局 %1")
-                                         .arg(cfg.confThreshold(), 0, 'f', 2))
-            .arg(chs.isEmpty() ? QStringLiteral("（当前无通道引用）") : chs.join(QStringLiteral("、"))));
         connect(confCombo, QOverload<int>::of(&QComboBox::activated), this,
-                [this, id, confCombo](int) {
+                [this, modelId, confCombo](int) {
                     const int item = confCombo->currentData().toInt();
                     if (item == kConfCustom)
-                        return;      // 「自定义」只是显示项，不是一个可执行的动作
+                        return;
                     ConfigManager &c = ConfigManager::instance();
                     if (item == kConfFollowGlobal)
-                        c.clearModelConfThreshold(id);
+                        c.clearModelConfThreshold(modelId);
                     else
-                        c.setModelConfThreshold(id, item / 20.0);
+                        c.setModelConfThreshold(modelId, item / 20.0);
                     c.save();
-                    log("system", QStringLiteral("模型 %1 置信度: %2（生效 %3）")
-                            .arg(id,
+                    log("system", QStringLiteral("模型 %1 置信度: %2，生效 %3")
+                            .arg(modelId,
                                  item == kConfFollowGlobal
-                                     ? QStringLiteral("(跟随全局)")
+                                     ? QStringLiteral("跟随全局")
                                      : QString::number(item / 20.0, 'f', 2))
-                            .arg(ModelRegistry::resolveConfThreshold(id), 0, 'f', 3));
-                    // 只 apply 不 refresh：refreshModelParamsTable() 里的 reg.rescan()
-                    // 会在 GUI 线程重扫整库（含逐模型哈希），阈值这颗不能带上它。
-                    applyModelParamsNow(id);
+                            .arg(ModelRegistry::resolveConfThreshold(modelId), 0, 'f', 3));
+                    applyModelParamsNow(modelId);
                 });
-        modelParamTable_->setCellWidget(r, 2, confCombo);
-
-        // --- 列 3：备注 ---
-        QLineEdit *noteEdit = new QLineEdit(cfg.modelParam(id).note);
-        noteEdit->setPlaceholderText(QStringLiteral("备注"));
-        noteEdit->setStyleSheet(theme::field(theme::PANEL));
-        connect(noteEdit, &QLineEdit::editingFinished, this, [this, id, noteEdit]() {
-            ConfigManager &c = ConfigManager::instance();
-            c.setModelNote(id, noteEdit->text().trimmed());
-            c.save();
-        });
-        modelParamTable_->setCellWidget(r, 3, noteEdit);
-
-        // --- 列 4：被引用通道（显示 1~4，内部 0-based） ---
-        QTableWidgetItem *refItem =
-            new QTableWidgetItem(chs.isEmpty() ? QStringLiteral("-") : chs.join(QStringLiteral(",")));
-        refItem->setFlags(refItem->flags() & ~Qt::ItemIsEditable);
-        refItem->setToolTip(QStringLiteral("该模型被这些通道的级联列表引用；无引用时才可删除模型"));
-        modelParamTable_->setItem(r, 4, refItem);
-
-        // --- 列 5：移除该模型的配置 ---
-        QPushButton *removeBtn = new QPushButton(QStringLiteral("移除"));
-        removeBtn->setMinimumWidth(88);   // 上限 56 + 新 padding 会截掉"移除"二字
-        removeBtn->setStyleSheet(theme::miniButton(theme::DANGER));
-        connect(removeBtn, &QPushButton::clicked, this, [this, id]() {
-            if (QtHelper::askConfirm(
-                    this, QStringLiteral("移除模型配置"),
-                    QStringLiteral("确认从模型参数表移除 %1，并从所有通道的级联列表里剔除它？\n"
-                                   "（不会删除 model/library 里的模型文件）").arg(id))
-                != QMessageBox::Ok)
-                return;
-            ConfigManager &c = ConfigManager::instance();
-            // 引用名单必须在移除前取：removeModelParam 会连各通道的 models 一起剔掉，
-            // 之后 modelParamUsers(id) 恒为空，就不知道该重开哪几路了。
-            const QList<int> affected = c.modelParamUsers(id);
-            c.removeModelParam(id);
-            c.save();
-            refreshModelParamsTable();
-            refreshModelLibraryTable();
-            log("system", QStringLiteral("模型 %1 的配置条目已移除").arg(id));
-            // 少了一个槽位 = 任务集合形状变了，在线换类别这条路走不通，只能整路重开
-            for (int ch : affected)
-                applyChannelConfigNow(ch);
-        });
-        modelParamTable_->setCellWidget(r, 5, removeBtn);
+        taskConfigTable_->setCellWidget(r, 3, confCombo);
     }
-    refreshChannelModelButtons();   // 导入/删除/移除后，各通道入口按钮的模型数要跟着变
 }
 
-// refreshChannelModelButtons: 四颗「检测模型」入口按钮的文本与 tooltip
-//   文本即时显示该路已配置模型数（"模型(2)"），空则回退"模型…"；
-//   tooltip 列槽位顺序，现场不点开也能核对这一路跑了哪些模型。
-void frmMain::refreshChannelModelButtons()
+// ============================================================
+// channelsUsingTask: 哪些通道的流开启了该任务
+// ============================================================
+QList<int> frmMain::channelsUsingTask(const QString &taskId) const
 {
     ConfigManager &cfg = ConfigManager::instance();
-    for (int ch = 0; ch < 4; ++ch) {
-        if (!chModelBtn_[ch])
+    QList<int> chs;
+    for (int ch = 0; ch < cfg.channelCount(); ++ch) {
+        const QString sid = cfg.channelSourceId(ch);
+        if (sid.isEmpty())
             continue;
-        const QStringList ids = cfg.channelModelIds(ch);
-        chModelBtn_[ch]->setText(ids.isEmpty()
-                                     ? QStringLiteral("模型…")
-                                     : QStringLiteral("模型(%1)").arg(ids.size()));
-        QString tip = ids.isEmpty() ? QStringLiteral("未配置检测模型")
-                                    : QStringLiteral("顺序即槽位 M1/M2/…");
-        for (int k = 0; k < ids.size(); ++k)
-            tip += QStringLiteral("\nM%1 · %2").arg(k + 1).arg(ids[k]);
-        chModelBtn_[ch]->setToolTip(tip);
+        if (cfg.streamFeatures(sid).contains(taskId))
+            chs << ch;
     }
+    return chs;
 }
 
 // ============================================================
-// openChannelModelsDialog: 某一通的级联模型编辑器（勾选 + 排序）
-//   列表行序 = 槽位顺序 = TaskConfig.result_id = 画面上的 M1/M2/…，
-//   所以这里必须能上下移动，而不是只勾不排序。
+// applyTaskConfigNow: 任务报警类别改动即时生效（推给开启该任务的通道）
 // ============================================================
-void frmMain::openChannelModelsDialog(int channel)
+void frmMain::applyTaskConfigNow(const QString &taskId)
 {
-    ConfigManager &cfg = ConfigManager::instance();
-    ModelRegistry &reg = ModelRegistry::instance();
-    reg.rescan();
-    const QStringList libIds = reg.ids();
-    if (libIds.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("通道检测模型"),
-                             QStringLiteral("模型库为空，请先在『模型库管理』导入模型"));
-        return;
+    QStringList live;
+    for (int ch : channelsUsingTask(taskId)) {
+        if (pushSlotParamsToChannel(ch))
+            live << QString::number(ch + 1);
     }
-
-    QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("通道%1 检测模型").arg(channel + 1));
-    // 1080x900：左右两栏列表 + 中间操作列，10 寸触屏上每栏行高 72、按钮 T1。
-    dlg.resize(1120, 900);
-    QVBoxLayout *v = new QVBoxLayout(&dlg);
-
-    QLabel *title = new QLabel(
-        QStringLiteral("左侧为可用模型，右侧为本通道已启用模型；顺序即画面槽位 M1/M2/…"));
-    title->setWordWrap(true);
-    title->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    v->addWidget(title);
-
-    const QStringList current = cfg.channelModelIds(channel);
-
-    // 一个库 id 一行：显示名 + 目录 id，tooltip 带上报警类别，便于不点开就看清。
-    auto makeItem = [this, &reg, &cfg](QListWidget *parent, const QString &id) {
-        QListWidgetItem *item = new QListWidgetItem(parent);
-        const QStringList alarm = cfg.modelAlarmClasses(id);
-        QStringList alarmZh;
-        for (const QString &cls : alarm)
-            alarmZh << alarmClassZhLabel(cls);
-        item->setText(QStringLiteral("%1 · %2").arg(reg.displayName(id), id));
-        item->setData(Qt::UserRole, id);
-        item->setToolTip(QStringLiteral("报警类别：%3")
-                             .arg(alarmZh.isEmpty() ? QStringLiteral("(无)")
-                                                    : alarmZh.join(QStringLiteral("/"))));
-        item->setSizeHint(QSize(0, 72));   // T1 行高，触屏可点
-        return item;
-    };
-
-    // 右栏 = 本通道已启用（顺序即槽位）；左栏 = 库内其余模型。
-    QListWidget *avail = new QListWidget;
-    QListWidget *selected = new QListWidget;
-    for (QListWidget *l : {avail, selected}) {
-        l->setStyleSheet(theme::field(theme::PANEL));
-        l->setSelectionMode(QAbstractItemView::SingleSelection);
-    }
-
-    // 已配置但库内已不存在的 id 直接丢弃（配置里的悬空引用不在 UI 上出现）。
-    for (const QString &id : current)
-        if (libIds.contains(id))
-            makeItem(selected, id);
-
-    auto selectedIds = [selected]() {
-        QStringList ids;
-        for (int i = 0; i < selected->count(); ++i)
-            ids << selected->item(i)->data(Qt::UserRole).toString();
-        return ids;
-    };
-    auto rebuildAvail = [avail, libIds, selectedIds, makeItem]() {
-        const QStringList sel = selectedIds();
-        avail->clear();
-        for (const QString &id : libIds)
-            if (!sel.contains(id))
-                makeItem(avail, id);
-    };
-    rebuildAvail();
-
-    // 左右两栏列头。
-    auto caption = [](const QString &t) {
-        QLabel *l = new QLabel(t);
-        l->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
-        return l;
-    };
-    QPushButton *addBtn = new QPushButton(QStringLiteral("添加 →"));
-    QPushButton *removeBtn = new QPushButton(QStringLiteral("← 移除"));
-    QPushButton *upBtn = new QPushButton(QStringLiteral("上移"));
-    QPushButton *downBtn = new QPushButton(QStringLiteral("下移"));
-    for (QPushButton *b : {addBtn, removeBtn, upBtn, downBtn}) {
-        b->setMinimumSize(140, 72);
-        b->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
-    }
-
-    connect(addBtn, &QPushButton::clicked, this, [avail, selected, rebuildAvail, makeItem]() {
-        QListWidgetItem *row = avail->currentItem();
-        if (!row) return;
-        const QString id = row->data(Qt::UserRole).toString();
-        delete avail->takeItem(avail->row(row));
-        makeItem(selected, id);
-    });
-    connect(removeBtn, &QPushButton::clicked, this, [avail, selected, rebuildAvail]() {
-        QListWidgetItem *row = selected->currentItem();
-        if (!row) return;
-        delete selected->takeItem(selected->row(row));
-        rebuildAvail();
-    });
-    connect(upBtn, &QPushButton::clicked, this, [selected]() {
-        const int r = selected->currentRow();
-        if (r > 0) {
-            selected->insertItem(r - 1, selected->takeItem(r));
-            selected->setCurrentRow(r - 1);
-        }
-    });
-    connect(downBtn, &QPushButton::clicked, this, [selected]() {
-        const int r = selected->currentRow();
-        if (r >= 0 && r < selected->count() - 1) {
-            selected->insertItem(r + 1, selected->takeItem(r));
-            selected->setCurrentRow(r + 1);
-        }
-    });
-
-    // 中间操作列 + 右栏排序行。
-    auto *mid = new QVBoxLayout;
-    mid->addStretch(1);
-    mid->addWidget(addBtn);
-    mid->addWidget(removeBtn);
-    mid->addStretch(1);
-
-    auto *rightCol = new QVBoxLayout;
-    rightCol->addWidget(caption(QStringLiteral("本通道已启用（顺序 = 槽位）")));
-    rightCol->addWidget(selected, 1);
-    QHBoxLayout *orderRow = new QHBoxLayout;
-    orderRow->addWidget(upBtn);
-    orderRow->addWidget(downBtn);
-    orderRow->addStretch();
-    rightCol->addLayout(orderRow);
-
-    auto *leftCol = new QVBoxLayout;
-    leftCol->addWidget(caption(QStringLiteral("可用模型")));
-    leftCol->addWidget(avail, 1);
-
-    QHBoxLayout *panes = new QHBoxLayout;
-    panes->addLayout(leftCol, 3);
-    panes->addLayout(mid, 0);
-    panes->addLayout(rightCol, 3);
-    v->addLayout(panes, 1);
-
-    QtHelper::enableTouchScroll(avail);
-    QtHelper::enableTouchScroll(selected);
-
-    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    box->button(QDialogButtonBox::Ok)->setText(QStringLiteral("确定"));
-    box->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
-    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    v->addWidget(box);
-
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-
-    const QStringList picked = selectedIds();
-    ConfigManager &c = ConfigManager::instance();
-    c.setChannelModelIds(channel, picked);
-    c.save();
-    refreshModelParamsTable();
-    refreshModelLibraryTable();
-    refreshChannelModelButtons();
-    log("system", QStringLiteral("通道%1 检测模型: %2")
-                    .arg(channel + 1)
-                    .arg(picked.isEmpty() ? QStringLiteral("(空，将回退库内默认模型)")
-                                          : picked.join(QStringLiteral(" → "))));
-    // 模型列表决定推理任务的槽位数与类名表，只能重建任务集合 → 重开本路
-    applyChannelConfigNow(channel);
+    if (!live.isEmpty())
+        log("system", QStringLiteral("任务 %1 报警类别已即时生效: 通道%2")
+                          .arg(ConfigManager::taskDisplayName(taskId), live.join(QStringLiteral("、"))));
 }
 
 // ============================================================
-// openModelAlarmClassesDialog: 勾选某模型的报警类别（多选）
-//   候选 = 库内 labels.txt 的类名（行序）；配置里不在标签的旧类别仍列出并勾选，
-//   显示缀"(不在标签)"但存的是原值——换模型后旧配置不该在界面上凭空消失。
-//   交互与通道级联模型对话框同一套：清 ItemIsUserCheckable + itemClicked 手动切换、
-//   加粗/提亮区分勾选态（不换底色，QSS 会盖掉）、T1 行高 72、整行可点。
-//   确定后只 applyModelParamsNow + 就地回写按钮文字，**不** refreshModelParamsTable
-//   （那会在 GUI 线程重扫整库 sha256，见 refreshModelParamsTable 注释）。
+// openTaskAlarmClassesDialog: 勾选某任务的报警类别（多选，仅检测任务）
 // ============================================================
-void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn)
+void frmMain::openTaskAlarmClassesDialog(const QString &taskId, QPushButton *btn)
 {
     ConfigManager &cfg = ConfigManager::instance();
     ModelRegistry &reg = ModelRegistry::instance();
-    const QStringList current = cfg.modelAlarmClasses(libId);
+    const QString libId = cfg.taskModel(taskId);
+    const QStringList current = cfg.taskAlarmClasses(taskId);
     const QStringList labels = reg.contains(libId) ? reg.meta(libId).classes : QStringList{};
 
-    // 候选顺序：库内类名（标签行序）在前，配置里不在标签的旧类别缀后
     QStringList ordered = labels;
     for (const QString &c : current)
-        if (!ordered.contains(c)) ordered << c;
+        if (!ordered.contains(c))
+            ordered << c;
 
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("模型 %1 报警类别（可多选）").arg(libId));
-    dlg.resize(900, 760);
+    dlg.setWindowTitle(QStringLiteral("%1 报警类别").arg(ConfigManager::taskDisplayName(taskId)));
+    dlg.resize(760, 640);
     QVBoxLayout *v = new QVBoxLayout(&dlg);
-
-    QLabel *hint = new QLabel(&dlg);
-    hint->setWordWrap(true);
-    hint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    hint->setText(QStringLiteral("勾选的类别检出即报警，可多选；一个都不勾 = 这个模型只画框不报警。"));
-    v->addWidget(hint);
 
     QListWidget *list = new QListWidget;
     list->setStyleSheet(theme::field(theme::PANEL));
@@ -3607,20 +3403,19 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
         f.setBold(on);
         row->setFont(f);
     };
-
     if (ordered.isEmpty()) {
         QListWidgetItem *item = new QListWidgetItem(list);
-        item->setText(QStringLiteral("（该模型不在库中或无类名，无法选择报警类别）"));
+        item->setText(QStringLiteral("该模型不在库中或无类名，无法选择"));
         item->setForeground(normalFg);
         item->setFlags(item->flags() & ~Qt::ItemIsEnabled & ~Qt::ItemIsSelectable);
         item->setSizeHint(QSize(0, 72));
     }
     for (const QString &c : ordered) {
-        QListWidgetItem *item = new QListWidgetItem(list);
         const bool stale = !labels.contains(c);
-        item->setText(stale ? QStringLiteral("%1  (不在标签)").arg(alarmClassDisplayLabel(c))
+        QListWidgetItem *item = new QListWidgetItem(list);
+        item->setText(stale ? QStringLiteral("%1  标签外类别").arg(alarmClassDisplayLabel(c))
                             : alarmClassDisplayLabel(c));
-        item->setData(Qt::UserRole, c);   // 存原值，显示后缀不进配置
+        item->setData(Qt::UserRole, c);
         item->setSizeHint(QSize(0, 72));
         item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
         item->setCheckState(current.contains(c) ? Qt::Checked : Qt::Unchecked);
@@ -3628,9 +3423,6 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
     }
     v->addWidget(list);
 
-    QLabel *summary = new QLabel(&dlg);
-    summary->setWordWrap(true);
-    summary->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
     auto pickedClasses = [list]() {
         QStringList picked;
         for (int i = 0; i < list->count(); ++i) {
@@ -3640,39 +3432,29 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
         }
         return picked;
     };
-    auto updateSummary = [pickedClasses, summary]() {
-        const QStringList picked = pickedClasses();
-        summary->setText(QStringLiteral("已选 %1 类：%2")
-                             .arg(picked.size())
-                             .arg(picked.isEmpty()
-                                      ? QStringLiteral("(无，确定后该模型只画框不报警)")
-                                      : alarmClassDisplayList(picked).join(QStringLiteral("、"))));
-    };
-    v->addWidget(summary);
-
     connect(list, &QListWidget::itemClicked, this,
-            [applyChecked, updateSummary](QListWidgetItem *item) {
-                if (!item || !(item->flags() & Qt::ItemIsEnabled)) return;
-                item->setCheckState(item->checkState() == Qt::Checked
-                                        ? Qt::Unchecked : Qt::Checked);
+            [applyChecked](QListWidgetItem *item) {
+                if (!item || !(item->flags() & Qt::ItemIsEnabled))
+                    return;
+                item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
                 applyChecked(item);
-                updateSummary();
             });
-    updateSummary();
 
     QHBoxLayout *tools = new QHBoxLayout;
     QPushButton *allBtn = new QPushButton(QStringLiteral("全选"));
     QPushButton *noneBtn = new QPushButton(QStringLiteral("清空"));
-    allBtn->setMinimumSize(140, 72);
-    noneBtn->setMinimumSize(140, 72);
-    auto setAll = [list, applyChecked, updateSummary](Qt::CheckState st) {
+    for (QPushButton *b : {allBtn, noneBtn}) {
+        b->setMinimumSize(140, 72);
+        b->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    }
+    auto setAll = [list, applyChecked](Qt::CheckState st) {
         for (int i = 0; i < list->count(); ++i) {
             QListWidgetItem *item = list->item(i);
-            if (!(item->flags() & Qt::ItemIsEnabled)) continue;
+            if (!(item->flags() & Qt::ItemIsEnabled))
+                continue;
             item->setCheckState(st);
             applyChecked(item);
         }
-        updateSummary();
     };
     connect(allBtn, &QPushButton::clicked, this, [setAll]() { setAll(Qt::Checked); });
     connect(noneBtn, &QPushButton::clicked, this, [setAll]() { setAll(Qt::Unchecked); });
@@ -3694,21 +3476,15 @@ void frmMain::openModelAlarmClassesDialog(const QString &libId, QPushButton *btn
         return;
 
     const QStringList picked = pickedClasses();
-    cfg.setModelAlarmClasses(libId, picked);
+    cfg.setTaskAlarmClasses(taskId, picked);
     cfg.save();
-    log("system", QString("模型 %1 报警类别: %2")
-                    .arg(libId, picked.isEmpty()
-                                    ? QStringLiteral("(不报警)")
-                                    : alarmClassDisplayList(picked).join(QStringLiteral("、"))));
-    applyModelParamsNow(libId);
-    // 就地回写这颗钮，不重扫整库重建表
-    if (btn) {
+    log("system", QStringLiteral("任务 %1 报警类别: %2")
+                      .arg(ConfigManager::taskDisplayName(taskId),
+                           picked.isEmpty() ? QStringLiteral("不报警")
+                                            : alarmClassDisplayList(picked).join(QStringLiteral("、"))));
+    applyTaskConfigNow(taskId);
+    if (btn)
         btn->setText(alarmClassesButtonText(picked));
-        btn->setToolTip(picked.isEmpty()
-                            ? QStringLiteral("点击选择报警类别（可多选）；当前不报警")
-                            : QStringLiteral("已选报警类别：%1")
-                                  .arg(alarmClassDisplayList(picked).join(QStringLiteral("、"))));
-    }
 }
 
 // ============================================================
@@ -3725,7 +3501,7 @@ void frmMain::initGeofenceUi()
         return;
     }
 
-    QGroupBox *group = new QGroupBox("电子围栏（独立于级联模型）");
+    QGroupBox *group = new QGroupBox("电子围栏");
     group->setStyleSheet(theme::panel(theme::PANEL));
     QGridLayout *gl = new QGridLayout(group);
     gl->setHorizontalSpacing(10);
@@ -3743,7 +3519,7 @@ void frmMain::initGeofenceUi()
     // 候选 = 四个通道用到的模型类名并集（围栏只看这一路能不能产出该类别）
     QStringList candidates;
     for (int ch = 0; ch < cfg.channelCount(); ++ch) {
-        const QStringList ids = cfg.channelModelIds(ch);
+        const QStringList ids = cfg.channelEffectiveModelIds(ch);
         for (const QString &id : ids) {
             const ModelMeta m = ModelRegistry::instance().meta(id);
             for (const QString &c : m.classes)
@@ -3756,7 +3532,7 @@ void frmMain::initGeofenceUi()
     clsCombo->setCurrentText(curCls);
     gl->addWidget(clsCombo, 0, 1);
 
-    QLabel *labThrottle = new QLabel(QStringLiteral("围栏报警最小间隔(秒):"));
+    QLabel *labThrottle = new QLabel(QStringLiteral("围栏报警最小间隔 秒:"));
     labThrottle->setMinimumWidth(260);
     gl->addWidget(labThrottle, 1, 0);
 
@@ -3809,7 +3585,7 @@ void frmMain::initLadderGuardUi()
         return;
     }
 
-    QGroupBox *group = new QGroupBox("登高守护（梯上有人、梯下无人看护报警）");
+    QGroupBox *group = new QGroupBox("登高守护");
     group->setStyleSheet(theme::panel(theme::PANEL));
     QGridLayout *gl = new QGridLayout(group);
     gl->setHorizontalSpacing(10);
@@ -3821,7 +3597,7 @@ void frmMain::initLadderGuardUi()
     enableBox->setStyleSheet(theme::text(theme::TEXT, theme::FS_BODY));
     gl->addWidget(enableBox, 0, 0, 1, 2);
 
-    QLabel *labGrace = new QLabel(QStringLiteral("告警宽限(秒):"));
+    QLabel *labGrace = new QLabel(QStringLiteral("告警宽限 秒:"));
     labGrace->setMinimumWidth(180);
     gl->addWidget(labGrace, 1, 0);
 
@@ -3833,7 +3609,7 @@ void frmMain::initLadderGuardUi()
     graceSpin->setStyleSheet(theme::field(theme::PANEL));
     gl->addWidget(graceSpin, 1, 1);
 
-    QLabel *labClear = new QLabel(QStringLiteral("消警确认(秒):"));
+    QLabel *labClear = new QLabel(QStringLiteral("消警确认 秒:"));
     labClear->setMinimumWidth(180);
     gl->addWidget(labClear, 2, 0);
 
@@ -3885,7 +3661,7 @@ void frmMain::initFireGuardUi()
         return;
     }
 
-    QGroupBox *group = new QGroupBox("动火监护（动火作业现场不足两人报警）");
+    QGroupBox *group = new QGroupBox("动火监护");
     group->setStyleSheet(theme::panel(theme::PANEL));
     QGridLayout *gl = new QGridLayout(group);
     gl->setHorizontalSpacing(10);
@@ -3907,7 +3683,7 @@ void frmMain::initFireGuardUi()
     personSpin->setStyleSheet(theme::field(theme::PANEL));
     gl->addWidget(personSpin, 1, 1);
 
-    QLabel *labGrace = new QLabel(QStringLiteral("告警宽限(秒):"));
+    QLabel *labGrace = new QLabel(QStringLiteral("告警宽限 秒:"));
     labGrace->setMinimumWidth(180);
     gl->addWidget(labGrace, 2, 0);
 
@@ -3919,7 +3695,7 @@ void frmMain::initFireGuardUi()
     graceSpin->setStyleSheet(theme::field(theme::PANEL));
     gl->addWidget(graceSpin, 2, 1);
 
-    QLabel *labClear = new QLabel(QStringLiteral("消警确认(秒):"));
+    QLabel *labClear = new QLabel(QStringLiteral("消警确认 秒:"));
     labClear->setMinimumWidth(180);
     gl->addWidget(labClear, 3, 0);
 
@@ -3962,8 +3738,8 @@ void frmMain::initFireGuardUi()
 
 // ============================================================
 // initModelLibraryUi: 模型库管理区（P2）
-//   位置：设置页"模型"页签，模型参数表之后
-//   构成：工具行（刷新/导入/删除 + 提示） + 只读表格
+//   位置：设置页"模型"页签，模型管理表之后
+//   构成：工具行（刷新/导入/测试/更新/回滚/删除） + 只读表格
 // ============================================================
 void frmMain::initModelLibraryUi()
 {
@@ -3992,8 +3768,6 @@ void frmMain::initModelLibraryUi()
     btnUpdate->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
     btnRollback->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
     btnDelete->setStyleSheet(theme::mainButton(theme::DANGER));
-    QLabel *hint = new QLabel("库目录 model/library；历史版本在 data/model_versions；改选路径后重启程序生效");
-    hint->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
     bar->addWidget(btnRefresh);
     bar->addWidget(btnImport);
     bar->addWidget(btnZip);
@@ -4002,12 +3776,13 @@ void frmMain::initModelLibraryUi()
     bar->addWidget(btnRollback);
     bar->addWidget(btnDelete);
     bar->addStretch();
-    bar->addWidget(hint);
     v->addLayout(bar);
 
     modelLibTable_ = new QTableWidget(0, 7);
     modelLibTable_->setHorizontalHeaderLabels(
-        {"模型标识", "名称", "任务", "类别数", "输入", "被引用", "版本/历史"});
+        {QStringLiteral("模型标识"), QStringLiteral("名称"), QStringLiteral("任务"),
+         QStringLiteral("类别数"), QStringLiteral("输入"), QStringLiteral("使用视频流"),
+         QStringLiteral("版本/历史")});
     modelLibTable_->verticalHeader()->setVisible(false);
     modelLibTable_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
     modelLibTable_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -4031,7 +3806,7 @@ void frmMain::initModelLibraryUi()
 
     connect(btnRefresh, &QPushButton::clicked, this, [this]() {
         refreshModelLibraryTable();
-        refreshModelParamsTable();
+        refreshTaskConfigTable();
         reloadEquipmentService();   // 手工刷库也可能对应外部已拷入的模型目录
     });
     connect(btnImport, &QPushButton::clicked, this, &frmMain::importModelViaDialog);
@@ -4051,6 +3826,7 @@ void frmMain::initModelLibraryUi()
 void frmMain::refreshModelLibraryTable()
 {
     if (!modelLibTable_) return;
+    ConfigManager &cfg = ConfigManager::instance();
     ModelRegistry &reg = ModelRegistry::instance();
     reg.rescan();
     modelLibTable_->setRowCount(0);
@@ -4059,16 +3835,17 @@ void frmMain::refreshModelLibraryTable()
     for (const QString &id : ids) {
         const ModelMeta m = reg.meta(id);
         modelLibTable_->insertRow(row);
+        const QStringList streamIds = stream_model::streamIds(cfg, id);
         const QStringList cols = {
             m.id,
             m.displayName,
             modelTaskDisplayLabel(m.task),
             QString::number(m.numClasses),
             QString("%1x%2").arg(m.inputWidth).arg(m.inputHeight),
-            QString::number(reg.referenceCount(id)),
+            stream_model::joinLabels(cfg, streamIds),
             // 版本号 + 已归档的历史条数。括号里是 0 表示这份权重是"第一代"，
             // 还没被更新过；不是 0 就能点「版本/回滚」挑回去。
-            QStringLiteral("%1（历史 %2）").arg(m.version.isEmpty() ? QStringLiteral("—")
+            QStringLiteral("%1 · 历史 %2").arg(m.version.isEmpty() ? QStringLiteral("—")
                                                                        : m.version)
                                            .arg(reg.archivedVersions(id).size()),
         };
@@ -4103,7 +3880,7 @@ void frmMain::importModelViaDialog()
     QString err;
     if (ModelRegistry::instance().importModel(rknn, labels, id, err)) {
         refreshModelLibraryTable();
-        refreshModelParamsTable();
+        refreshTaskConfigTable();
         reloadEquipmentService();
         QMessageBox::information(this, "导入成功",
             err.isEmpty() ? QString("已导入模型: %1").arg(id) : err);
@@ -4184,7 +3961,7 @@ void frmMain::importModelZip()
     }
     QDir(tmp).removeRecursively();
     refreshModelLibraryTable();
-    refreshModelParamsTable();
+    refreshTaskConfigTable();
     reloadEquipmentService();
 
     QString summary = QString("共 %1 个模型目录\n新导入: %2\n跳过(重复): %3")
@@ -4221,7 +3998,7 @@ void frmMain::deleteSelectedModel()
     QString err;
     if (ModelRegistry::instance().deleteModel(id, err)) {
         refreshModelLibraryTable();
-        refreshModelParamsTable();
+        refreshTaskConfigTable();
         reloadEquipmentService();
         log("model", QString("模型库移除: %1").arg(id));
     } else {
@@ -4257,7 +4034,7 @@ void frmMain::updateSelectedModel()
     if (rknn.isEmpty()) return;
 
     const QString labels = QFileDialog::getOpenFileName(
-        this, QStringLiteral("更新模型 [%1]: 选择标签文件（可取消=沿用原标签）").arg(id),
+        this, QStringLiteral("更新模型 %1：选择标签文件，可取消沿用原标签").arg(id),
         "model", "文本文件 (*.txt);;所有文件 (*)");
 
     const int users = reg.referenceCount(id);
@@ -4285,7 +4062,7 @@ void frmMain::updateSelectedModel()
     for (int ch : channels)
         applyChannelConfigNow(ch);
     refreshModelLibraryTable();
-    refreshModelParamsTable();
+    refreshTaskConfigTable();
     reloadEquipmentService();
     QMessageBox::information(this, "更新模型",
                              err.isEmpty()
@@ -4321,11 +4098,11 @@ void frmMain::rollbackSelectedModel()
     // 列表第一项是"当前版本"占位说明，选它等于什么都不做（QInputDialog 没有
     // "只列历史"的选项，把当前版列在最前面反而最容易看明白自己在哪一版）
     QStringList items;
-    items << QStringLiteral("（当前版本：%1，不改动）").arg(current.isEmpty() ? QStringLiteral("—") : current);
+    items << QStringLiteral("当前版本 %1，不改动").arg(current.isEmpty() ? QStringLiteral("—") : current);
     items << versions;
     const QString picked = QInputDialog::getItem(
         this, QStringLiteral("版本回滚 [%1]").arg(id),
-        QStringLiteral("归档在 data/model_versions/%1/ 的历史版本（新→旧）:").arg(id),
+        QStringLiteral("归档在 data/model_versions/%1/ 的历史版本，新到旧:").arg(id),
         items, 1, false, &ok);
     if (!ok || picked.isEmpty() || picked == items.first())
         return;
@@ -4350,7 +4127,7 @@ void frmMain::rollbackSelectedModel()
     for (int ch : channels)
         applyChannelConfigNow(ch);
     refreshModelLibraryTable();
-    refreshModelParamsTable();
+    refreshTaskConfigTable();
     reloadEquipmentService();
     QMessageBox::information(this, "版本回滚",
                              QStringLiteral("已把 [%1] 回滚到 %2，引用通道 %3 路已重开")

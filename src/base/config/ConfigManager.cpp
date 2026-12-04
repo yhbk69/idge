@@ -42,6 +42,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QHash>
 #include <QDebug>
 #include <QDir>
 #include <QDateTime>
@@ -375,6 +376,13 @@ void ConfigManager::load(const QString &path)
     // 缺 video.sources 段时补一个空数组（不改各通道已有的内联 source）
     if (migrateVideoSourcesDefaults()) {
         qInfo() << "[ConfigManager] 已补齐视频流注册表空段 (video.sources)";
+        saveUnsafe();
+    }
+
+    // 老配置没有 video.tasks / sources[].features 时迁移到「任务模型」schema：
+    // 能力按流开启、每个任务绑定自己的模型与报警类别。幂等：迁移后 tasks 段存在即跳过。
+    if (migrateTaskSchema()) {
+        qInfo() << "[ConfigManager] 已迁移到任务模型 schema：按流开启功能、按任务配模型 (video.tasks/sources[].features)";
         saveUnsafe();
     }
 
@@ -899,6 +907,108 @@ bool ConfigManager::migrateVideoSourcesDefaults()
 }
 
 // ============================================================================
+// migrateTaskSchema: 旧「通道挂模型」→ 新「按流开功能 + 按任务配模型」
+// ============================================================================
+// 触发条件：video.tasks 段不存在（幂等闸门）。只做纯字符串换算，不回调 ModelRegistry。
+// 模型 id → 任务 的归属按目录名猜（库里就是 yolo11n-ppe/cigarette/ladder/fire 这几个），
+// 猜不到（自定义模型）就留在库里不进任何任务，现场在新界面上手选一次即可。
+// 关键点：fire 模型（yolo11n-fire）会同时归到 fire（明火监测）与 fire_guard（动火看护）
+// 两个任务——这正是「明火监测 vs 动火看护」边界：同一个火模型，前者报 detection(fire/smoke)，
+// 后者只作 fire_no_watcher 的触发源。
+static QString builtinTaskDefaultModel(const QString &taskId);   // 定义在后半段（任务注册表），此处前置声明
+
+static QStringList modelToTaskIds(const QString &id)
+{
+    const QString low = id.toLower();
+    QStringList tasks;
+    if (low.contains(QLatin1String("ppe")))
+        tasks << QStringLiteral("ppe");
+    if (low.contains(QLatin1String("cigarette")) || low.contains(QLatin1String("smoking")))
+        tasks << QStringLiteral("smoking");
+    if (low.contains(QLatin1String("ladder")))
+        tasks << QStringLiteral("ladder_guard");
+    if (low.contains(QLatin1String("fire")) || low.contains(QLatin1String("flame"))) {
+        tasks << QStringLiteral("fire");
+        tasks << QStringLiteral("fire_guard");
+    }
+    return tasks;
+}
+
+bool ConfigManager::migrateTaskSchema()
+{
+    QJsonObject video = root_["video"].toObject();
+    if (video.contains("tasks"))
+        return false;   // 已迁移，幂等
+
+    const QJsonObject models = video["models"].toObject();
+
+    // ① 从 video.models 里按模型 id 建 tasks（alarm_class 从模型参数搬到任务）
+    QJsonObject tasks;
+    for (const QString &id : models.keys()) {
+        const QStringList alarm = parseAlarmClasses(models[id].toObject()[QStringLiteral("alarm_class")]);
+        for (const QString &task : modelToTaskIds(id)) {
+            QJsonObject o = tasks[task].toObject();
+            o["model"] = id;
+            // 明火监测(fire)承接火模型的报警类别；动火看护(fire_guard)恒空
+            if (ConfigManager::taskHasAlarmClass(task) && !alarm.isEmpty())
+                o["alarm_class"] = alarm.join(QLatin1Char(','));
+            tasks[task] = o;
+        }
+    }
+    // 没被任何旧模型覆盖的任务补内置默认，保证 5 个任务都可见可改
+    for (const QString &task : builtinTaskIds()) {
+        if (!tasks.contains(task)) {
+            QJsonObject o;
+            o["model"] = builtinTaskDefaultModel(task);
+            tasks[task] = o;
+        }
+    }
+
+    // ② 每条流：把引用它的通道所用模型归并成该流的 features
+    QJsonArray sources = video["sources"].toArray();
+    QJsonArray channels = video["channels"].toArray();
+    for (int i = 0; i < sources.size(); ++i) {
+        QJsonObject s = sources[i].toObject();
+        const QString sid = s["id"].toString().trimmed();
+        if (sid.isEmpty())
+            continue;
+        QStringList features;
+        for (int k = 0; k < channels.size(); ++k) {
+            const QJsonObject c = channels[k].toObject();
+            if (c["source_id"].toString().trimmed() != sid)
+                continue;
+            for (const auto &mv : c["models"].toArray()) {
+                const QString m = mv.toString().trimmed();
+                if (m.isEmpty())
+                    continue;
+                for (const QString &task : modelToTaskIds(m))
+                    if (!features.contains(task))
+                        features << task;
+            }
+        }
+        QJsonArray feat;
+        for (const QString &f : features)
+            feat.append(f);
+        s["features"] = feat;
+        sources[i] = s;
+    }
+
+    // ③ 流通道的 models 清掉（能力改由流的 features 决定）；内联通道保留 models
+    for (int k = 0; k < channels.size(); ++k) {
+        QJsonObject c = channels[k].toObject();
+        if (!c["source_id"].toString().trimmed().isEmpty())
+            c["models"] = QJsonArray();
+        channels[k] = c;
+    }
+
+    video["tasks"] = tasks;
+    video["sources"] = sources;
+    video["channels"] = channels;
+    root_["video"] = video;
+    return true;
+}
+
+// ============================================================================
 // 从 root_ 更新缓存值
 // ============================================================================
 // 将高频访问的配置值缓存到成员变量，getter 直接返回缓存值
@@ -1173,6 +1283,11 @@ static VideoSourceCfg sourceFromJson(const QJsonObject &o)
         s.type = QStringLiteral("file");
     s.url = o["url"].toString().trimmed();
     s.note = o["note"].toString();
+    for (const auto &v : o["features"].toArray()) {
+        const QString f = v.toString().trimmed();
+        if (!f.isEmpty() && !s.features.contains(f))
+            s.features.append(f);
+    }
     s.width = o["width"].toInt(0);
     s.height = o["height"].toInt(0);
     s.fps = o["fps"].toInt(0);
@@ -1200,6 +1315,12 @@ static QJsonObject sourceToJson(const VideoSourceCfg &s)
     o["type"] = s.type;
     o["url"] = s.url;
     o["note"] = s.note;
+    QJsonArray feat;
+    for (const QString &f : s.features) {
+        if (!f.trimmed().isEmpty())
+            feat.append(f.trimmed());
+    }
+    o["features"] = feat;
     o["width"] = s.width;
     o["height"] = s.height;
     o["fps"] = s.fps;
@@ -1610,15 +1731,230 @@ void ConfigManager::removeModelParam(const QString &libId)
 
 QList<int> ConfigManager::modelParamUsers(const QString &libId) const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const QString id = libId.trimmed();
+    // 按「有效模型」计数：流通道看 features→tasks 展开后的模型，内联通道看 channels[].models。
+    // 每个通道内部会各自取锁，这里不能再套 mutex_（channelEffectiveModelIds → channelSlotPlan 已锁）。
     QList<int> users;
-    const QJsonArray arr = root_["video"].toObject()["channels"].toArray();
-    for (int i = 0; i < arr.size(); ++i) {
-        if (arr[i].toObject()["models"].toArray().contains(id))
-            users.append(i);
-    }
+    for (int ch = 0; ch < channelCount(); ++ch)
+        if (channelEffectiveModelIds(ch).contains(libId.trimmed()))
+            users.append(ch);
     return users;
+}
+
+// ==========================================
+// 任务（功能）注册表与 流功能/任务模型 配置
+// ==========================================
+// 五个内建任务的稳定 id 与中文名。任务 = 「能力 + 它绑定的模型 + 报警类别」，
+// 取代旧 schema 里"把一堆模型直接挂进通道"的口径：一个流开哪些功能、每个功能用哪个
+// 模型、该功能报什么类别，三件事各归各的键，改起来互不牵连。
+// 详见 plan/task-features.md。
+
+const QStringList &ConfigManager::builtinTaskIds()
+{
+    static const QStringList ids = {
+        QStringLiteral("ppe"), QStringLiteral("smoking"), QStringLiteral("fire"),
+        QStringLiteral("ladder_guard"), QStringLiteral("fire_guard")};
+    return ids;
+}
+
+QString ConfigManager::taskDisplayName(const QString &taskId)
+{
+    if (taskId == QLatin1String("ppe")) return QStringLiteral("安全着装");
+    if (taskId == QLatin1String("smoking")) return QStringLiteral("吸烟行为");
+    if (taskId == QLatin1String("fire")) return QStringLiteral("明火监测");
+    if (taskId == QLatin1String("ladder_guard")) return QStringLiteral("登高看护");
+    if (taskId == QLatin1String("fire_guard")) return QStringLiteral("动火看护");
+    return taskId;
+}
+
+bool ConfigManager::taskHasAlarmClass(const QString &taskId)
+{
+    return taskId == QLatin1String("ppe")
+        || taskId == QLatin1String("smoking")
+        || taskId == QLatin1String("fire");
+}
+
+bool ConfigManager::taskNeedsPerson(const QString &taskId)
+{
+    return taskId == QLatin1String("ladder_guard")
+        || taskId == QLatin1String("fire_guard");
+}
+
+// 任务 → 内置默认模型（只在 tasks 段缺键时兜底，写盘后即显式存在）
+static QString builtinTaskDefaultModel(const QString &taskId)
+{
+    if (taskId == QLatin1String("ppe")) return QStringLiteral("yolo11n-ppe");
+    if (taskId == QLatin1String("smoking")) return QStringLiteral("yolo11n-cigarette");
+    if (taskId == QLatin1String("fire")) return QStringLiteral("yolo11n-fire");
+    if (taskId == QLatin1String("ladder_guard")) return QStringLiteral("yolo11n-ladder");
+    if (taskId == QLatin1String("fire_guard")) return QStringLiteral("yolo11n-fire");
+    return QString();
+}
+
+// 检测任务的内置默认报警类别（只给有报警类别的任务；两个看护是规则任务，恒空）
+static QStringList builtinTaskDefaultAlarmClasses(const QString &taskId)
+{
+    if (taskId == QLatin1String("ppe")) return {QStringLiteral("un_helmet")};
+    if (taskId == QLatin1String("smoking")) return {QStringLiteral("cigarette")};
+    if (taskId == QLatin1String("fire")) return {QStringLiteral("fire"), QStringLiteral("smoke")};
+    return {};
+}
+
+static QJsonObject tasksObject(const QJsonObject &root)
+{
+    return root[QStringLiteral("video")].toObject()[QStringLiteral("tasks")].toObject();
+}
+
+QString ConfigManager::taskModel(const QString &taskId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const QString m = tasksObject(root_)[taskId].toObject()[QStringLiteral("model")].toString().trimmed();
+    return m.isEmpty() ? builtinTaskDefaultModel(taskId) : m;
+}
+
+void ConfigManager::setTaskModel(const QString &taskId, const QString &modelId)
+{
+    if (taskId.trimmed().isEmpty())
+        return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    QJsonObject video = root_[QStringLiteral("video")].toObject();
+    QJsonObject tasks = video[QStringLiteral("tasks")].toObject();
+    QJsonObject o = tasks[taskId].toObject();
+    o[QStringLiteral("model")] = modelId.trimmed();
+    tasks[taskId] = o;
+    video[QStringLiteral("tasks")] = tasks;
+    root_[QStringLiteral("video")] = video;
+}
+
+QStringList ConfigManager::taskAlarmClasses(const QString &taskId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    QStringList classes = parseAlarmClasses(tasksObject(root_)[taskId].toObject()[QStringLiteral("alarm_class")]);
+    if (classes.isEmpty() && taskHasAlarmClass(taskId))
+        classes = builtinTaskDefaultAlarmClasses(taskId);
+    return classes;
+}
+
+void ConfigManager::setTaskAlarmClasses(const QString &taskId, const QStringList &classes)
+{
+    if (taskId.trimmed().isEmpty())
+        return;
+    QStringList clean;
+    for (const QString &s : classes) {
+        const QString t = s.trimmed();
+        if (!t.isEmpty() && !clean.contains(t))
+            clean << t;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    QJsonObject video = root_[QStringLiteral("video")].toObject();
+    QJsonObject tasks = video[QStringLiteral("tasks")].toObject();
+    QJsonObject o = tasks[taskId].toObject();
+    o[QStringLiteral("alarm_class")] = clean.join(QLatin1Char(','));
+    tasks[taskId] = o;
+    video[QStringLiteral("tasks")] = tasks;
+    root_[QStringLiteral("video")] = video;
+}
+
+QStringList ConfigManager::streamFeatures(const QString &sourceId) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &v : sourcesArray(root_)) {
+        const VideoSourceCfg s = sourceFromJson(v.toObject());
+        if (s.id == sourceId)
+            return s.features;
+    }
+    return {};
+}
+
+void ConfigManager::setStreamFeatures(const QString &sourceId, const QStringList &features)
+{
+    if (sourceId.trimmed().isEmpty())
+        return;
+    QStringList clean;
+    for (const QString &f : features) {
+        const QString t = f.trimmed();
+        if (!t.isEmpty() && !clean.contains(t))
+            clean << t;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    QJsonArray arr = sourcesArray(root_);
+    for (int i = 0; i < arr.size(); ++i) {
+        QJsonObject o = arr[i].toObject();
+        if (o[QStringLiteral("id")].toString().trimmed() != sourceId)
+            continue;
+        QJsonArray feat;
+        for (const QString &f : clean)
+            feat.append(f);
+        o[QStringLiteral("features")] = feat;
+        arr[i] = o;
+        break;
+    }
+    writeSourcesArray(root_, arr);
+}
+
+QList<ConfigManager::ChannelSlotPlan> ConfigManager::channelSlotPlan(int ch) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    QList<ChannelSlotPlan> plan;
+    const QJsonObject video = root_[QStringLiteral("video")].toObject();
+    const QJsonObject chan = channelObjectAt(video, ch);
+    const QString sid = chan[QStringLiteral("source_id")].toString().trimmed();
+
+    if (!sid.isEmpty()) {
+        // 流功能 → 任务 → 模型：按 features 顺序展开，同模型去重、报警类别取并集。
+        QStringList features;
+        for (const auto &v : sourcesArray(root_)) {
+            if (v.toObject()[QStringLiteral("id")].toString().trimmed() == sid) {
+                features = sourceFromJson(v.toObject()).features;
+                break;
+            }
+        }
+        const QJsonObject tasks = tasksObject(root_);
+        QStringList order;                    // 模型首现顺序（= 槽位顺序）
+        QHash<QString, QStringList> alarmByModel;
+        for (const QString &f : features) {
+            QString m = tasks[f].toObject()[QStringLiteral("model")].toString().trimmed();
+            if (m.isEmpty())
+                m = builtinTaskDefaultModel(f);
+            if (m.isEmpty())
+                continue;
+            QStringList ac = parseAlarmClasses(tasks[f].toObject()[QStringLiteral("alarm_class")]);
+            if (ac.isEmpty() && taskHasAlarmClass(f))
+                ac = builtinTaskDefaultAlarmClasses(f);
+            if (!order.contains(m))
+                order << m;
+            for (const QString &c : ac)
+                if (!alarmByModel[m].contains(c))
+                    alarmByModel[m] << c;
+        }
+        for (const QString &m : order) {
+            ChannelSlotPlan p;
+            p.modelId = m;
+            p.alarmClasses = alarmByModel.value(m);
+            plan.append(p);
+        }
+        return plan;
+    }
+
+    // 内联通道（无 source_id）：仍按 channels[].models + video.models[].alarm_class（旧口径）
+    const QJsonObject models = videoModelsObject(root_);
+    for (const auto &v : chan[QStringLiteral("models")].toArray()) {
+        const QString m = v.toString().trimmed();
+        if (m.isEmpty())
+            continue;
+        ChannelSlotPlan p;
+        p.modelId = m;
+        p.alarmClasses = parseModelParam(models, m).alarmClasses;
+        plan.append(p);
+    }
+    return plan;
+}
+
+QStringList ConfigManager::channelEffectiveModelIds(int ch) const
+{
+    QStringList ids;
+    for (const ChannelSlotPlan &p : channelSlotPlan(ch))
+        ids << p.modelId;
+    return ids;
 }
 
 // ==========================================

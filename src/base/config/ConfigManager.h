@@ -83,6 +83,7 @@ struct VideoSourceCfg
     QString type;            ///< camera / file / rtsp / rtmp；空 = 按 url 前缀嗅探（旧口径）
     QString url;             ///< 设备节点、本地文件或流地址
     QString note;            ///< 备注（界面下拉显示用）
+    QStringList features;    ///< 该流开启的任务 id（见 builtinTaskIds），顺序即槽位顺序
     int width = 0;           ///< <=0 = 不指定；只对 camera 生效（其它源以流自身分辨率为准）
     int height = 0;          ///< 同上
     int fps = 0;             ///< <=0 = 不指定；只对 camera 生效（其它源的帧率从流里探）
@@ -221,6 +222,34 @@ public:
     QStringList channelModelIds(int ch) const;
     void setChannelModelIds(int ch, const QStringList &ids);
 
+    // ========== 任务（功能）注册表 ==========
+    // 五个内建任务，稳定 id 即界面/配置里出现的英文键；顺序即界面展示顺序。
+    // 语义（详见 plan/task-features.md）：
+    //   ppe         安全着装（普通检测，alarm_class 决定报哪类 PPE 违规）
+    //   smoking     吸烟行为（普通检测）
+    //   fire        明火监测（普通检测，alarm_class = fire/smoke）
+    //   ladder_guard 登高看护（规则报警 ladder_no_spotter，需 ppe 提供人员框）
+    //   fire_guard  动火看护（规则报警 fire_no_watcher，需 ppe 提供人员框）
+    static const QStringList &builtinTaskIds();
+    /// 任务中文名（纯展示，不进配置）
+    static QString taskDisplayName(const QString &taskId);
+    /// 该任务是否有「报警类别」可配（普通检测任务有；两个看护是规则任务，无）
+    static bool taskHasAlarmClass(const QString &taskId);
+    /// 该任务是否需要人员检测（两个看护依赖 ppe 的人员框）
+    static bool taskNeedsPerson(const QString &taskId);
+
+    // ========== 通道有效槽位（流功能 → 任务 → 模型 的单一解析点） ==========
+    /// 某通道最终要建的槽位：modelId + 该槽位报警类别。
+    /// 注册表流：取该流的 features 逐个展开成任务模型，同模型去重、报警类别取并集；
+    /// 内联通道（无 source_id）：仍用 channels[].models（兼容旧配置）。
+    struct ChannelSlotPlan {
+        QString modelId;          ///< 模型库目录名
+        QStringList alarmClasses; ///< 该槽位的报警类别（并集），空 = 只画框/只供规则
+    };
+    QList<ChannelSlotPlan> channelSlotPlan(int ch) const;
+    /// = channelSlotPlan() 的 modelId 序列（去重保序）
+    QStringList channelEffectiveModelIds(int ch) const;
+
     // ========== 模型参数（video.models，键 = 模型库目录名）==========
 
     /** @brief 参数表里出现过的库 id（QJsonObject 按键升序） */
@@ -264,10 +293,27 @@ public:
     void removeModelParam(const QString &libId);
 
     /**
-     * @brief 哪些通道的模型列表引用了该库 id（供 UI 显示"被引用通道"与删除守卫）
+     * @brief 哪些通道的**有效模型**里出现了该库 id（删除守卫与"使用视频流"显示用）
      * @return 通道号列表（0-based），无人引用返回空
+     * @note 有效模型 = 流功能 → 任务 → 模型 的解析结果（内联通道仍用 channels[].models）
      */
     QList<int> modelParamUsers(const QString &libId) const;
+
+    // ========== 任务模型配置（video.tasks，键 = 任务 id） ==========
+
+    /** @brief 某任务绑定的模型库 id；未配置时回退内置默认 */
+    QString taskModel(const QString &taskId) const;
+    void setTaskModel(const QString &taskId, const QString &modelId);
+
+    /** @brief 某任务的报警类别；空 = 不产生普通检测报警（规则任务恒空） */
+    QStringList taskAlarmClasses(const QString &taskId) const;
+    void setTaskAlarmClasses(const QString &taskId, const QStringList &classes);
+
+    // ========== 流功能开关（video.sources[].features） ==========
+
+    /** @brief 某流开启的任务 id 列表（顺序即槽位顺序） */
+    QStringList streamFeatures(const QString &sourceId) const;
+    void setStreamFeatures(const QString &sourceId, const QStringList &features);
 
     // ========== 检测参数配置 ==========
 
@@ -732,6 +778,18 @@ private:
      * 反而更难维护。想用注册表的人在设置页的下拉里选一次即可。
      */
     bool migrateVideoSourcesDefaults();
+
+    /**
+     * @brief 迁移到「任务模型」schema：老配置没有 video.tasks / sources[].features 时跑一次
+     *
+     * 把旧口径（通道挂模型列表 + video.models[].alarm_class）改写成：
+     *   ① 按模型 id 猜任务归属（ppe/cigarette/ladder/fire），把 alarm_class 搬到 tasks[task]；
+     *   ② 把引用该流的通道所用模型归并成该流的 features；
+     *   ③ 清掉流通道的 channels[].models（能力改由流的 features 决定），内联通道保留 models。
+     * 只做纯字符串换算、不回调 ModelRegistry（与 migrateSchemaV2 同一条锁约束）。
+     * @return true=root_ 有改动（调用方 saveUnsafe 落盘）
+     */
+    bool migrateTaskSchema();
 
     QString configPath_;   ///< 配置文件路径
     QJsonObject root_;     ///< JSON 根对象

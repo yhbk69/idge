@@ -15,7 +15,7 @@
   （WS 推报警、HTTP 收写入、媒体地址前缀拼图片/片段/处置照片的下载地址）；
   **这页 2026-11-16 起分 5 个子标签**（顶部 `QTabWidget` 不随内容滚动、每页各带一个
   `QScrollArea` 独立滚动，12 个分组框不再堆一条滚动长页）：通道与检测（系统信息/视频通道/检测配置/报警配置）、
-  模型（模型参数/模型库管理）、报警规则（电子围栏/登高守护）、服务链路（WebSocket/Pad 服务端/Pad HTTP 面）、
+  模型（模型管理/模型库）、报警规则（电子围栏/登高守护）、服务链路（WebSocket/Pad 服务端/Pad HTTP 面）、
   运行日志，默认落"通道与检测"；
 - **报警查询页**：数据看板（`dashboard_widget`）与报警记录列表（`alarm_list_widget`），本目录仅负责挂载与角标/toast 联动；
 - **人员点名页**（caichao 合入）：任务列表 + 拍照选图 + 登记识别 + 注销匹配全流程；
@@ -47,7 +47,7 @@
 | equipment_recognition_dialog.h/.cpp | 设备识别结果对话框（Registration/Cancellation 两阶段共用） | caichao 合入 |
 | equipment_detail_dialog.h/.cpp | 设备盘点任务详情对话框（只读快照） | caichao 合入 |
 | stream_editor_dialog.h/.cpp | 视频流注册表编辑（`video.sources[]`）：管理界面只有名称列表（每项名称 + 编辑按钮），点「编辑」弹 `StreamFormDialog` 查看/修改该条参数；工作副本编辑、id 只读、确定才落盘；完整地址/参数只进列表项 tooltip；`touchedSourceIds()` 交回调用方决定重开哪几路 | 新增 |
-| login_widget.h/.cpp | **扫码登录页（门禁）**：仅保留 logo（IDGE + 品牌标题 + 强调线）与「扫码登录 / 退出程序」两颗大按钮（96px 高、640px 宽、间距 32px），**无卡片无边框**，整页就是主题渐变背景 + logo + 两按钮；移除全部说明性文字与状态行。所有色值经 `theme::color()`，失败只写日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)/exitProgramRequested` | 新增 |
+| login_widget.h/.cpp | **扫码登录页（门禁）**：仅保留 logo（IDGE + 品牌标题 + 强调线）与「扫码登录」一颗大按钮（96px 高、640px 宽），**无卡片无边框**，整页就是主题渐变背景 + logo + 一按钮；移除全部说明性文字与状态行。纯 Kiosk 下不再有「退出程序」。所有色值经 `theme::color()`，失败只写日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)` | 新增 |
 | smart_recognition_widget.h/.cpp | 智能识别页：当前两张卡片（人员点名 / 设备盘点）只发请求信号；二维码 + OCR 铭牌文字的模态对话框代码仍在但入口已撤掉。含匿名 namespace 里的 OCR 选区控件与 `QrScanDialog::openFullScanner()` 转调（与登录页共用同一个扫码器） | 新增 |
 | photo_selection_dialog.h | **遗留未使用**旧版选图对话框声明（仅头文件，无实现无引用，含已修正的乱码注释），与 photo_selection_widget.h 同名类互斥 | caichao 合入（废弃版本） |
 
@@ -101,8 +101,8 @@
   与 `stackedWidget` 是**平级**的，登录页盖不住那一行。所以 `showLoginGate()` 必须
   `ui->widgetTop->hide()`（报警角标是 `btnEquipCheck` 的子控件，跟着一起藏），登录成功再 `show()`。
   这不只是外观问题：留着就能点「智能识别」，那一页会去开 `/dev/video22`，
-  与登录页的扫码器**抢同一个设备节点**。标题栏三钮（`widgetMenu`）留着——× 就是退出程序，
-  与登录页那颗按钮同义，不冲突。
+  与登录页的扫码器**抢同一个设备节点**。标题栏三钮（`widgetMenu`）已在 `initForm()` 里
+  整块隐藏：纯 Kiosk 下用户侧唯一的退出动作是登录后的「退出登录」，不再有退出程序入口。
 - **右上角那颗「登录人」是唯一的常驻登录态显示**：`sessionBadge_` 是 `widgetTitle` 的直接子件，
   用 `insertWidget(count()-1, …)` 插到三钮区**之前**（贴着右上角，且不写死下标）。
   它刻意**不在** `widgetTop` 里：进了 `widgetTop` 就会被第 6 步那句
@@ -211,23 +211,16 @@
   建流入口只剩「视频流管理…」一颗，对应自动连接槽已删除。QGroupBox 标题压边框的根因是
   `blacksoft.css` 的多 token `border:` 吃掉后面的 `margin-top`，已拆成单 token 并给 56px 标题区（覆盖 52px 勾选指示器）。
   现场再用 `IDGE_TEXTDUMP=1` 跑一遍，按 `[TEXT]` 日志找剩余截字件。
-- **「模型参数」表是一行一个**库 id，不是一行一个通道：6 列 = `模型库id / 报警类别 / 置信度 /
-  备注 / 被引用通道 / 操作`。这张表是 `QTableWidget(0, 6)`，**每个格子按绝对列号写**、
-  resize 模式也按列索引设，加一列要把后面的列顺次挪位（漏一处就是 `Stretch` 落到错的列上）。
-  - 「报警类别」是一颗 `QPushButton`（行内 T3 档）显示当前选择，点开 `openModelAlarmClassesDialog()`
-    勾选列表，**可多选**：候选 = 库内 `labels.txt` 类名，配置里不在标签的旧类别仍列出并勾选（缀
-    "(不在标签)"但存原值）。空选 = 只画框不报警；钮面 ≤3 类全列、>3 类列前 2 个缀"等N类"，完整名单进
-    tooltip。交互与通道级联模型对话框同一套（清 `ItemIsUserCheckable` + `itemClicked` 手动切换、加粗/提亮
-    区分勾选态、T1 行高 72、整行可点）。确定后只 `applyModelParamsNow` + 就地回写钮面，**不** refresh。
-  - 「置信度」是 `QComboBox` 档位点选（`(跟随全局)` + 0.05…0.95 共 20 项）。**为什么不是输入框**：
-    本轮不做虚拟键盘，任何输入框在十寸触屏上落不了地 —— 隔壁那两颗全局 `QDoubleSpinBox`
-    现在就是"0.25→0.95 要按 14 下 ▲"的状态，所以全局值实际上是手改 JSON 的底座。
-  - 手改 JSON 改出的非档位值会多出一条「自定义 X」项**如实显示**，不吸附到最近档位 ——
-    否则界面写 0.35、实际跑 0.333，现场只会认为阈值没生效。
-  - ⚠ **改阈值不能调 `refreshModelParamsTable()`**：它里面 `reg.rescan()` 会在 GUI 线程重扫
-    整库（逐模型 sha256）。`alarm_class` 与 `conf_threshold` 的 handler 都只 apply 不 refresh，跟它。
-  - 「被引用通道」那一列不是装饰：阈值按**模型**配而不是按**通道**配，同一个模型挂在几路
-    就几路共用一个值，这一列告诉你改动会 fan 到哪几路。
+- **「任务模型」表一行一个任务**：4 列 = `任务 / 模型 / 报警类别 / 置信度`，5 个内建任务
+  （安全着装 / 吸烟行为 / 明火监测 / 登高看护 / 动火看护）。每个任务绑定自己的模型，
+  改模型只影响该任务（以及开启它的流），不再有"一个模型挂在多路各改各的"问题。
+  报警类别只对三个检测任务（安全着装/吸烟/明火）可配，两个看护是规则任务、显示"—"。
+  模型下拉在 `refreshTaskConfigTable()` 里按库内模型重灌，改模型 = 整路重开（槽位形状变了）；
+  报警类别/置信度只 `applyModelParamsNow`/`applyTaskConfigNow`，不重扫库。
+  - 流↔模型换算只在 `stream_model_link.h`（features→tasks→models 正向、模型→流反向），
+    模型库「使用视频流」列与视频流列表「开启功能」共用这一口径。
+  - ⚠ **改阈值/报警类别不能调 `refreshTaskConfigTable()`**：它首句 `reg.rescan()` 会在 GUI 线程
+    逐模型 sha256。改模型才需要整表重刷（顺带重开引用该任务的通道）。
 - **改完就生效的那条链路只有一个入口**：`applyModelParamsNow(libId)` → 遍历
   `ConfigManager::modelParamUsers(libId)` → 每路 `pushSlotParamsToChannel(ch)` →
   `FFmpegVideoDecoder::updateSlotParams()`。它内部一次 `resolveChannelSlots(ch)` 同时组出
@@ -263,26 +256,27 @@
   - **通道处不再有"浏览文件并建流"，也没有各自的流库入口按钮**：四颗 `.ui` 按钮
     （对象名 `btnBrowseChN`）在 `initDebugPage()` 里整排隐藏（不改 `.ui`，隐藏件不占布局），
     自动连接槽已删除；建流唯一入口是下面的「视频流管理…」，不弹
-    `QFileDialog`、不写 `video.sources[]`、不改本路引用。流程引导常驻在四路与流管理入口之间
-    （`channelFlowHint_`）：① 点「视频流管理…」新建视频流并填好地址 →
-    ② 确定后回到各路下拉选择库中已有的流。流库为空时的下拉占位项
-    「（视频流库为空：请先点「视频流管理…」添加，再回来选择）」兜一层，避免误以为通道还能直接选文件。
-  - 下拉条目 tooltip 带完整地址与全部参数；折叠状态下 `combo->setToolTip()` 也同步当前项 tooltip，
-    鼠标悬停即可核对长地址，触屏则点该流「编辑」在弹窗的地址框查看。
+    `QFileDialog`、不写 `video.sources[]`、不改本路引用。界面不放流程说明段，
+    流库为空时的下拉占位项「（视频流库为空：请先点「视频流管理…」添加，再回来选择）」给出口。
+  - 触屏设备**不使用悬停提示**：下拉只显示 `id · 备注`，流的完整参数在「视频流管理」弹窗里看。
+  - 「功能 N」按钮是本路的开启功能入口，打开的是该通道引用流的 `features` 勾选；
+    改动对所有引用同一流的通道一起生效，并整路重开这些通道。没有引用流时提示先选流。
   - 「清空」把引用、内联地址、备注一起清掉并**立刻重开本路**（结果就是这一路停流）。
-- **「视频流管理…」= `StreamEditorDialog`**（`stream_editor_dialog.{h,cpp}`）：界面只有名称列表
-  （为什么不是表格：7 寸屏上表格单元格的点击目标远低于 6mm 下限）。三条硬规矩：
+- **「视频流管理…」= `StreamEditorDialog`**（`stream_editor_dialog.{h,cpp}`）：弹窗已加宽且高度不变，
+  列表每行只列「名称 + 编辑按钮」，地址、类型、分辨率等全部字段只在编辑弹窗里出现，界面保持简洁。
+  三条硬规矩：
   ① 编辑的是 `video.sources` 的**工作副本**，取消 = 磁盘与内存都不动；
   ② 流的 **id 只读**——改 id 等于换一条流、所有引用变悬空，所以新建/删除是唯一入口；
   ③ 落盘由对话框自己调 `save()`（`setVideoSource`/`removeVideoSource` 只改 `root_`）。
   删除前按 `videoSourceReferrerCount()` 问一句"有几路正在引用"；地址为空的条目**当场拦下**、
   不让确定（跳过不写等于界面上是空的、配置里还是旧地址）。
-  **列表聚焦名称 + 编辑**：每行只显示「名称（note，空则回退 id）+ 一颗「编辑」按钮」，
-  名称 label 用 `QSizePolicy::Ignored` 横向策略（不设的话长名称把按钮顶出可视区，实测）；
-  点「编辑」弹 `StreamFormDialog`（十二行表单 + 确定/取消，值拷贝进出）查看和修改该条流，
-  取消弹窗 = 工作副本原样。完整地址/参数只进行 tooltip（鼠标悬停核对），不占列表版面。
-  弹窗里地址为单个 `QLineEdit`（可左右滚动查看长地址），**不提供「浏览」「查看全文」类按钮**。
-  选中态按 README 下条「item-view 勾选态」口径：当前行名称加粗 + 正文色。
+  点「编辑」弹 `StreamFormDialog` 查看和修改该条流的参数，**开启功能已移到通道设置里**，
+  这里不再提供勾选。取消弹窗 = 工作副本原样。
+  ⚠ 列表样式必须带 `QListWidget{}` 选择器：裸 `theme::field()` 会把 `min-height:50 + padding +
+  border` 漏给行内每个 QLabel/QPushButton，把两排内容撑破，出现文字重叠、编辑钮被裁（板端截图实证）。
+  行高要装得下 T1 编辑钮（64 下限 + 16 padding + 2 border = 82px）再加布局边距与全局
+  `QListView::item` 的上下 12px padding：列表行只列「名称 + 编辑」时给 120px，
+  并让行部件固定同高；早期写 72px 会把按钮下半截裁掉。
   关闭后 `openStreamManager()` 按 `touchedSourceIds()` 重开受影响的路；**引用被删除连带清空的**
   那几路靠"对话框前后 `channelSourceId` 变了"这条判据兜住（先取快照再开对话框）。
 - **item-view 的勾选态在 QSS 下不能靠换底色表达**（2026-10-30 逐像素核对，本目录最反直觉的一条）：
@@ -320,14 +314,14 @@
   容器比里面的钮矮就把钮裁掉下半截。点名/盘点任务列表的操作列各吃过一次（板端实测：行 72、
   容器 39、钮 66 ⇒ 只画到 36px，"查看/删除"切一半），现在两处都用一个 `kTaskRowH` 常量同时喂
   `setRowHeight()` 和 `setFixedHeight()`。判据与细节见 `src/ui/core/README.md`「触屏命中区设计令牌」第 6 条。
-- **调试设置页的页级按钮走 `theme::mainButton()`，不是 `miniButton()`**：`模型…`/`清空`/`保存`/`连接`/
+- **调试设置页的页级按钮走 `theme::mainButton()`，不是 `miniButton()`**：`清空`/`保存`/`连接`/
   `刷新`/`导入模型...`/`导入zip包...`/`测试选中`/`删除选中` 实测原本是 `88x48`（5.4mm，低于 6mm 下限），
   因为 `miniButton` 的 `min-height:30` 打穿了皮肤层的 54。改完 10 处全部 `x72`（8.1mm）。
   通道行那颗 `启用` `QCheckBox` 是另一类：皮肤对 `QCheckBox` **只有 `::indicator` 尺寸、没有整件高度档**，
   所以只能在代码里 `setMinimumHeight(theme::TOUCH_FIELD_H)`（实测 42→56）。indicator 保持 40x40 不变，
   只是从顶格变居中。
-- **每通道检测模型是两栏编辑器**（2026-12-01 重做，`openChannelModelsDialog`）：左栏「可用模型」、
-  右栏「本通道已启用（顺序=槽位 M1/M2/…）」，中间「添加→/←移除」，右栏底部「上移/下移」。
-  入口按钮由 `refreshChannelModelButtons()` 统一刷新文本 `模型(N)` 与 tooltip（列槽位顺序），
-  模型参数表重建后也会刷一次。不要回到旧的"单列表勾选"交互。
+- **通道不再直接挑模型**：模型在「模型 → 任务模型」按任务配，通道行只剩「选流 + 备注 + 启用 + 清空」。
+  某路跑哪些检测 = 该路引用流开启的功能（`video.sources[].features`）经任务模型展开得到，
+  不再有"同一只摄像头几路各挂不同模型"的漂移。见 `plan/task-features.md` 与
+  `ConfigManager::channelSlotPlan()`。
 - **中文文案编码**：`cancellation_result_dialog.*` 刻意使用 `\uXXXX` 转义书写中文，防源文件编码差异乱码，新增文案请保持该约定。
