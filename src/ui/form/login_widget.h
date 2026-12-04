@@ -14,11 +14,9 @@
 //   测试登录 → 读 plan/construction_qr.json（伪造信息，多候选路径，见 .cpp）
 // 没有第二套解析/校验分支，测试登录通过就等于扫码登录通过。
 //
-// 版面：仅保留 **logo（IDGE + 品牌标题 + 强调线）** 与 **扫码登录** 一颗大按钮
-// （96px ≈ 10.8mm、640px 宽），移除所有说明性文字、卡片与边框。
+// 版面：仅保留 **logo（IDGE + 品牌标题 + 强调线）** 与右侧 **「扫码登录 / 退出程序」
+// 两颗大按钮**（96px ≈ 10.8mm、640px 宽、间距 32px），移除所有说明性文字、卡片与边框。
 // 所有色值走 theme::color()，亮/暗主题都成立。
-// 纯 Kiosk：本页不再提供「退出程序」，主窗也不再显示三个窗口钮；全机唯一的用户侧
-// 退出动作是顶部导航的「退出登录」，程序退出只由外部停机信号触发。
 // 「测试登录」是点 IDGE 字样的隐蔽入口。
 // 本页不放摄像头预览；登录失败只经 loginFailed 写 frmMain 日志，页面上不放状态文字。
 //
@@ -44,6 +42,7 @@ protected:
 signals:
     void loginSucceeded();                     ///< 会话已写好，frmMain 放行主界面并开流
     void loginFailed(const QString &reason);   ///< 登录失败原因，写入 frmMain 日志
+    void exitProgramRequested();               ///< 「退出程序」：frmMain 大按钮确认后关窗退出
 
 private slots:
     void onScanClicked();
@@ -56,4 +55,5 @@ private:
 
     QLabel *kicker_ = nullptr;
     QPushButton *scanButton_ = nullptr;
+    QPushButton *exitButton_ = nullptr;
 };

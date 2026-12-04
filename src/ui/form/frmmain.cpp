@@ -407,8 +407,8 @@ void frmMain::initForm()
     IconHelper::setIcon(ui->btnMenu_Min, 0xf068);
     IconHelper::setIcon(ui->btnMenu_Max, 0xf067);
     IconHelper::setIcon(ui->btnMenu_Close, 0xf00d);
-    // 纯 Kiosk：最小化 / 最大化 / 关闭三个小钮（64px、glyph 仅 12px）全部隐藏，
-    // 唯一允许的退出动作是顶部导航的「退出登录」。程序退出只由外部停机信号触发。
+    // 触屏口径：最小化 / 最大化 / 关闭三个小钮（64px、glyph 仅 12px）全部隐藏，
+    // 退出走登录页「退出程序」与顶部导航「退出登录」这两颗大钮。
     // 隐藏的是 widgetMenu 这个子件本身，showLoginGate()/onLoginSucceeded() 之后
     // 即便 widgetTitle 重新显示，它也不会跟着露出来。
     ui->widgetMenu->hide();
@@ -604,7 +604,7 @@ void frmMain::initNewPages()
     ui->btnEquipCheck->setText("报警数据");
     ui->btnHelp->setText("调试设置");
     // 「退出」改成「退出登录」：进程不死，只回到扫码页并停流。
-    // 纯 Kiosk 下这也是用户侧唯一的退出动作：标题栏三钮与登录页「退出程序」均已移除。
+    // 标题栏三钮已隐藏，程序级退出是登录页那颗「退出程序」（systemExit 走确认）。
     // buttonClick 里按对象身份分派，不再按文字 —— 改文字不改分派会让这颗钮静默失效。
     ui->btnExit->setText("退出登录");
     // 与页面切换钮做视觉分隔：竖线在「退出登录」左侧（.ui 不手改，运行时插入布局）。
@@ -713,7 +713,8 @@ void frmMain::initNewPages()
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
         appendLog(QString::fromUtf8("登录失败：%1").arg(reason));
     });
-    // 不再接「退出程序」：纯 Kiosk 下用户只能「退出登录」，停机由外部信号触发。
+    // 「退出程序」→ systemExit：大按钮二次确认后关窗退出（登录前唯一的程序出口）。
+    connect(login_, &LoginWidget::exitProgramRequested, this, &frmMain::systemExit);
 
     // 设置背景
     dashboardWidget_->setStyleSheet(QString("DashboardWidget{background:%1;}").arg(theme::color(theme::BG)));
@@ -1553,24 +1554,28 @@ void frmMain::on_btnMenu_Max_clicked()
 /**
  * @brief 标题栏 × 槽（按钮已隐藏）
  *
- * 纯 Kiosk 口径：三个窗口钮整块隐藏，登录页的「退出程序」也已移除，
- * 全机唯一的用户侧退出动作是顶部导航的「退出登录」。这里保留槽只为兼容
- * .ui 的按名连接，绝不能再走到退出程序。
+ * 三个窗口钮整块隐藏（触屏口径：64px 钮里 glyph 只有 12px，按不准），
+ * 用户侧出口是登录页「退出程序」与顶部导航的「退出登录」。
+ * 这里保留槽只为兼容 .ui 的按名连接，转调 systemExit 保持口径一致。
  */
 void frmMain::on_btnMenu_Close_clicked()
 {
-    log("system", "退出程序已禁用，仅支持退出登录");
+    systemExit();
 }
 
 /**
- * @brief 系统退出入口（已按确认结论③关闭）
+ * @brief 系统退出入口：登录页「退出程序」与标题栏关闭钮共用
  *
- * 程序退出只由外部停机信号触发（main.cpp 的 SIGTERM/SIGINT 优雅关闭），
- * 这里只留日志，不弹确认框、不 close()。closeEvent() 仍保留，供外部关闭时收尾。
+ * 统一走 QtHelper::askConfirm：220x104 的大按钮，系统 QMessageBox 的 WM 按钮
+ * 实测只有 24~28px，戴手套按不准。默认落在"取消"，避免误触退出；
+ * 询问框自身按触发窗口所在屏居中（双屏口径见 qthelper.cpp 的 TouchConfirmDialog）。
  */
 void frmMain::systemExit()
 {
-    log("system", "退出程序已禁用，仅支持退出登录");
+    if (QtHelper::askConfirm(nullptr, tr("退出系统"), tr("确认要退出系统吗？"), false)
+        == QMessageBox::Ok) {
+        close();
+    }
 }
 
 // ==========================================
@@ -1690,8 +1695,8 @@ void frmMain::stopAllStreams()
  * （widgetTop）的话导航行露着就能点「智能识别」，那页一进去就开
  * smartRecognition.camera 的设备节点，与登录页的扫码器抢同一个 /dev/videoNN
  * （ConfigManager.h 明令禁止第二次打开）。
- * 三个窗口钮（widgetMenu）已在 initForm() 里整块隐藏，登录页也不再放「退出程序」；
- * 用户侧唯一的退出动作是登录后的「退出登录」。
+ * 三个窗口钮（widgetMenu）已在 initForm() 里整块隐藏；登录页自带
+ * 「退出程序」大钮，程序出口不依赖标题栏。
  */
 void frmMain::showLoginGate()
 {
@@ -2180,7 +2185,7 @@ void frmMain::initDebugPage()
         w->setVisible(false);
     }
     if (QGroupBox *grp = qobject_cast<QGroupBox *>(ui->gridLayout_model->parentWidget()))
-        grp->setTitle("视频通道（选流 / 备注 / 启用 / 级联模型）");
+        grp->setTitle("视频通道");
 
     // ========== 检测配置（从 config.json 读取） ==========
     // 触屏够得着的最低值必须就是安全下限：不钉这一颗，长按 ▼ 能一路按到 0.00，
@@ -2311,9 +2316,13 @@ void frmMain::initDebugPage()
     initFireGuardUi();
 
     // ========== 报警类别已按模型配置（见"模型参数"表），隐藏旧的全局报警控件 ==========
+    // 四个控件都藏了之后「报警配置」分组框就成了空壳，整框一起隐藏；
+    // 报警规则在独立的「报警规则」页签里，这里不再重复占位。
     if (ui->editAlarmClasses) ui->editAlarmClasses->setVisible(false);
     if (ui->btnSaveAlarmClasses) ui->btnSaveAlarmClasses->setVisible(false);
     if (ui->labAlarmHint) ui->labAlarmHint->setVisible(false);
+    if (ui->labAlarmClasses) ui->labAlarmClasses->setVisible(false);
+    if (ui->grpAlarmConfig) ui->grpAlarmConfig->setVisible(false);
 
     // ========== 报警上报 WebSocket（本机连出去） ==========
     {

@@ -12,6 +12,7 @@
 #include <QTimer>
 
 #include "ConfigManager.h"
+#include "qthelper.h"   // installTouchDialogPolicy：出图走真实弹窗策略（含尺寸锁定）
 #include "stream_editor_dialog.h"
 
 static VideoSourceCfg makeSource(const QString &id, const QString &type,
@@ -31,7 +32,9 @@ static VideoSourceCfg makeSource(const QString &id, const QString &type,
 
 int main(int argc, char **argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    QtHelper::installTouchDialogPolicy();   // 与 main.cpp 同序：先挂策略再建框
     const QString outPath = argc > 1 ? QString::fromLocal8Bit(argv[1])
                                      : QStringLiteral("stream_editor_shot.png");
 
@@ -58,6 +61,7 @@ int main(int argc, char **argv)
     loop.exec();
     form.grab().save(formOut);
 
-    qInfo("saved: %s + %s", qUtf8Printable(outPath), qUtf8Printable(formOut));
+    qInfo("saved: %s (%dx%d) + %s (%dx%d)", qUtf8Printable(outPath), dlg.width(), dlg.height(),
+          qUtf8Printable(formOut), form.width(), form.height());
     return 0;
 }

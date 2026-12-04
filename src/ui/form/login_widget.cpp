@@ -70,10 +70,10 @@ void applyBigButton(QPushButton *button)
 /**
  * @brief 构造登录页：渐变底 + 左 logo + 右一颗大按钮（GUI 线程，纯建控件，不起定时器）
  *
- * 触屏精简：去掉卡片与一切边框，整页就是渐变背景 + 左侧 logo + 右侧「扫码登录」
- * 一颗 96px 高、640px 宽的无边框大按钮。纯 Kiosk 口径下不放「退出程序」，
+ * 触屏精简：去掉卡片与一切边框，整页就是渐变背景 + 左侧 logo + 右侧
+ * 「扫码登录 / 退出程序」两颗 96px 高、640px 宽的无边框大按钮。
  * 所有色值走 theme::color()，亮/暗主题下层次一致；不做虚拟键盘、不放摄像头预览。
- * 信号出口为 loginSucceeded / loginFailed 两条。
+ * 信号出口为 loginSucceeded / loginFailed / exitProgramRequested 三条。
  */
 LoginWidget::LoginWidget(QWidget *parent) : QWidget(parent)
 {
@@ -116,7 +116,7 @@ LoginWidget::LoginWidget(QWidget *parent) : QWidget(parent)
     left->addWidget(accentLine);
     left->addStretch(1);
 
-    // ── 右：扫码登录一颗大按钮 ──────────────────────────────
+    // ── 右：两颗大按钮，间距 32px ──────────────────────────
     auto *rightColumn = new QWidget(this);
     rightColumn->setFixedWidth(kActionColumnWidth);
     auto *right = new QVBoxLayout(rightColumn);
@@ -131,8 +131,13 @@ LoginWidget::LoginWidget(QWidget *parent) : QWidget(parent)
     connect(scanButton_, &QPushButton::clicked, this, &LoginWidget::onScanClicked);
     right->addWidget(scanButton_);
 
-    // 纯 Kiosk：不放「退出程序」，唯一允许的退出动作是登录后的「退出登录」。
-    // 本页只留一颗大按钮，程序退出由外部停机信号触发。
+    // 「退出程序」：登录前唯一的程序出口，frmMain 侧走大按钮二次确认。
+    exitButton_ = new QPushButton(QString::fromUtf8("退出程序"), rightColumn);
+    applyBigButton(exitButton_);
+    exitButton_->setStyleSheet(
+        loginButtonQss(theme::DANGER, theme::BG, theme::DANGER, theme::DANGER_PRESSED));
+    connect(exitButton_, &QPushButton::clicked, this, &LoginWidget::exitProgramRequested);
+    right->addWidget(exitButton_);
     right->addStretch(1);
 
     root->addLayout(left, 1);

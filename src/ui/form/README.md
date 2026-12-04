@@ -47,7 +47,7 @@
 | equipment_recognition_dialog.h/.cpp | 设备识别结果对话框（Registration/Cancellation 两阶段共用） | caichao 合入 |
 | equipment_detail_dialog.h/.cpp | 设备盘点任务详情对话框（只读快照） | caichao 合入 |
 | stream_editor_dialog.h/.cpp | 视频流注册表编辑（`video.sources[]`）：管理界面只有名称列表（每项名称 + 编辑按钮），点「编辑」弹 `StreamFormDialog` 查看/修改该条参数；工作副本编辑、id 只读、确定才落盘；完整地址/参数只进列表项 tooltip；`touchedSourceIds()` 交回调用方决定重开哪几路 | 新增 |
-| login_widget.h/.cpp | **扫码登录页（门禁）**：仅保留 logo（IDGE + 品牌标题 + 强调线）与「扫码登录」一颗大按钮（96px 高、640px 宽），**无卡片无边框**，整页就是主题渐变背景 + logo + 一按钮；移除全部说明性文字与状态行。纯 Kiosk 下不再有「退出程序」。所有色值经 `theme::color()`，失败只写日志。「测试登录」是点 IDGE 字样的隐蔽入口。只发 `loginSucceeded/loginFailed(reason)` | 新增 |
+| login_widget.h/.cpp | **扫码登录页（门禁）**：仅保留 logo（IDGE + 品牌标题 + 强调线）与右侧「扫码登录 / 退出程序」两颗大按钮（96px 高、640px 宽），**无卡片无边框**，整页就是主题渐变背景 + logo + 两按钮；移除全部说明性文字与状态行。「退出程序」发 `exitProgramRequested` → `frmMain::systemExit()` 大按钮确认后退出。所有色值经 `theme::color()`，失败只写日志。「测试登录」是点 IDGE 字样的隐蔽入口。发 `loginSucceeded/loginFailed(reason)/exitProgramRequested` | 新增 |
 | smart_recognition_widget.h/.cpp | 智能识别页：当前两张卡片（人员点名 / 设备盘点）只发请求信号；二维码 + OCR 铭牌文字的模态对话框代码仍在但入口已撤掉。含匿名 namespace 里的 OCR 选区控件与 `QrScanDialog::openFullScanner()` 转调（与登录页共用同一个扫码器） | 新增 |
 | photo_selection_dialog.h | **遗留未使用**旧版选图对话框声明（仅头文件，无实现无引用，含已修正的乱码注释），与 photo_selection_widget.h 同名类互斥 | caichao 合入（废弃版本） |
 
@@ -102,7 +102,8 @@
   `ui->widgetTop->hide()`（报警角标是 `btnEquipCheck` 的子控件，跟着一起藏），登录成功再 `show()`。
   这不只是外观问题：留着就能点「智能识别」，那一页会去开 `/dev/video22`，
   与登录页的扫码器**抢同一个设备节点**。标题栏三钮（`widgetMenu`）已在 `initForm()` 里
-  整块隐藏：纯 Kiosk 下用户侧唯一的退出动作是登录后的「退出登录」，不再有退出程序入口。
+  整块隐藏（64px 钮里 glyph 只有 12px，按不准）；程序级出口在登录页「退出程序」大钮，
+  登录后的用户出口是顶部导航「退出登录」。
 - **右上角那颗「登录人」是唯一的常驻登录态显示**：`sessionBadge_` 是 `widgetTitle` 的直接子件，
   用 `insertWidget(count()-1, …)` 插到三钮区**之前**（贴着右上角，且不写死下标）。
   它刻意**不在** `widgetTop` 里：进了 `widgetTop` 就会被第 6 步那句

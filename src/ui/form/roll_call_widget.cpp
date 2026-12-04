@@ -467,7 +467,9 @@ void RollCallWidget::showTaskDetailDialog(int task_id) {
     auto* detail_dialog = new QWidget(nullptr);
     detail_dialog->setAttribute(Qt::WA_DeleteOnClose);
     detail_dialog->setWindowTitle(QString("任务详情 - %1").arg(QString::fromStdString(task.name)));
-    detail_dialog->setWindowFlags(Qt::Window);
+    // 与触屏弹窗策略（qthelper applyTouchWindowHints）同口径：它不是 QDialog，
+    // 策略过滤器拦不到，这里自己整条标题栏去掉（mutter 不认单剥按钮）。
+    detail_dialog->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     detail_dialog->resize(1400, 900);
     detail_dialog->setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
     

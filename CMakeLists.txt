@@ -1420,3 +1420,26 @@ target_link_libraries(stream_editor_shot
 )
 
 target_compile_definitions(stream_editor_shot PRIVATE ZERO_COPY)
+
+# ============================================================================
+# 「施工详情」弹窗离屏出图工具（tools/session_detail_shot）
+# 实证右上角姓名点开的详情框：字段区可滚动、加大字号不截断。
+# 仓库根运行：QT_QPA_PLATFORM=offscreen ./build/build_rk3588_linux/session_detail_shot <出图.png>
+# ============================================================================
+add_executable(session_detail_shot
+    tools/session_detail_shot/main.cpp
+    src/ui/widgets/construction_detail_dialog.cpp
+    src/biz/session/construction_session.cpp
+    src/ui/core/theme.cpp
+    src/ui/core/qthelper.cpp
+)
+
+target_link_libraries(session_detail_shot
+    Qt5::Core
+    Qt5::Gui
+    Qt5::Widgets
+    Qt5::Network
+    pthread
+)
+
+target_compile_definitions(session_detail_shot PRIVATE ZERO_COPY)

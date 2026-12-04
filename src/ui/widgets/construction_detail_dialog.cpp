@@ -5,12 +5,15 @@
 #include "construction_detail_dialog.h"
 
 #include "construction_session.h"
+#include "qthelper.h"   // enableTouchScroll：字段区现在包在 QScrollArea 里
 #include "theme.h"
 
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QVector>
 
 namespace {
@@ -29,8 +32,9 @@ void applyPixelFont(QLabel *label, int px, bool bold)
 QLabel *makeValueLabel(const QString &text)
 {
     QLabel *val = new QLabel(text);
-    val->setStyleSheet(theme::text(theme::TEXT, theme::FS_BODY, true));
-    applyPixelFont(val, theme::FS_BODY, true);
+    // 字号取 FS_CARD：这页唯一的用途是"确认现在记的是哪一班"，字必须一眼读全
+    val->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
+    applyPixelFont(val, theme::FS_CARD, true);
     // 现场要照着抄电话号码，值必须能选中（触屏上的长按选中走的就是鼠标事件）
     val->setTextInteractionFlags(Qt::TextSelectableByMouse);
     val->setWordWrap(true);
@@ -51,18 +55,21 @@ void ConstructionDetailDialog::setupUi()
 
     setWindowTitle(QString::fromUtf8("施工详情"));
     setMinimumSize(520, 420);
+    // 紧凑框：这是一个"读信息 + 两个动作"的小框，近全屏放大既空旷，
+    // 固定尺寸又会把底部按钮截掉；字段区已有滚动区兜行数，尺寸由本框自己定。
+    QtHelper::markTouchDialogCompact(this);
     setStyleSheet(QString("QDialog { background:%1; }").arg(theme::color(theme::PANEL)));
 
     auto *mainLay = new QVBoxLayout(this);
     mainLay->setContentsMargins(24, 24, 24, 24);
     mainLay->setSpacing(16);
 
-    auto *title = new QLabel(QString::fromUtf8("当前登录的施工信息"));
-    title->setStyleSheet(theme::text(theme::ACCENT, theme::FS_PAGE, true));
-    applyPixelFont(title, theme::FS_PAGE, true);
-    mainLay->addWidget(title);
+    // 不放大标题与说明文字（2026-12-04 口径）：这个框唯一的用途是把字段读出来，
+    // "这是哪一班"由字段本身回答，窗口标题「施工详情」已经说明了它是什么。
 
-    // 逐键渲染：fields() 里有什么就列什么，加字段不改本文件（口径见 construction_session.h）
+    // 逐键渲染：fields() 里有什么就列什么，加字段不改本文件（口径见 construction_session.h）。
+    // 字段行数不受控（协议加键、长值折行都会撑高），所以网格包进 QScrollArea：
+    // 超出可视区就滑着看，而不是把底部截掉。
     auto *grid = new QGridLayout();
     grid->setHorizontalSpacing(16);
     grid->setVerticalSpacing(14);
@@ -70,23 +77,21 @@ void ConstructionDetailDialog::setupUi()
     const QVector<session::ConstructionField> fields = session::ConstructionInfo::fields(info.toJson());
     for (const session::ConstructionField &f : fields) {
         auto *label = new QLabel(f.label + QStringLiteral("："));
-        label->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
-        applyPixelFont(label, theme::FS_BODY, false);
+        label->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_CARD));
+        applyPixelFont(label, theme::FS_CARD, false);
+        label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         grid->addWidget(label, row, 0);
         grid->addWidget(makeValueLabel(f.value), row, 1);
         ++row;
     }
-    mainLay->addLayout(grid);
-
-    auto *note = new QLabel(QString::fromUtf8(
-        "本时段产生的每一条报警都会记到这份信息名下（落库、报警详情、WebSocket 上行同一份）。"));
-    note->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    applyPixelFont(note, theme::FS_HINT, false);
-    note->setWordWrap(true);
-    note->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    mainLay->addWidget(note);
-
-    mainLay->addStretch();
+    auto *gridScroll = new QScrollArea;
+    gridScroll->setWidgetResizable(true);
+    gridScroll->setFrameShape(QFrame::NoFrame);
+    auto *gridHost = new QWidget;
+    gridHost->setLayout(grid);
+    gridScroll->setWidget(gridHost);
+    QtHelper::enableTouchScroll(gridScroll);   // 运行期才建的框，全量扫描扫不到它
+    mainLay->addWidget(gridScroll, 1);
 
     // 底部两颗钮分置两端、中间留弹：退出登录是**有后果**的动作（停四路检测、
     // 合回登录门），跟"关闭"挨着放就会被一次顺手的误触替掉。
@@ -125,6 +130,7 @@ void ConstructionDetailDialog::setupUi()
     mainLay->addLayout(btnRow);
 
     // adjustSize 在部分平台（含 offscreen）不会把窗口撑到 sizeHint，
-    // 网格行会被压成 0 高、文字截断——显式按 sizeHint 定尺寸。
-    resize(sizeHint().expandedTo(minimumSize()));
+    // 网格行会被压成 0 高、文字截断——这里显式给一个够装的默认尺寸；
+    // 字段超出滚动区高度时靠滑看，不再靠撑窗。
+    resize(760, 680);
 }

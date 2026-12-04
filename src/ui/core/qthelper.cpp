@@ -496,12 +496,15 @@ QRect touchDialogScreenRect(QWidget *anchor)
     return primary ? primary->availableGeometry() : QRect(0, 0, 1920, 1080);
 }
 
-// 只保留标题栏、去掉最小化/最大化/关闭/系统菜单：三钮消失但标题仍可见，
-// 用户仍能看出「这是什么框」——隐藏三钮后可发现性靠标题 + 底部大按钮补上。
+// 弹窗整条 WM 标题栏去掉（含最小化/最大化/关闭三钮）。
+// 为什么不是只剥按钮：GNOME/mutter 实测不读 Motif 的 Min/Max 按钮位，
+// Qt::Tool 工具窗类型也照样给钮（2026-12-04 用户桌面实证）；mutter 只认
+// "整条装饰要不要"。按钮的载体就是标题栏，去掉载体才有确定性。
+// 可发现性改由框内内容自证（确认框本身有大标题，表单框字段自解释）。
 void applyTouchWindowHints(QDialog *dlg)
 {
     Qt::WindowFlags f = dlg->windowFlags();
-    f |= Qt::CustomizeWindowHint | Qt::WindowTitleHint;
+    f |= Qt::CustomizeWindowHint | Qt::FramelessWindowHint;
     f &= ~(Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint
            | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint
            | Qt::WindowContextHelpButtonHint);
@@ -517,8 +520,16 @@ void applyTouchDialogSize(QDialog *dlg)
     QSize want(avail.width() * 88 / 100, avail.height() * 88 / 100);
     want = want.boundedTo(QSize(1600, 1000)).expandedTo(QSize(1000, 660));
     dlg->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);   // 解开 initDialog 的 setFixedSize
-    const QSize target = dlg->size().expandedTo(want).boundedTo(avail.size());
+    // 高度上限要给 WM 标题栏留位：策略按"客户区 == 窗口框"居中，标题栏（实测 30~40px）
+    // 会把底部再顶出屏幕一截——弹窗的「确定/取消」正是被这样截掉的。
+    static const int kTitleBarReserve = 50;
+    const QSize cap(avail.width(), qMax(200, avail.height() - kTitleBarReserve));
+    const QSize target = dlg->size().expandedTo(want).boundedTo(cap);
     dlg->resize(target);
+    // 锁死在预设大尺寸：mutter 一类 WM 不看 Motif 按钮 hints，"可缩放"就会给出
+    // 最小化/最大化钮；固定尺寸窗口在这些 WM 上三钮全消，与 applyTouchWindowHints
+    // 的 flags 剥离双保险。触屏口径本就不靠拖窗改尺寸。
+    dlg->setFixedSize(target);
     dlg->move(avail.topLeft() + QPoint((avail.width() - target.width()) / 2,
                                        (avail.height() - target.height()) / 2));
 }
@@ -725,6 +736,11 @@ void QtHelper::installTouchDialogPolicy()
     if (installed) return;
     installed = true;
     qApp->installEventFilter(new TouchDialogPolicyFilter(qApp));
+}
+
+void QtHelper::markTouchDialogCompact(QDialog *dlg)
+{
+    dlg->setProperty(kDlgCompact, true);
 }
 
 // ============================================================================

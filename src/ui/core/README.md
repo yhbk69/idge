@@ -89,11 +89,11 @@
 
 | 结论 | 落地方式 |
 |---|---|
-| 弹窗都在非监控界面 | 按触发屏 `availableGeometry()` 的 88% 预设尺寸并居中；`QMessageBox` 与 `askConfirm` 保持紧凑。`initDialog()` 的 `setFixedSize` 会被解开 |
-| 隐藏右上三钮 | `Qt::CustomizeWindowHint \| Qt::WindowTitleHint`，并清掉 Min/Max/Close/SystemMenu/ContextHelp hint；仍保留标题栏→可发现性不丢 |
+| 弹窗都在非监控界面 | 按触发屏 `availableGeometry()` 的 88% 预设尺寸并居中，高度上限另扣 50px 标题栏预留（居中只按客户区算，WM 标题栏会把底部顶出屏），随后 `setFixedSize` 锁死（触屏不靠拖窗改尺寸）；`QMessageBox` 与 `askConfirm` 保持紧凑。`initDialog()` 的小尺寸 `setFixedSize` 先解开再按新尺寸锁。信息类小框（自带滚动区兜行数）用 `QtHelper::markTouchDialogCompact()` 标记后按自己的 `resize` 走 |
+| 隐藏右上三钮 | `Qt::CustomizeWindowHint \| Qt::FramelessWindowHint` 整条 WM 标题栏去掉，并清掉 Min/Max/Close/SystemMenu/ContextHelp hint。实测（2026-12-04，GNOME/mutter）：单剥按钮的 Motif 位与 `Qt::Tool` 都不生效，只认"整条装饰要不要"；关钮此前能掉是 Qt 撤了 WM_DELETE_WINDOW 协议。可发现性由框内内容自证 |
 | 只能通过确认键退出 | 吞掉 Esc；`spontaneous` 的 `QEvent::Close`（WM ×、Alt+F4）一律 `ignore()` 拦下；程序内部 `close()` 放行以保留各 Dialog 的 `closeEvent()` 收尾；不实现点击遮罩关闭。全局 QSS 把弹窗按钮抬到 220×106 |
 | 有未保存修改时关闭一律二次确认 | Show 时把 `textEdited/activated/clicked/valueChanged/textChanged/itemChanged/cellChanged` 接成脏标记；所有「取消/关闭/退出/返回/放弃」按钮先过 `askConfirm()` 大按钮确认框，默认落「取消」。确认动作异步投递，避免事件过滤器里开嵌套模态循环 |
-| 主窗只保留退出登录 | `frmMain::initForm()` 隐藏整个 `widgetMenu`；登录页不再有「退出程序」；`systemExit()` 只记日志。停机由 `main.cpp` 的 SIGTERM/SIGINT 优雅关闭触发 |
+| 主窗退出入口 | `frmMain::initForm()` 隐藏整个 `widgetMenu`（三钮 glyph 太小）；程序级出口是登录页「退出程序」大钮 → `systemExit()` 走 `askConfirm` 确认后 `close()`；登录后的用户出口是顶部导航「退出登录」。SIGTERM/SIGINT 优雅停机仍然有效 |
 
 注意：`QEvent::Polish` 里改 `windowFlags` 不会打断 `exec()`；Show 里只作为兜底，
 且 `setWindowFlags` 会连带 hide，必须显式补一次 `show()`。
