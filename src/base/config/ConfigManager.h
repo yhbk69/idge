@@ -75,12 +75,12 @@ struct VideoModelParam
  *
  * 三个"不指定"的约定：width/height<=0、fps<=0、inputFormat 空——都回落旧口径
  * （摄像头尺寸走全局 smartRecognition.camera_size、帧率 30、输入格式三档协商），
- * 这样老配置一条都不用改也能继续跑。
+ * 缺这些字段的配置按默认约定处理。
  */
 struct VideoSourceCfg
 {
     QString id;              ///< 注册表主键，通道靠它引用；空 = 非注册表条目
-    QString type;            ///< camera / file / rtsp / rtmp；空 = 按 url 前缀嗅探（旧口径）
+    QString type;            ///< camera / file / rtsp / rtmp；空 = 按 url 前缀嗅探
     QString url;             ///< 设备节点、本地文件或流地址
     QString note;            ///< 备注（界面下拉显示用）
     QStringList features;    ///< 该流开启的任务 id（见 builtinTaskIds），顺序即槽位顺序
@@ -90,8 +90,8 @@ struct VideoSourceCfg
     QString inputFormat;     ///< 仅 camera：mjpeg / nv12 / yuyv；空 = 三档协商
     bool loop = false;       ///< 仅 file：读到结尾后回到开头继续放
     bool hardwareDecode = true; ///< false = 走软解（不建 rkmpp 设备，帧是 CPU 内存的）
-    int timeoutMs = 0;       ///< <=0 = 打开/探测不设墙上时钟超时（旧行为：只受 stop 打断）
-    int reconnectMs = 0;     ///< <=0 = 断流/打开失败就不再接（旧行为）
+    int timeoutMs = 0;       ///< <=0 = 打开/探测不设墙上时钟超时
+    int reconnectMs = 0;     ///< <=0 = 断流/打开失败后不再重连
 };
 
 /**
@@ -99,7 +99,7 @@ struct VideoSourceCfg
  */
 struct VideoChannelCfg
 {
-    QString source;      ///< 内联视频源（旧口径）：本地文件 / 设备节点 / RTSP
+    QString source;      ///< 内联视频源：本地文件 / 设备节点 / RTSP
     QString sourceId;    ///< 引用 video.sources[] 的 id；非空且命中时**优先于 source**
     QString note;        ///< 通道备注（四宫格 OSD 用）
     bool enabled = true; ///< false = 启动时不打开这一路
@@ -137,7 +137,7 @@ public:
      * @brief 通道实际要打开的地址：**先按 source_id 查注册表，查不到再用内联 source**
      * @return 两者都没有返回空串（界面据此显示"视频待接入"）
      * @note 悬空的 source_id（非空但注册表里没有）**不回退**到内联 source：
-     *       "以为选的是流 A，其实悄悄用了旧地址"比"这一路黑屏 + 一条告警"更难查。
+     *       悬空引用时不使用内联地址，避免误用过期配置。
      */
     QString channelSource(int ch) const;
     void setChannelSource(int ch, const QString &source);
@@ -147,7 +147,7 @@ public:
     void setChannelSourceId(int ch, const QString &id);
 
     /**
-     * @brief 通道里内联写的 source 原值（旧口径那个键），**不做解析**
+     * @brief 通道里内联写的 source 原值，不做解析
      *
      * 只给界面用：设置页要靠它决定下拉里要不要列"内联地址"那一项。
      * "这一路究竟开什么"仍然只有 resolveChannelSource() 一处口径，别拿这个值去开流。
@@ -160,7 +160,7 @@ public:
      * 三层兜底：① source_id 命中注册表 → 那条目；② 否则内联 source 非空 → 合成一条
      * （type 按 url 前缀嗅探，其余字段取默认，等价于改动前的行为）；③ 都空 → 返回空 cfg。
      * 所有"这路要开什么"的消费者（解码、界面、将来的 /api/streams）都走这里，
-     * 不要在别处再拼一遍 if-else。
+     * 解析逻辑集中在本函数。
      */
     VideoSourceCfg resolveChannelSource(int ch) const;
 
@@ -241,7 +241,7 @@ public:
     // ========== 通道有效槽位（流功能 → 任务 → 模型 的单一解析点） ==========
     /// 某通道最终要建的槽位：modelId + 该槽位报警类别。
     /// 注册表流：取该流的 features 逐个展开成任务模型，同模型去重、报警类别取并集；
-    /// 内联通道（无 source_id）：仍用 channels[].models（兼容旧配置）。
+    /// 内联通道（无 source_id）：使用 channels[].models。
     struct ChannelSlotPlan {
         QString modelId;          ///< 模型库目录名
         QStringList alarmClasses; ///< 该槽位的报警类别（并集），空 = 只画框/只供规则
@@ -343,7 +343,7 @@ public:
     void setNmsThreshold(double val);
 
     // 注：detect.class_num 与 detect.threads 两个键没有任何消费者，
-    // 对应的 getter 已删除——类别数由每个模型的标签决定，
+    // 类别数由每个模型的标签决定，
     // 推理线程数 = 各通道模型数之和（一个模型一个 PpeTask 线程）。
 
     // ========== 电子围栏配置 ==========
@@ -544,7 +544,7 @@ public:
 
     /** @brief 本机当前施工计划 ID（默认空 = 不比对）。非空时 plan.taskId 必须与它相等，
      *         否则按 §6.6 拒绝登录——这是"设备绑定到某个计划"的唯一入口。
-     * @note §6.4 有效期与 §6.5 验签本轮**不做**（2026-11-04 裁定），所以没有对应开关。 */
+     * @note 当前只比对本机计划，没有有效期与验签开关。 */
     QString qrLoginExpectedTaskId() const;
 
     // ========== pad_http 配置（Pad 接口 v1 的 HTTP `/api/` 面，本机是服务端）==========
@@ -602,7 +602,7 @@ public:
      * @param alarmType 报警类型（如 "detection" / "fence_in" / "fence_out"）
      * @return 配置的等级；未配置的类型兜底 3，并夹到 [1,4]
      * @note 等级由服务端下发到 config.json 的 alarm.levels，所有报警都从这里取，
-     *       代码里不再硬编码。
+     *       等级由服务端下发。
      */
     int alarmLevel(const QString &alarmType) const;
 
@@ -648,7 +648,7 @@ public:
      * 键缺省或为空时实探测摄像头节点：优先支持 MJPEG 的（USB UVC 摄像头），
      * 一个都没有再退取支持 NV12/YUYV 的（RK3588 的 CSI 摄像头经 rkisp_mainpath
      * 出流、不提供 MJPEG，本板落在 /dev/video22）；探测不到才退回 /dev/video0——
-     * 节点号会随插拔/接线/内核变化漂移，所以不再写死曾经板端使用的 /dev/video41。
+     * 节点号会随插拔、接线与内核版本变化，因此运行时探测。
      * 注意本键与国标推流各自的取流地址互不协调，同一设备被两处同时打开会失败。
      */
     QString smartRecognitionCamera() const;
@@ -694,7 +694,7 @@ private:
      * 迁移结果：非空槽归并成 video.models 参数表（同库多槽报警类不同则取非空者并打日志），
      * video.channel1..4 + video.notes 变成 4 个 channels 条目，模型列表**广播到每个通道**
      * （V1 本就是四路共用一套，等价），geofence.alarmClasses 折叠成单值 alarmClass，
-     * 旧键（model/cascade/alarm/video.channelN/video.notes）整段删除。
+     * V1 键（model/cascade/alarm/video.channelN/video.notes）迁移后删除。
      * @return true=root_ 有改动（调用方负责 saveUnsafe 落盘）
      * @note 内部只做纯字符串换算，**不得**回调 ModelRegistry（它会回头取本类锁 → 死锁）。
      */

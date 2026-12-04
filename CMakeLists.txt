@@ -567,6 +567,9 @@ add_executable(test_equipment
     src/ai/recognition/in_process_face_recognizer.cpp
     src/ai/model_repo/model_registry.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(test_equipment
@@ -603,6 +606,9 @@ add_executable(test_rollcall
     src/ai/recognition/face_recognizer.cpp
     src/ai/recognition/in_process_face_recognizer.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(test_rollcall
@@ -764,6 +770,9 @@ add_executable(test_pad_ws_server
     src/biz/db/detection_dao.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_include_directories(test_pad_ws_server PRIVATE
@@ -848,6 +857,9 @@ add_executable(test_pad_http_api
     src/biz/db/detection_dao.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
     src/base/sysinfo/device_stats.cpp
     src/ai/model_repo/model_registry.cpp
     # pad_http_api.cpp 现在引用 RtspLiveService（§6.1 liveUrl 优先指带框 RTSP 直播源），
@@ -968,6 +980,9 @@ add_executable(test_alarm_track
     src/biz/db/detection_dao.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_include_directories(test_alarm_track PRIVATE
@@ -1030,6 +1045,9 @@ add_executable(test_fence_merge
     src/biz/db/database_manager.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(test_fence_merge
@@ -1064,6 +1082,9 @@ add_executable(test_fence_canvas
     src/biz/db/database_manager.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(test_fence_canvas
@@ -1131,6 +1152,9 @@ target_link_libraries(ws_sink
 add_executable(test_video_sources
     tests/test_video_sources.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(test_video_sources
@@ -1149,6 +1173,9 @@ target_link_libraries(test_video_sources
 add_executable(test_gb28181_source_ref
     tests/test_gb28181_source_ref.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
     src/biz/sip/gb28181_config.cpp
 )
 
@@ -1174,6 +1201,9 @@ add_executable(test_channel_reload
     src/ai/task/base_task.cpp
     src/ai/model_repo/model_registry.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
     src/base/buffer/dma_alloc.cpp
     src/base/buffer/DmaFrameBuffer.cpp
     src/biz/alarm/alarm_manager.cpp
@@ -1269,6 +1299,9 @@ add_executable(test_stream_params
     src/ai/task/base_task.cpp
     src/ai/model_repo/model_registry.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
     src/base/buffer/dma_alloc.cpp
     src/base/buffer/DmaFrameBuffer.cpp
     src/biz/alarm/alarm_manager.cpp
@@ -1384,6 +1417,9 @@ add_executable(geofence_shots
     src/biz/db/database_manager.cpp
     src/biz/session/construction_session.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(geofence_shots
@@ -1409,6 +1445,9 @@ add_executable(stream_editor_shot
     src/ui/core/theme.cpp
     src/ui/core/qthelper.cpp
     src/base/config/ConfigManager.cpp
+    src/base/config/ConfigManager_video.cpp
+    src/base/config/ConfigManager_rules.cpp
+    src/base/config/ConfigManager_services.cpp
 )
 
 target_link_libraries(stream_editor_shot
