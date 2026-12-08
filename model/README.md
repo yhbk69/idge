@@ -74,7 +74,7 @@ model/
 | 目录 | 用途 | 对应 plan | 状态 |
 |------|------|----------|------|
 | `library/yolo11n-cigarette/` | 吸烟（手持烟支）检测 | 方向2 - 行为分析 / P0-3 场景⑤ | **已入库**（2026-10-28 转好 rknn），差 config 挂接：`alarm_class=cigarette` + 加进通道 |
-| `library/yolo11n-ladder/` | 梯子检测（登高守护触发源） | 登高守护实现方案（docs/ladderguard/） | **已入库**（2026-11-10）；与人类模型同挂一路即激活守护（`src/biz/ladderguard`），报警类型 `ladder_no_spotter` |
+| `library/yolo11n-ladder/` | 梯子检测（登高守护触发源） | 登高守护设计：`plan/task-features.md` §7.4；引擎口径：`src/business/guards/README.md` | **已入库**（2026-11-10）；与人类模型同挂一路即激活守护（`src/business/guards/`），报警类型 `ladder_no_spotter` |
 | `library/yolo11n-behavior/` | 行为分析（打电话） | 方向2 - 行为分析 | 待模型选型（吸烟已单独立项；登高守护不等行为模型，已用 ladder+人模型规则引擎落地） |
 | `library/yolo11n-fire/` | 明火/烟雾检测 | 方向5 - 增强AI | **已入库**（2026-11-10，fire/smoke 两类，2026-11-12 更新权重）；盘点链路按 id 含 "fire" 自动探测，入库即生效 |
 | `library/yolo11n-tools/` | 工器具检测（24 类） | P1-6 工器具清点 | **已入库**（2026-11-11）；盘点链路按 id 含 "tools" 自动探测，入库即生效；也可挂视频级联只画框 |
@@ -161,10 +161,10 @@ python3 convert.py yolo11n.onnx rk3588 i8 ../model/library/yolo11n-ppe/model.rkn
   各库目录 `meta.json` 记转出 rknn 的 sha256、version 与转换/校准说明。二进制不进 git，
   换版/回滚是否对得上全靠这两处；新增或重转模型必须同步改这两处再提交。
 - **两代并存的挂载约束**（2026-11-30 yolo11s 入库后生效）：同一通道**不要并列**挂 `yolo11n-X` 与
-  `yolo11s-X`。报警节流键是 `channel:slot:cls_id`（`src/biz/alarm/alarm_manager.cpp:376`），
+  `yolo11s-X`。报警节流键是 `channel:slot:cls_id`（`src/business/alarm/alarm_manager.cpp:376`），
   一次真实事件会落两条报警、`modelVersion` 各写一份；登高守护的角色缓存按角色不按槽
   （`src/media/reader/ffmpeg_video_decoder.cpp:2698-2731`），两路 ladder 或两路出 person 的模型
-  会互清对方框列表，只剩最后迭代的槽生效。换代次=**替换**通道里的 id，不是追加。
+  会互清对方框列表，只剩最后迭代的槽生效。换代时把通道配置里的旧模型 id 更新为新一代 id。
 - **s 代的代价**：转出的 rknn 约 11.2MB/件（n 代约 4.2MB），NPU 负载更重；盘点固定占核 0/1、
   主检测留核 2，级联挂 s 代后先现场实测一路帧率与 NPU 占用，再决定挂几路。
 - `meta.json` 的 `sha256` 用于导入去重与完整性核对；删除后下次启动重扫会重新生成。

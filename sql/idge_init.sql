@@ -14,13 +14,13 @@ PRAGMA busy_timeout=5000;
 -- ============================================================================
 -- 参考: wvp_safety_alarm 表结构
 --
--- 这份建表与 src/biz/db/database_manager.cpp 的 createTables() **必须同步改**
+-- 这份建表与 src/business/database/database_manager.cpp 的 createTables() **必须同步改**
 -- （两边都是 CREATE TABLE IF NOT EXISTS，老库靠 ensureColumns() 的 ALTER 补列）。
 --
 -- 时间列口径：一律是**定宽本地时间文本** "yyyy-MM-ddTHH:mm:ss"（无时区偏移），
--- 因为所有时间过滤都靠字典序 BETWEEN（判据与实测见 src/biz/db/alarm_dao.cpp 的
+-- 因为所有时间过滤都靠字典序 BETWEEN（判据与实测见 src/business/database/alarm_dao.cpp 的
 -- buildFilterWhere()）；对外要带偏移的 ISO-8601 在出门口补
--- （src/biz/pad/pad_wire.cpp），不动库。
+-- （src/business/pad/pad_wire.cpp），不动库。
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS alarms (
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS alarms (
     alarm_time      TEXT NOT NULL,                     -- 报警**发生**时间，取自推理结果的帧时刻（异常时回落当前墙钟）。定宽无偏移，见上面那段口径
     channel         INTEGER NOT NULL,                  -- 视频通道编号，0-based（0~3）；对外出数是 1-based，UI 列名"通道N"也是 +1
     class_id        INTEGER NOT NULL,                  -- 触发报警的类别在**该槽位模型** labels.txt 里的行号；跨模型不可比，去重限流用的是它不是 class_name
-    class_name      TEXT NOT NULL,                     -- labels.txt 的行内容（英文，如 un_helmet / person / cigarette）。三处靠它：报警判定（槽位的 alarm_class 比对）、抓拍/片段文件名、Pad 出站类型表（src/biz/pad/pad_wire.cpp 的 kTable）
+    class_name      TEXT NOT NULL,                     -- labels.txt 的行内容（英文，如 un_helmet / person / cigarette）。三处靠它：报警判定（槽位的 alarm_class 比对）、抓拍/片段文件名、Pad 出站类型表（src/business/pad/pad_wire.cpp 的 kTable）
     confidence      REAL NOT NULL,                     -- 置信度 0.0~1.0（推理结果 prop）
     image_path      TEXT,                              -- 抓拍图**相对路径** data/alarms/yyyyMMdd/ch{N+1}_{类别}_{HHmmss_zzz}.jpg。入库前就填好（解码线程 deliverAlarms 先写 imagePath 再 storeAndNotify），所以报警一落地就有图可对外。⚠ 老行可能是迁移前的 "alarms/..." 前缀，读取时过 RuntimePaths::resolveStoredPath 重写
     video_path      TEXT,                              -- insert 时**必为空**：片段要"报警后约 2 秒"才由 ClipWriter 写出来，事后 updateVideoPath 回填。存的是 Annex-B 裸流（.h265/.h264）；网页/Pad 要播的同名 .mp4 副本不入库（入库会让本地详情框找不到那段视频）
@@ -48,12 +48,12 @@ CREATE TABLE IF NOT EXISTS alarms (
     worker_name     TEXT,                              -- 施工负责人姓名，扫码登录会话定死后在**产生这一刻**盖上（不等到显示/上行再回查）。报警列表那一列与"按负责人"筛选用它——为这个才单独成列，省掉每行解析 JSON
     construction_info TEXT,                            -- 整份施工信息 JSON（compact 原样；2026-11-04 起是 qr-login 的 person/plan 嵌套形状，历史行仍是扁平 construction_id/worker_name 形状，两代都读得回）。详情框逐键渲染与上行 data["construction"] 都从它出，**加字段不用改表**
     task_id           TEXT                             -- 施工计划 ID ＝ v1 的 taskId（B2 于 2026-11-04 定案：就是扫码载荷里的施工计划 ID（qr-login 起是 plan.taskId，历史行是 construction_id），对外统一叫 taskId）。写库时从会话快照直接落这一列；Pad 的 sync 过滤、列表「按施工计划」筛选、facets 候选值全部走这条**等值**判据。以前是 `instr(construction_info,'"construction_id":"X"')` 的子串匹配，依赖 QJsonDocument::Compact 的序列化形状（键序变了、多了空格、将来换成 pretty 就静默查不到），所以把它升成一等列。老行由启动时一次性回填（database_manager 的 backfillAlarmTaskIds）。⚠ **这一列的不变式是「永不为 NULL」**：没有计划身份的行落空串 `''`。写入侧靠 INSERT 里的 `IFNULL(:task_id, '')` 兜住——Qt 把空 QString 当无值，直接绑就落 NULL，而关机时 RAM 窗口整批回写会把已回填好的行打回 NULL，于是回填每开机重跑一次（实测每次 1000 行）
-    rule            TEXT,                              -- 触发规则中文名（v1 §13.2.1 的 rule），取值与 Pad 出门口同源：src/biz/alarm/alarm_labels.cpp
+    rule            TEXT,                              -- 触发规则中文名（v1 §13.2.1 的 rule），取值与 Pad 出门口同源：src/business/alarm/alarm_labels.cpp
     model_version   TEXT,                              -- 产出该报警的模型版本 `库id@meta.json版本`，例 yolo11n-ppe@2026-10-21
     fence_id        TEXT,                              -- 围栏报警：当时生效的围栏主行 id（NFENCE-*/FENCE-*）；检测报警为空
     fence_version   INTEGER,                           -- 围栏报警：当时生效的围栏版本号（出门口补 "V" 前缀成 v1 的 fenceVersion）
     region_id       TEXT,                              -- 围栏报警：命中区域 regionId（RG-<8hex>）；离岗无单一责任形状，恒空
-    dispose_option_id INTEGER                          -- 处置选项 id（1..4），与 dispose_result 的 label 同源；统计认 id 不认措辞
+    dispose_option_id INTEGER                          -- 处置选项 id（1..4），与 dispose_result 的 label 同源；统计以 id 为准，label 仅作展示
 );
 
 -- 索引
@@ -71,8 +71,8 @@ CREATE INDEX IF NOT EXISTS idx_alarms_task_id ON alarms(task_id);
 -- ============================================================================
 -- Pad 接口 v1 的 HTTP 面三张表
 -- ============================================================================
--- 与 src/biz/db/database_manager.cpp 的 createTables() 同步（老规矩：建表有两份）。
--- 读写方只有 src/biz/pad 与 src/biz/geofence，界面一行都不读。
+-- 与 src/business/database/database_manager.cpp 的 createTables() 同步（老规矩：建表有两份）。
+-- 读写方只有 src/business/pad 与 src/business/geofence，界面一行都不读。
 -- 时间列与 alarms 同一套定宽无偏移文本。
 -- ============================================================================
 
@@ -103,7 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_pad_fences_task ON pad_fences(task_id);
 
 -- §5.2 的"一个围栏由多条版本行组成"。
 CREATE TABLE IF NOT EXISTS pad_fence_versions (
-    fence_id      TEXT NOT NULL,                     -- → pad_fences.fence_id。⚠ 本连接未开 PRAGMA foreign_keys 时级联不生效，删除路径手工逐表兜
+    fence_id      TEXT NOT NULL,                     -- → pad_fences.fence_id。连接级 PRAGMA foreign_keys 已在 database_manager.cpp 逐连接打开，删除路径另有手工逐表清理兜底
     version       INTEGER NOT NULL,                  -- 从 1 起；编辑草稿不变号，复制/新建才 max+1
     status        TEXT NOT NULL,                     -- ACTIVE / DRAFT / DISABLED；同一围栏最多一条 ACTIVE + 一条 DRAFT（写路径判，见 pad_fence_store.cpp）
     name          TEXT NOT NULL,                     -- 围栏名称（Pad 保存时默认取摄像头名）
@@ -117,6 +117,41 @@ CREATE TABLE IF NOT EXISTS pad_fence_versions (
     PRIMARY KEY (fence_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_pad_fence_versions_fence ON pad_fence_versions(fence_id, status);
+
+-- ============================================================================
+-- 本机围栏两张表 (native_fences / native_fence_versions)
+-- ============================================================================
+-- 与 src/business/database/database_manager.cpp 的 createTables() 同步（建表有两份）。
+-- 本机手绘、驱动检测判定的那套围栏，按 taskId + cameraId(=CHn) 组织，多版本留历史；
+-- 读写方是 src/business/geofence/native_fence_store 与 fence_manager。
+-- 与 pad_fences 同构但更简单：每次编辑建一条新 ACTIVE、旧 ACTIVE→DISABLED，
+-- regionId 由本机分配并稳定跟踪到形状级。
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS native_fences (
+    fence_id    TEXT PRIMARY KEY,                    -- NFENCE-<自增号>，永不复用
+    task_id     TEXT NOT NULL,                       -- 登录态=当前施工 taskId；未登录不允许画，历史迁移行是空串
+    camera_id   TEXT NOT NULL,                       -- CH0 / CH1 / CH2 / CH3（=通道号）
+    stream_id   TEXT NOT NULL DEFAULT '',            -- 通道对应流 id（可空）
+    created_at  TEXT NOT NULL,                       -- 围栏建行时刻
+    updated_at  TEXT NOT NULL                        -- 任何一个版本最后一次变更的时刻
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_native_fences_task_camera ON native_fences(task_id, camera_id);
+CREATE INDEX IF NOT EXISTS idx_native_fences_task ON native_fences(task_id);
+
+CREATE TABLE IF NOT EXISTS native_fence_versions (
+    fence_id      TEXT NOT NULL,                     -- → native_fences.fence_id
+    version       INTEGER NOT NULL,                  -- 从 1 起，每次编辑 max+1
+    status        TEXT NOT NULL,                     -- ACTIVE / DISABLED（画完即生效）
+    name          TEXT NOT NULL,                     -- "通道N围栏"
+    regions_json  TEXT NOT NULL,                     -- regions 数组 JSON（regionId 本机生成、形状级稳定）
+    frame_path    TEXT,                              -- 合成画面 PNG 相对路径（可空）
+    applied_at    TEXT,                              -- 生效时刻
+    created_at    TEXT NOT NULL,                     -- 版本建行时刻
+    updated_at    TEXT NOT NULL,                     -- 版本最后变更时刻
+    PRIMARY KEY (fence_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_native_fence_versions_fence ON native_fence_versions(fence_id, status);
 
 -- ============================================================================
 -- 检测信息表 (detections)

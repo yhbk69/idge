@@ -531,7 +531,7 @@ public:
     /** @brief 一次 sync_result 的条数上限（默认 500，范围 1~5000） */
     int padServerSyncLimit() const;
 
-    // ========== qr_login 配置（扫码登录的校验档，见 plan/qr-login-edge-v1.md §6）==========
+    // ========== qr_login 配置（扫码登录的校验档，见 docs/protocol/qr-login-edge-v1.md §6）==========
 
     // 上面六个键的 setter（2026-11-05 起有，给调试设置页用）。写内存后由调用方 save()；
     // 端口/sync_limit 在这里就 qBound，避免界面层各自判一次范围。

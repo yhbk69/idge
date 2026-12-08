@@ -205,7 +205,7 @@ MJPEG**，只认 MJPEG 会把这颗物理摄像头整个漏掉）。只出 10-bi
 | --- | --- | --- | --- |
 | `expected_task_id` | string | 空 | **§6.6 计划比对**：非空时二维码的 `plan.taskId` 必须与它相等，否则拒绝登录（`二维码施工计划与当前设备任务不一致`）。空 = 不比对（扫码即换计划，这是当前现场的用法） |
 
-只有这一个键。契约见 `plan/qr-login-edge-v1.md`；**§6.4 有效期与 §6.5 ECDSA 验签本轮不做**
+只有这一个键。契约见 `docs/protocol/qr-login-edge-v1.md`；**§6.4 有效期与 §6.5 ECDSA 验签本轮不做**
 （2026-11-04 裁定），所以没有 `require_signature` / `ecdsa_public_key` 之类的开关——
 `issuedAt/expiresAt/signature*` 仍照原样解析并随会话保存，只是不据此拒绝登录。
 将来补验签时公钥随安装配置下发、**不能放进二维码**（§7）。装配点在

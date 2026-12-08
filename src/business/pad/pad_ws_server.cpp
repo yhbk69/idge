@@ -300,7 +300,7 @@ void PadWsServer::onTextMessage(const QString &text)
 /**
  * @brief 处理 sync_request：按游标 + taskId 从库里补漏，回一条 sync_result
  *
- * 三条实现约束（协议语义见 pad/README.md 与 plan/edge-pad-v1.md §3.7）：
+ * 三条实现约束（协议语义见 pad/README.md 与 docs/protocol/edge-pad-v1.md §3.7）：
  *   - **这条 SQL 是本机唯一按 update_time 取数的路径**，计划过滤下推进 SQL 而不是
  *     取一批再在 C++ 里筛（原因见下面那段注释，报告 §八 P1-2）；
  *   - 游标取的是行内 `max(update_time，空则 alarm_time)`：update_time 是"补漏游标"，

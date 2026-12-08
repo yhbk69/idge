@@ -36,7 +36,7 @@ ZLMediaKit(git hash:e628cba/2023-08-14T00:05:32+08:00, branch:master, build time
 | FLV(RTMP 格式) over HTTP | ⚠️ H.265 实测 0 帧 | 不起 RTMP 服务 |
 | `ENABLE_WEBRTC` | ❌ 未开 | `mk_rtc_server_start` 恒返回 0 并打"未启用webrtc功能" |
 | HTTP API (`/index/api/*`) | ❌ 未编译（库内无 `api.*` 配置键） | 2026-10-29 用 `curl /index/api/...` 复验：**404**，与静态文件不抢路径。报警媒体不靠 `getMediaList` 之类的库接口 |
-| RTP 发流（国标媒体侧） | ✅ `mk_media_start_send_rtp` | 当前 `src/biz/sip` 不调它（`grep mk_ src/biz/sip` 为空），恢复分发或改国标媒体侧时才用得上 |
+| RTP 发流（国标媒体侧） | ✅ `mk_media_start_send_rtp` | 当前 `src/business/sip` 不调它（`grep mk_ src/business/sip` 为空），恢复分发或改国标媒体侧时才用得上 |
 | `mk_rtp_server` | ✅ 但语义是**接收** | 平台侧收流用；设备端信令 ZLM 不管，须自实现 |
 
 ## 静态文件服务的实测语义（2026-10-29，对本机真起的服务 curl 逐条核对）

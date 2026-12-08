@@ -12,7 +12,7 @@
 
 > 登高守护（梯上有人、梯下无人看护）**不等行为模型**：2026-11-10 已用
 > `yolo11n-ladder`（梯框）+ 既有多类模型（人框）的跨槽几何规则引擎落地，
-> 代码在 `src/biz/ladderguard/`，参考材料在 `docs/ladderguard/`，报警类型 `ladder_no_spotter`。
+> 代码在 `src/business/guards/`，规则口径见 `src/business/guards/README.md` 与 `plan/task-features.md` §7.4，报警类型 `ladder_no_spotter`。
 > 本目录继续预留打电话等确需姿态或专用权重的行为。
 
 **参考架构**: MoveNet Lightning 姿态估计 + 行为规则引擎

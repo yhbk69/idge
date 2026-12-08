@@ -19,7 +19,7 @@
 （`3rdparty/*/lib` 与 Qt5 路径），所以直接跑就能找到 rkmpp FFmpeg、librga、RKNN、ZBar。
 装到 `install/rk3588_linux/` 的那份则用 `$ORIGIN/../lib` 相对 RPATH，可整目录搬走。
 
-> **注意**：必须加载 **Mali EGL**（而非 Mesa），否则渲染黑屏。本板靠系统 ldconfig /
+> **注意**：必须加载 **Mali EGL**，否则渲染黑屏。本板靠系统 ldconfig /
 > `/usr/lib/aarch64-linux-gnu/mali/` 生效，`run.sh` 并不处理它——若换了显示栈请自行核对
 > `ldd ./idge | grep -i egl` 落到哪个实现。
 
@@ -84,7 +84,7 @@ $IDGE_WORKSPACE/
 | `smartRecognition` | 智能识别四张卡片（二维码/OCR/点名/盘点）共用的取流地址；键缺省时自动探测摄像头节点（MJPEG 优先，其次 CSI/rkisp 的 NV12、YUYV），探测不到退回 `/dev/video0`。仅 getter，设置页不编辑 |
 | `websocket` | Pad↔Aibox 客户端：`server_url`（空=整条链路不启动，设置页可改）+ 心跳/重连间隔（仅 JSON）。**本机是客户端，这条连接本身不监听端口**；它是旧协议，v1 之后由下面的 `pad_server` 取代（去留待接口方确认） |
 | `pad_server` | **Pad 接口 v1 的入站 WS 服务端**（本机是 WS 服务端，Pad 连进来收报警）。`enabled` **默认 `true`**（2026-11-04 现场定：本机就是给 Pad 连的；显式写 `false` 才关）——这是明文零鉴权的入站口，唯一的门是握手 Origin 白名单。`port` 默认 **8900**（A4 定案：8899 归 `http://<host>:8899/api/`，WS 走 `ws://<host>:8900/`；媒体出站是第三个口 `media_http_port` 8090）；`media_base_url` 空=复用内嵌文件服务的自动地址。调试设置页有「Pad 服务端（WS 入站）」分组（开关/端口/路径/设备 ID/证据地址前缀/同步上限，「保存并应用」= 写配置 + 停服再起服）；握手只放空 Origin 与 `android-app://*`（其余 403，判据 `originAllowed()` 一处）。落点 [src/business/pad/](src/business/pad/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md)。**这一条只推报警，写不进来**——写面是下面那台 |
-| `pad_http` | **Pad 接口 v1 的入站 HTTP `/api/` 面**（v1 §4 报警处置 · §5 围栏 · §6 实时视频 · §7 设备/健康 · §9 媒体地址口径；2026-11-05 落地）。`enabled` **默认 `true`**、`port` 默认 **8899**、`max_body_mb` 26、`expose_stream_credentials` **false**（`liveUrl` 剥掉 `rtsp://user:pass@` 的口令）、`fence_frames` true（`apply` 渲一张合成画面 PNG）、`dispose_options` 空=用内置两条措辞。**明文零鉴权而且可写**：局域网内任何设备都能改报警状态与围栏；这一台**没有** Origin 门（对端不是浏览器，判据没意义），所以"要不要开"是部署决定而不是代码决定。调试设置页有「Pad HTTP 服务端（/api/ 入站）」分组，改完点「保存并应用」= 写配置 + `stop()` + 重装路由 + `start()`（HTTP 用自建 `QTcpServer`，可以重绑；8090 那台不行）。四个写接口都按 §2.5 只认 `requestId` 做幂等，重放返回首次那份响应一字不差。落点 [src/business/pad/](src/business/pad/README.md) 与 [src/business/geofence/](src/business/geofence/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md) |
+| `pad_http` | **Pad 接口 v1 的入站 HTTP `/api/` 面**（v1 §4 报警处置 · §5 围栏 · §6 实时视频 · §7 设备/健康 · §9 媒体地址口径；2026-11-05 落地）。`enabled` **默认 `true`**、`port` 默认 **8899**、`max_body_mb` 26、`expose_stream_credentials` **false**（`liveUrl` 剥掉 `rtsp://user:pass@` 的口令）、`fence_frames` true（`apply` 渲一张合成画面 PNG）、`dispose_options` 空=用内置两条措辞。**明文零鉴权而且可写**：局域网内任何设备都能改报警状态与围栏；这一台**没有** Origin 门（对端是原生 App，Origin 判据在此场景不适用），开不开由部署决定。调试设置页有「Pad HTTP 服务端（/api/ 入站）」分组，改完点「保存并应用」= 写配置 + `stop()` + 重装路由 + `start()`（HTTP 用自建 `QTcpServer`，可以重绑；8090 那台不行）。四个写接口都按 §2.5 只认 `requestId` 做幂等，重放返回首次那份响应一字不差。落点 [src/business/pad/](src/business/pad/README.md) 与 [src/business/geofence/](src/business/geofence/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md) |
 | `alarm_uplink` | 本机报警的**上行推送**（`enabled` **默认 `false`**——往外发数据必须人开）。两段式：报警当刻发 `alarm_info`（文字 + 媒体地址承诺），媒体写稳后再发 `media_begin`。`media_transport` 默认 `url`＝本机起内嵌 http 静态文件服务（**监听 `media_http_port`，默认 8090，明文零鉴权**）只在 JSON 里发地址；`ws_binary`＝字节走 WS 分块帧（已实测，代码保留、非默认）。只能改 JSON，设置页无控件；键表见 [src/base/config/README.md](src/base/config/README.md) |
 
 另有一整段 **`gb28181`** 不经 `ConfigManager`，由 `src/business/sip/gb28181_config.cpp` 直接读文件
@@ -402,17 +402,17 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 
 # 五、目录结构与模块文档索引
 
-**每个源码目录都有 README.md 详述功能、数据流、使用方法与注意事项**，下表为速查索引。
+**绝大多数源码目录都有 README.md 详述功能、数据流、使用方法与注意事项**（个别小目录如 `src/business/onvif/`、待退役的 `src/business/websocket/` 暂未单独成文），下表为速查索引。
 
-### 功能域总览（依赖方向 base ← media ← ai ← biz ← ui）
+### 功能域总览（依赖方向 base ← media ← ai ← business ← ui）
 
 | 域 | 模块 |
 |------|------|
-| `src/base/` 基础设施 | buffer、queue、config、imaging、runtime_paths.h、perf_probe.h |
-| `src/media/` 视频管线 | reader、rga、server(报警上行的内嵌 http 静态文件服务) |
-| `src/ai/` 推理与模型应用 | yolo11、model_repo、recognition、task |
-| `src/business/` 业务域 | alarm、geofence、ladderguard(登高守护规则引擎)、service、db(报警库+业务库)、sip(GB28181)、ws(Pad↔Aibox 客户端 + 报警上行引擎) |
-| `src/ui/` 界面层 | form、widgets(原 src/ui)、core(主题/Qt 助手 + qss 皮肤与资源) |
+| `src/base/` 基础设施 | buffer、queue、config、imaging、system_info、runtime_paths.h、perf_probe.h |
+| `src/media/` 视频管线 | reader(FFmpeg 硬解/硬编环形录像)、server(报警上行的内嵌 http 静态文件服务)、media_runtime/rga_converter.h(RGA 封装) |
+| `src/ai/` 推理与模型应用 | yolo11、task(模型库注册表 + 检测任务)、recognition |
+| `src/business/` 业务域 | alarm、geofence、guards(登高/动火守护规则引擎)、service(点名/盘点)、database(报警库+业务库)、session(扫码登录会话)、sip(GB28181)、pad(Pad 接口 v1 服务端)、websocket(Pad↔Aibox 客户端 + 报警上行引擎，旧协议待退役)、onvif |
+| `src/ui/` 界面层 | mainwindow、pages、dialogs、video、render、widgets、core(主题/Qt 助手 + qss 皮肤与资源)；子目录细节见 [src/ui/README.md](src/ui/README.md) |
 
 ### 模块速查
 
@@ -420,8 +420,12 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 |------|------|------|
 | `src/main.cpp` | 应用入口（EGL 初始化、data/ 旧布局迁移） | — |
 | `src/base/runtime_paths.h` | 运行时数据路径唯一事实源（data/ = **当前工作目录**相对，非源码根） | [README](src/base/README.md) |
-| `src/ui/mainwindow/` | 主窗口与全部页面/对话框（视频、看板、报警、点名、盘点、智能识别、设置） | [README](src/ui/README.md) |
-| `src/ui/widgets/` | EGL/OpenGL ES 零拷贝渲染、视频控件、看板、报警列表 | [README](src/ui/widgets/README.md) |
+| `src/ui/mainwindow/` | 主窗口 `frmMain`：登录门禁、页面装配、报警/设置联动（按职责拆分多文件） | [README](src/ui/README.md) |
+| `src/ui/pages/` | 页面控件：登录页、人员点名、设备盘点、拍照选图等 | [README](src/ui/README.md) |
+| `src/ui/dialogs/` | 独立弹窗：施工详情、销点结果、设备明细/识别、ONVIF 扫描 | [README](src/ui/README.md) |
+| `src/ui/widgets/` | 业务控件与弹窗：报警列表/详情、看板、围栏画布与管理页、视频报警窗口、播放器、抓拍/扫码对话框 | [README](src/ui/widgets/README.md) |
+| `src/ui/render/` | EGL/OpenGL ES 渲染：EGLImage 渲染器、GL 视频控件、DMA-BUF 纹理 | [README](src/ui/README.md) |
+| `src/ui/video/` | 视频窗口 `frmvideowindow` 与解码 | [README](src/ui/README.md) |
 | `src/ui/core/` | 主题/Qt 助手/图标字体/启动钩子 + blacksoft 皮肤与字体、图片、翻译资源 | [README](src/ui/core/README.md) |
 | `src/media/reader/` | FFmpeg 解码线程、硬编环形录像(VideoRecorder/ClipWriter)、摄像头预览解码、SCRFD 人脸检测 | [README](src/media/reader/README.md) |
 | `src/media/` | RGA 硬件加速封装 | [README](src/media/README.md) |
@@ -438,6 +442,8 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 | `src/business/sip/` | GB/T 28181 设备侧：SIP 注册心跳、MANSCDP、PS 复用、RTP 推流 | [README](src/business/sip/README.md) |
 | `src/business/websocket/` | Pad↔Aibox WebSocket 客户端（入站报警 + 心跳重连，预留 get_streams/set_fence）**与本机报警上行**：报文组装、内存队列、水位闸门、ack/退避、媒体读盘泵（`alarm_uplink*`/`media_pump`）。**旧协议**，v1 之后待整块退役（报告冲突 B1） | — |
 | `src/business/pad/` | **Pad 接口 v1 的服务端**（本机是被连的一方），两台：`QWebSocketServer` 收发 `hello_ack`/`pong`/`alarm`/`alarm_update`/`sync_result`/`error`；自建 `QTcpServer` 上的 HTTP `/api/` 面（§4 处置/误报/已读、§5 围栏六路由、§6 流与状态、§7 设备与健康），含 §2.5 的 `requestId` 幂等表；外加 `AlarmRecord`→v1 JSON 的唯一映射层。与 `src/business/websocket/` 方向相反，两套不能并存 | [README](src/business/pad/README.md) |
+| `src/business/session/` | 扫码登录会话：二维码 JSON 解析/校验、会话快照与生命周期（登录门禁的数据层） | [README](src/business/session/README.md) |
+| `src/business/onvif/` | ONVIF 设备查询（摄像头发现/网络参数），暂无单独 README | — |
 | `src/base/config/` | ConfigManager 单例 + data/config.json 解析 | [README](src/base/config/README.md) |
 | `src/base/buffer/` | DMA-BUF 分配与帧缓冲池 | [README](src/base/buffer/README.md) |
 | `src/base/queue/` | 阻塞队列 / 优先级队列 / 最新帧槽 | [README](src/base/queue/README.md) |
@@ -448,7 +454,8 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 | `data/` | 运行时数据（config/idge.db/alarms/backups/roll_call_data，内容不入库） | — |
 | `python/` | 模型转换与验证脚本：`.pt → onnx → rknn`（`pt2rknn.sh`）、ONNX→RKNN（`convert.py`）、推理/mAP 验证（`yolo11.py`） | [README](python/README.md) |
 | `tests/` | 测试程序（test_database 数据库层；test_equipment 设备盘点、test_rollcall 人员点名全链离线自测；test_latest_frame_slot 帧广播槽跳帧/生命周期；test_video_sources 视频流注册表与通道引用解析；test_stream_params 流参数板端实测；test_gb28181_source_ref 国标流引用注册表；test_pad_* Pad v1 三连，均随主构建生成） | [README](tests/README.md) |
-| `docs/` | 技术知识库 | [README](docs/README.md) |
+| `docs/protocol/` | 对外接口契约：Pad ↔ 边缘设备 v1、扫码登录二维码 v1 | [edge-pad-v1.md](docs/protocol/edge-pad-v1.md)、[qr-login-edge-v1.md](docs/protocol/qr-login-edge-v1.md) |
+| `docs/` | 需求与验收、部署、国标联调 | [requirements.md](docs/requirements.md)、[deployment.md](docs/deployment.md)、[gb28181-integration.md](docs/gb28181-integration.md) |
 | `res/` | Qt 资源（qrc：图片/字体/GL 着色器/音效） | [README](res/README.md) |
 | `sounds/` | 提示音文件 | [README](sounds/README.md) |
 | `3rdparty/` | 第三方库；`nlohmann/`（JSON 单头）、`zbar/`（二维码）与 `ppocrv4/`（OCR demo）的**二进制产物不入库**，新克隆需按其 README 手工还原 | [README](3rdparty/README.md) |
@@ -495,7 +502,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 1. `DmaBufferPool::acquire` 返回裸指针，调用方须在池销毁前回借出；池析构会强制回收未归还项
    并打印警告（悬垂风险仍在，靠约定规避）。`DmaFrameBuffer` 浅拷贝双释放已用 `= delete` 堵死
 2. **JSON 不能加注释**：`QJsonDocument::fromJson` 遇到 `//` 直接返回 null，而解析失败走的是
-   "warning + 全默认值"分支——写注释不是启动报错，而是**静默丢掉整份现场配置**。且 `save()`
+   "warning + 全默认值"分支——写注释的后果是**静默丢掉整份现场配置**，启动本身不报错。且 `save()`
    是整文件重写、按键名字母序输出，任何排版都留不住。要放说明只能用数据键
    （`config_example.json` 里的 `_readme` 字符串数组即可原样往返）
 3. `src/ui/dialogs/photo_selection_dialog.h`、`src/ui/video/video_decoder.*`、
@@ -597,7 +604,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
     改完写配置 + `stop()` + 重装路由/重连信号 + `start()`，已连的 Pad/客户端会被断开后自行重连；
     8090 那台仍然不行（见第 13 条）；
     ④HTTP 写接口全部按 §2.5 只认 `requestId` 幂等，**不比较请求内容**——同一个 UUID 打到另一个
-    `alarmId` 也返回首次那份响应（板端实测过），这是规约要求而不是本机漏判。
+    `alarmId` 也返回首次那份响应（板端实测过），符合规约 §2.5 的要求。
     （落点与口径见 [src/business/pad/README.md](src/business/pad/README.md)）
 
 > 已闭环、不再在此罗列的历史项：解码线程与 `player_widget` 关闭（现 `closeEvent` 两阶段并行停 4 路）、
@@ -605,7 +612,7 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 > 围栏报警改为独立通道级判定 + `geofence.throttleSeconds` 节流（原先传 `bypassThrottle=true` 每帧一条，
 > 40 秒能出三百多条，并把同通道的普通检测报警整个吞掉；后来进一步改成**进入沿触发**，
 > 站着不动不再每 10 秒重复报）、
-> 围栏触发类别改为 `geofence.alarmClass` 单值（V1 的 `alarmClasses` 列表已废弃）、
+> 围栏触发类别是 `geofence.alarmClass` 单值（旧 `alarmClasses` 列表键不再生效）、
 > 围栏的全局 `mode` 一刀切改为**每形状自带角色**（禁区/岗区域可混用；`mode` 只剩迁移时读一次）、
 > 报警类别从槽位属性迁到模型属性、配置里不再出现模型/标签路径（绝对↔相对路径拉锯问题连根消失）、
 > 时间戳量纲注释已统一为 epoch 纳秒、`dma_mutex` 跨 TU 单例、
@@ -615,8 +622,10 @@ Pad↔Aibox 入站：frmMain 构造 → WsClient::start() → QWebSocket 连 web
 
 # 九、文档
 
-- 各模块文档：见上文[目录结构与模块文档索引](#四目录结构与模块文档索引)
-- `docs/knowledge/` 技术知识库（详见 [docs/README.md](docs/README.md)）：AlertGateway 技术总结、Docker 部署、H264 封装图解、NPU 全局调度、RGA 预处理加速、YOLOv8s-RK3588 性能优化、NV12 渲染原理、WebRTC 远程桌面、多媒体硬解记录等
+- 各模块文档：见上文[目录结构与模块文档索引](#五目录结构与模块文档索引)
+- 需求与验收：[docs/requirements.md](docs/requirements.md)（功能/非功能需求、实现状态追溯、未实现项边界）
+- 接口契约（对外交接用，随仓库版本管理）：[Pad ↔ 边缘设备接口 v1](docs/protocol/edge-pad-v1.md)、[扫码登录二维码契约 v1](docs/protocol/qr-login-edge-v1.md)
+- 部署与打包：[docs/deployment.md](docs/deployment.md)；国标联调：[docs/gb28181-integration.md](docs/gb28181-integration.md)
 
 # 十、贡献指南
 

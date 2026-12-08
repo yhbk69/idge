@@ -1,7 +1,7 @@
 // ============================================================================
 // test_construction_qr.cpp — 施工信息解析/校验/会话 + 二维码离线解码自检
 // ----------------------------------------------------------------------------
-// 契约：plan/qr-login-edge-v1.md（2026-11-04），载荷示例 plan/qr-login.json。
+// 契约：docs/protocol/qr-login-edge-v1.md（2026-11-04），载荷示例 plan/qr-login.json。
 // 只链 Qt5::Core + Qt5::Gui + zbar + libcrypto + construction_session.cpp +
 // qr_decoder.cpp：不开摄像头、不碰 GUI 线程、不读 config.json。
 //

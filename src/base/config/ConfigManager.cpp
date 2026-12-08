@@ -508,7 +508,7 @@ bool ConfigManager::migrateAlarmUplinkDefaults()
     return true;
 }
 
-// Pad 接口 v1 的服务端（plan/edge-pad-v1.md §2–§3）。enabled **默认 true**（2026-11-04 现场定：
+// Pad 接口 v1 的服务端（docs/protocol/edge-pad-v1.md §2–§3）。enabled **默认 true**（2026-11-04 现场定：
 // 这台设备的用途就是被 Pad 连，出厂就该能连），所以缺键的老配置也会直接开始监听。
 // 代价说清楚：这是一个明文零鉴权的入站口，局域网里任何设备都能连进来收报警、拿证据地址；
 // 唯一的门是握手时的 Origin 白名单（见 pad_ws_server.cpp 的 originAllowed），
@@ -523,7 +523,7 @@ bool ConfigManager::migratePadServerDefaults()
     return true;
 }
 
-// Pad 接口 v1 的 HTTP `/api/` 面（plan/edge-pad-v1.md §4~§7、§9）。
+// Pad 接口 v1 的 HTTP `/api/` 面（docs/protocol/edge-pad-v1.md §4~§7、§9）。
 // enabled 默认 **true** 与 pad_server 同一条判断：这台设备的用途就是被 Pad 连。
 // 代价必须说清：这是**写**面——局域网内任何设备都能改报警状态（处置/误报/已读）
 // 与围栏（建/改/下发/停用）。规约 §2.3 认了"默认不做 Token 鉴权"，本机照做，
