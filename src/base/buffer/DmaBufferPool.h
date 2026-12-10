@@ -13,6 +13,8 @@
 #include <iostream>
 #include <vector>
 #include <queue>
+#include <algorithm>
+#include <unordered_set>
 #include <mutex>
 #include <condition_variable>
 #include <memory>
@@ -100,10 +102,12 @@ struct DmaBuffer {
 //   - 支持智能指针管理（tryAcquireSharedPtr），自动归还缓冲区
 //   - 继承 enable_shared_from_this，支持安全的 shared_ptr 回调
 //
-// ⚠【生命周期总警示】本池管理的 DmaBuffer 由池 new、由池 delete：
-//   任何方式取出的裸指针，其有效期都终止于析构。池析构会释放所有
-//   已分配的缓冲区（包括仍在外部借出的），但外部持有的指针会变成悬垂。
-//   最佳实践：先确保所有 acquire 都 release，再销毁池。
+// ⚠【生命周期总警示】一块缓冲在任一时刻只有**一个**持有者负责释放：
+//   - 归还进队列的 → 池负责（析构时 free + delete）；
+//   - 借出未还的 → 借出方负责（shared_ptr 删除器，或裸指针调用方显式 release）；
+//   - 池析构会把借出的块从自己的清单上摘掉，**不会**再 delete 它们。
+//   所以"池亡了还拿着裸指针"仍然是悬垂（元数据没了），但那不再是 double free 的来源；
+//   最佳实践照旧：先确保所有 acquire 都 release（或 shared_ptr 都已出作用域），再销毁池。
 // ============================================================================
 class DmaBufferPool : public std::enable_shared_from_this<DmaBufferPool>{
 public:
@@ -156,24 +160,48 @@ public:
     }
 
     /**
-     * @brief 析构函数 —— 释放所有预分配的 DMA 缓冲区
-     * 作用：遍历所有已分配的缓冲区，释放仍持有的（包括未归还的）
-     * 注意：未归还的缓冲区会被强制释放并打印警告
+     * @brief 析构函数 —— 释放缓冲池**当前持有**的 DMA 缓冲区
+     * @note 审查 §2 高危（2026-12-08）修的就是这里的旧口径：以前析构会连"借出未还"
+     *       的一起 `free_dma_buffer + delete`，而 tryAcquireSharedPtr 的删除器在池亡后
+     *       还会再 `delete returned` 一次——同一个 DmaBuffer 被删两遍，且 dma_buf_free
+     *       跑第二遍时 fd 早已被复用，可能误关别人的描述符。
+     *       现在的所有权规则是**单向交接**：借出去的块，所有权归那个 shared_ptr，
+     *       池不再回收；删除器在池亡时自己 free+delete（见 tryAcquireSharedPtr）。
+     *       因此析构只回收仍在可用队列里的块（那些不可能再被任何人引用），
+     *       并把 closed_ 置位唤醒还在 acquire() 上排队的人。
+     * @note 池亡时仍有 N 块在外面 = 流水线没按"先停线程、再毁池"的顺序收尾。
+     *       这不致命（块会被各自的最后持有者释放），但要让它可见，所以打一条警告。
      */
     ~DmaBufferPool() {
         std::lock_guard<std::mutex> lock(mutex_);
-        // 释放所有已分配的缓冲区（包括仍在外部借出的）
-        for (auto buf : all_buffers_) {
+        closed_ = true;
+        size_t recycled = 0;
+        while (!available_buffers.empty()) {
+            DmaBuffer* buf = available_buffers.front();
+            available_buffers.pop();
             if (buf) {
                 free_dma_buffer(buf);
                 delete buf;
+                all_buffers_.erase(
+                    std::remove(all_buffers_.begin(), all_buffers_.end(), buf),
+                    all_buffers_.end());
+                ++recycled;
             }
         }
-        all_buffers_.clear();
-        // 清空可用队列（缓冲区已释放）
-        while (!available_buffers.empty()) {
-            available_buffers.pop();
+        // 借出未还的块：从 all_buffers_ 摘掉，避免任何人再以为池持有它们
+        for (DmaBuffer* outstanding : borrowed_) {
+            all_buffers_.erase(
+                std::remove(all_buffers_.begin(), all_buffers_.end(), outstanding),
+                all_buffers_.end());
         }
+        if (!borrowed_.empty()) {
+            std::cerr << "[DmaBufferPool] 析构时仍有 " << borrowed_.size()
+                      << " 块缓冲在外部持有，已把所有权交给各自的 shared_ptr 删除器；"
+                      << "请检查解码线程是否在池销毁前停干净" << std::endl;
+        }
+        borrowed_.clear();
+        all_buffers_.clear();
+        cv_.notify_all();   // 唤醒可能卡在 acquire() 上的线程（谓词含 closed_）
     }
 
     // ========================================================================
@@ -181,20 +209,24 @@ public:
     // ========================================================================
     /**
      * @brief 阻塞借出一块缓冲区
-     * @return 池里的 DmaBuffer 裸指针，永不为空（成功才返回）
-     * @note ⚠ 会**无限期**阻塞：等待谓词只有"队列非空"，没有超时也没有"池已关闭"
-     *       出口。三种情况会永久卡住调用线程——capacity 传 0、所有缓冲都被借出且
-     *       无人 release、借出后忘了还。析构也不会 notify_one 唤醒在等的人。
-     *       解码/渲染这类有节拍要求的线程请用 tryAcquireFor() 或 tryAcquireSharedPtr()，
-     *       本仓当前无调用方（走的都是 shared_ptr 版）。
-     * @note 返回的裸指针有效期止于池析构：池销毁会连"借出未还"的一起 delete，
-     *       此处即成悬垂（见类头"生命周期总警示"）。
+     * @return 池里的 DmaBuffer 裸指针；**池已关闭时返回 nullptr**（不再"永不为空"）
+     * @note 仍会长时间阻塞：等待条件是"队列非空"或"池已析构"。capacity 传 0、
+     *       或所有缓冲都被借出且无人 release 时，调用线程会等到有人归还为止。
+     *       这两种"等不到"没有超时，所以解码/渲染这类有节拍要求的线程请用
+     *       tryAcquireFor() 或 tryAcquireSharedPtr()（本仓当前零调用方，走的都是 shared_ptr 版）。
+     * @note 池析构会 notify_all 把这里唤醒并返回 nullptr，不再把调用线程永久挂在池上；
+     *       借出未还的块所有权转给持有者（见 ~DmaBufferPool 与 release 的 closed_ 分支）。
      */
     DmaBuffer* acquire() {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this] { return !available_buffers.empty(); });
+        // 谓词带上 closed_：池已析构时不再无限期挂着调用线程（审查 §2 那条
+        // "析构也不会 notify_one 唤醒在等的人"就是这里）。返回 nullptr 表示
+        // "池已关，拿不到了"，调用方按丢帧处理。
+        cv_.wait(lock, [this] { return closed_ || !available_buffers.empty(); });
+        if (closed_ || available_buffers.empty()) return nullptr;
         auto buf = available_buffers.front();
         available_buffers.pop();
+        borrowed_.insert(buf);
         return buf;
     }
 
@@ -216,9 +248,11 @@ public:
     DmaBuffer* tryAcquireFor(int timeout_ms) {
         std::unique_lock<std::mutex> lock(mutex_);
         if (cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                         [this] { return !available_buffers.empty(); })) {
+                         [this] { return closed_ || !available_buffers.empty(); })
+            && !closed_ && !available_buffers.empty()) {
             auto buf = available_buffers.front();
             available_buffers.pop();
+            borrowed_.insert(buf);
             return buf;
         }
         return nullptr;
@@ -241,13 +275,14 @@ public:
     DmaBuffer* tryAcquire() {
         std::unique_lock<std::mutex> lock(mutex_);
         
-        if (available_buffers.empty())
+        if (closed_ || available_buffers.empty())
         {
-            return nullptr;  // 无可用缓冲区，立即返回
+            return nullptr;  // 无可用缓冲区（或池已关），立即返回
         }
         
         auto buf = available_buffers.front();
         available_buffers.pop();
+        borrowed_.insert(buf);
         return buf;
     }
 
@@ -278,13 +313,14 @@ public:
     std::shared_ptr<DmaBuffer> tryAcquireSharedPtr() {
         std::unique_lock<std::mutex> lock(mutex_);
         
-        if (available_buffers.empty())
+        if (closed_ || available_buffers.empty())
         {
             return nullptr;
         }
         
         auto buf = available_buffers.front();
         available_buffers.pop();
+        borrowed_.insert(buf);   // 借出登记：release 的幂等判据、析构的所有权交接都看这个集合
         // 创建 weak_ptr 用于回调时安全访问缓冲池
         std::weak_ptr<DmaBufferPool> weak_pool = shared_from_this();
         // 使用自定义删除器：当 shared_ptr 析构时自动归还缓冲区
@@ -293,7 +329,12 @@ public:
                 if(auto pool = weak_pool.lock()) {
                     pool->release(returned);  // 缓冲池仍存活，归还缓冲区
                 }else {
-                    delete returned;          // 缓冲池已销毁，直接释放内存
+                    // 池已析构：按新口径它**没有**回收这一块（见 ~DmaBufferPool），
+                    // 所有权在这里落地——释放 DMA 内存与 RGA 句柄后再 delete。
+                    // 旧写法只有 `delete returned`：既漏了 dma_buf_free（fd/mapping 泄漏），
+                    // 又与池析构的 delete 撞成 double free，两条都是审查 §2 那条高危。
+                    DmaBufferPool::free_dma_buffer(returned);
+                    delete returned;
                 }
             });
         return std::move(shared_buf);
@@ -308,18 +349,35 @@ public:
     /**
      * @brief 归还一块缓冲区并唤醒一个等待者
      * @param buf 必须是**本池 acquire 出来的同一个指针**；传 nullptr 静默返回（不报错）
-     * @note ⚠ 不幂等也不校验归属：同一块 buf 被 release 两次，可用队列里就会同时
-     *       存在两个指向同一物理缓冲的项，随后两个借出者会同时往同一段 DMA 内存写
-     *       （画面撕裂，且没有任何断言会响）。也不检查 buf 是否属于本池——
-     *       传进别的池的指针会直接把它接进本池队列。
+     * @note 幂等且校验归属（审查 §2 里"不幂等"那条已修）：只有登记在借出清单里的块
+     *       才会被接回队列。同一块 release 两次、或把别的池的指针传进来，都会打一条
+     *       stderr 警告并**直接忽略**——以前这两种情况都会让可用队列里出现两个指向同一段
+     *       DMA 内存的项，随后两个借出者同时往它写（画面撕裂，且没有任何断言会响）。
+     * @note 池已析构时收到归还：就地释放这块缓冲（不再入队），避免漏一段 DMA 内存。
      * @note 走 tryAcquireSharedPtr() 的调用方**不该**再手工调这里：归还是删除器做的，
-     *       两边都做一次 = 上面那条双归还。
+     *       两边都做第二次就会命中上面那条忽略。
      * @note notify_one 只唤醒一只：多个线程在 acquire() 上排队时，一次归还只放行一个，
      *       这是刻意的（避免一次唤醒把同一块缓冲发给多人）。
      */
     void release(DmaBuffer* buf) {
         if (!buf) return;
         std::lock_guard<std::mutex> lock(mutex_);
+        // 幂等 + 归属校验（审查 §2 里那条"release 不幂等"的在册项，一并修掉）：
+        // 只有**本池登记在借出中**的块才允许进可用队列。同一块 release 两次会让队列
+        // 里出现两个指向同一段 DMA 内存的项，随后两个借出者同时往它写（画面撕裂，
+        // 且没有任何断言会响）；外来指针接进本池同样是静默损坏。
+        if (borrowed_.erase(buf) == 0) {
+            std::cerr << "[DmaBufferPool] release 收到未借出的缓冲（重复归还或不属于本池），已忽略: index="
+                      << buf->index << " fd=" << buf->fd << std::endl;
+            return;
+        }
+        if (closed_) {
+            // 池已析构（裸指针调用方没按"先停线程再毁池"收尾）：这里再进队列也没人回收了，
+            // 就地释放，至少不把这段 DMA 内存漏到进程结束。
+            free_dma_buffer(buf);
+            delete buf;
+            return;
+        }
         available_buffers.push(buf);    // 放回可用队列
         cv_.notify_one();               // 唤醒一个等待 acquire 的线程
     }
@@ -405,8 +463,11 @@ private:
      *   fd/va/size 清零，随后 dma_buf_free(0, &fd=-1, nullptr) 实际是
      *   munmap(nullptr,0)+close(-1) 双双失败静默吞掉——DMA 内存与映射
      *   直到进程退出才被内核回收。reset 只应作为释放完成后的收尾。
+     * 【为什么是 static】tryAcquireSharedPtr 的删除器在**池已经析构**时也要能释放一块
+     *   缓冲（所有权交接，见 ~DmaBufferPool 的 NOTE），而那时没有 this。它只读 buf 自身，
+     *   不需要任何池状态，所以静态化不改变语义。
      */
-    void free_dma_buffer(DmaBuffer* buf) {
+    static void free_dma_buffer(DmaBuffer* buf) {
         if (buf->rga_handle != 0) {
             releasebuffer_handle(buf->rga_handle);  // 释放 RGA 硬件句柄
             buf->rga_handle = 0;
@@ -423,6 +484,9 @@ private:
 
     std::queue<DmaBuffer*> available_buffers;  // 可用缓冲区队列
     std::vector<DmaBuffer*> all_buffers_;      // 所有已分配的缓冲区（用于析构时完整释放）
+    // 当前借出中的块：release() 的幂等与归属判据、析构时的所有权交接都读它
+    std::unordered_set<DmaBuffer*> borrowed_;
+    bool closed_ = false;                     // 池已析构（唤醒 acquire 的等待者）
     std::mutex mutex_;                          // 互斥锁
     std::condition_variable cv_;                // 条件变量（用于阻塞等待）
 };

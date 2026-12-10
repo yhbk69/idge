@@ -12,7 +12,7 @@
 //     而 §5.1 的唯一键正是 (taskId, cameraId)（契约 7，本机第一版就是这么写的）；
 //   · 处置照片落盘的路径**不能**用 multipart 的 filename（契约 13 给的是 ../../etc/passwd）。
 //
-// 覆盖二十一条契约：
+// 覆盖二十五条契约：
 //   1) GET /api/health → code 0，capabilities.stream.startStop=false、fence.maxRegions=8
 //   2) GET /api/device/status → snake_case、四个 cameras、device_id 非空
 //   3) GET /api/streams 缺 taskId → 400/2001
@@ -36,6 +36,11 @@
 //  20) keep-alive：同一条连接连发三个请求都能各自收到完整响应
 //  21) 处置成功后紧接着模拟"关机整批回写"，状态必须还是 disposed
 //     （内存窗口那份副本漏改的话，处置会在第二天早上神秘复原）
+//  22) 溯源六列要能整圈活过"落库→回读→回写→再回读"（见下面契约22 那段注释）
+//  23) save-draft 遇到"有主行、零版本行"的孤儿必须先回收再新建（不能永久 2006）
+//  24) 已处置的行点「已确认」/「误报」必须失败，且内存副本不被拽回非终态、
+//     关机回写后处置三列仍完整（终态守卫收回 DAO，Manager 见 Rejected 不动内存）
+//  25) HTTP 会话数超过 maxSessions 的新连接必须被拒并计数，已登记的会话照常服务
 //
 // 仓库根运行：./build/build_rk3588_linux/test_pad_http_api，rc 0=PASS 1=FAIL
 // ============================================================================
@@ -47,6 +52,7 @@
 #include "alarm_manager.h"
 #include "database_manager.h"
 #include "native_fence_store.h"
+#include "pad_fence_store.h"
 #include "pad_http_server.h"
 #include "pad_request_cache.h"
 
@@ -62,6 +68,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QList>
 #include <QPointF>
 #include <QTcpSocket>
@@ -970,6 +979,176 @@ int main(int argc, char *argv[])
                   && again.regionId == stamped.regionId,
               qPrintable(QStringLiteral("契约22：整批回写之后溯源列被抹平了（rule=「%1」 fenceVersion=%2）")
                              .arg(again.rule).arg(again.fenceVersion)));
+    }
+
+    // ========== 契约23：无版本行的孤儿主行要能被回收，而不是永久 2006 ==========
+    // 钉的是 2026-12-08 审查 §1 那条高危：老实现的 save-draft 新建分支是两条独立的
+    // 自动提交语句（先 INSERT pad_fences，再 INSERT pad_fence_versions），第二条失败就
+    // 留下"有主行、零版本行"的孤儿。它的后果不是报错而是静默：FenceManager 见到 Pad
+    // 占位就 fences_.remove(ch) 压掉本机手绘围栏，又取不到 ACTIVE 直接 continue，
+    // 于是该通道既没 Pad 围栏也没本机围栏——永久零判定；而 Pad 重试恒 2006 无法自救。
+    {
+        const QString orphanTask = QStringLiteral("ORPHAN-T1");
+        const QString orphanCamera = QStringLiteral("CH9");
+        {
+            QSqlDatabase db = DatabaseManager::instance().database();
+            check(db.isOpen(), "契约23 前置：库要开着");
+            QSqlQuery seed(db);
+            seed.prepare(QStringLiteral(
+                "INSERT INTO pad_fences "
+                "(fence_id, task_id, camera_id, stream_id, created_at, updated_at) "
+                "VALUES ('FENCE-900', :task, :camera, :camera, "
+                "        '2026-12-08T00:00:00', '2026-12-08T00:00:00')"));
+            seed.bindValue(QStringLiteral(":task"), orphanTask);
+            seed.bindValue(QStringLiteral(":camera"), orphanCamera);
+            check(seed.exec(), qPrintable(QStringLiteral("契约23 前置：造不出孤儿主行（%1）")
+                                              .arg(seed.lastError().text())));
+        }
+
+        geofence::PadFenceStore store;
+        geofence::PadFenceStore::DraftInput input;
+        input.taskId = orphanTask;
+        input.cameraId = orphanCamera;
+        input.streamId = orphanCamera;
+        input.name = QStringLiteral("孤儿回收用例");
+        QString reclaimedId;
+        int reclaimedVersion = 0;
+        QString detail;
+        const auto outcome = store.saveDraft(input, &reclaimedId, &reclaimedVersion, &detail);
+        check(outcome == geofence::PadFenceStore::DraftOutcome::Created,
+              qPrintable(QStringLiteral("契约23：孤儿主行必须先回收再新建，不能回 2006（实得 %1，detail=%2）")
+                             .arg(static_cast<int>(outcome)).arg(detail)));
+        check(reclaimedVersion == 1 && !reclaimedId.isEmpty()
+                  && reclaimedId != QStringLiteral("FENCE-900"),
+              qPrintable(QStringLiteral("契约23：回收后建出来的是带 v1 草稿的新围栏（%1 / v%2）")
+                             .arg(reclaimedId).arg(reclaimedVersion)));
+
+        {
+            QSqlDatabase db = DatabaseManager::instance().database();
+            QSqlQuery left(db);
+            left.prepare(QStringLiteral("SELECT COUNT(*) FROM pad_fences WHERE fence_id = 'FENCE-900'"));
+            check(left.exec() && left.next() && left.value(0).toInt() == 0,
+                  "契约23：孤儿主行已被删掉");
+            QSqlQuery rows(db);
+            rows.prepare(QStringLiteral(
+                "SELECT COUNT(*) FROM pad_fence_versions WHERE fence_id = :id"));
+            rows.bindValue(QStringLiteral(":id"), reclaimedId);
+            check(rows.exec() && rows.next() && rows.value(0).toInt() == 1,
+                  "契约23：新围栏带且只带一条版本行（主行+版本必须一起成）");
+        }
+
+        // 回收之后围栏是完整的：同 (taskId,cameraId) 再新建必须回 2004（已有草稿），
+        // 而不是回到 2006 那条死路。
+        const auto again = store.saveDraft(input, nullptr, nullptr, &detail);
+        check(again == geofence::PadFenceStore::DraftOutcome::DraftAlreadyExists,
+              qPrintable(QStringLiteral("契约23：回收后重复新建应回 2004（实得 %1）")
+                             .arg(static_cast<int>(again))));
+    }
+
+    // ========== 契约24：终态行不许被「已确认 / 误报」拽回来（含关机回写）==========
+    // 契约21 钉的是"处置只改库不改内存"，方向相反的那个洞在这里：内存副本一旦把
+    // disposed 改回 rectified/false_alarm，关机 syncToDatabase() 的 INSERT OR REPLACE
+    // 就把 Pad 刚写进去的处置人/时间/照片整行盖掉——等于伪造一次没发生过的处置。
+    // 修法是两处：DAO 的 UPDATE 带终态守卫并回三态，Manager 见 Rejected 就不动内存。
+    {
+        const QString id = QStringLiteral("ee00000000000000000000000000005");
+        AlarmManager::instance().storeAndNotify(
+            QVector<AlarmRecord>{makeAlarm(id, QStringLiteral("SMOKE-T1"))});
+        bool landed = false;
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            AlarmDAO probe;
+            if (probe.queryById(id).id == id) {
+                landed = true;
+                break;
+            }
+            QThread::msleep(5);
+        }
+        check(landed, "契约24 前置：报警要已经落进库里");
+
+        QString disposeError;
+        const bool disposed = AlarmManager::instance().disposeAlarmById(
+            id, QStringLiteral("已停止作业"), QStringLiteral("补充"),
+            QStringLiteral("05-0202"), QStringLiteral("李四"), QStringLiteral("[]"),
+            QString(), 0, &disposeError);
+        check(disposed, qPrintable(QStringLiteral("契约24 前置：处置要成功（%1）")
+                                       .arg(disposeError)));
+
+        check(!AlarmManager::instance().acknowledgeAlarmById(id),
+              "契约24：已处置的行点「已确认」必须返回 false");
+        check(!AlarmManager::instance().markAsFalsePositiveById(id),
+              "契约24：已处置的行点「误报」必须返回 false");
+        // 返回 false 还不够——内存那份也不能被改脏（那才是关机回写的来源）
+        QString windowStatus;
+        const QVector<AlarmRecord> window = AlarmManager::instance().alarms();
+        for (const AlarmRecord &one : window) {
+            if (one.id == id) {
+                windowStatus = one.status;
+                break;
+            }
+        }
+        check(windowStatus != QStringLiteral("rectified")
+                  && windowStatus != QStringLiteral("false_alarm"),
+              qPrintable(QStringLiteral("契约24：内存窗口那份没被拽回非终态（实为 %1）")
+                             .arg(windowStatus)));
+
+        AlarmManager::instance().syncToDatabase();
+        AlarmDAO dao;
+        const AlarmRecord after = dao.queryById(id);
+        check(after.status == QStringLiteral("disposed")
+                  && after.disposeResult == QStringLiteral("已停止作业")
+                  && after.disposePersonId == QStringLiteral("05-0202")
+                  && after.disposeUserName == QStringLiteral("李四"),
+              qPrintable(QStringLiteral("契约24：关机回写之后处置仍完整（status=%1 person=%2）")
+                             .arg(after.status, after.disposePersonId)));
+    }
+
+    // ========== 契约25：HTTP 会话数闸门（无上限 = 局域网内存 DoS）==========
+    // 审查 §2 高危：setMaxPendingConnections(16) 只挡 accept 队列，**已建立**的会话
+    // 原先无限收，而每条会话最多可缓冲 maxBodyBytes（默认 26MB，配置可到 100MB）的正文。
+    // 挂几条不发的慢连接就能把板子推到 OOM，跟着一起没的是检测与落库。
+    // 口径：闸门只拒**新**连接，已登记的会话照常服务。
+    {
+        pad::PadHttpServer::instance().stop();
+        pad::HttpServerConfig capped;
+        capped.port = 18899;
+        capped.deviceId = QStringLiteral("EDGE-TEST");
+        capped.maxSessions = 3;
+        QString capErr;
+        check(pad::PadHttpServer::instance().start(capped, &capErr),
+              qPrintable(QStringLiteral("契约25：限流配置起不来（") + capErr + QStringLiteral("）")));
+
+        QList<QTcpSocket *> hangers;
+        for (int i = 0; i < 6; ++i) {
+            QTcpSocket *slow = new QTcpSocket();
+            slow->connectToHost(QHostAddress::LocalHost, 18899);
+            hangers.append(slow);
+        }
+        // 把 accept + 登记跑完（不发任何请求，正是"挂着不发的慢连接"那一型）
+        for (int i = 0; i < 300; ++i) {
+            QCoreApplication::processEvents();
+        }
+        check(pad::PadHttpServer::instance().clientCount() <= capped.maxSessions,
+              qPrintable(QStringLiteral("契约25：登记的会话数不得超过上限（实为 %1）")
+                             .arg(pad::PadHttpServer::instance().clientCount())));
+        check(pad::PadHttpServer::instance().rejectedSessionCount() >= 1,
+              "契约25：被拒的连接要留计数（否则现场看不出有人在扫端口）");
+
+        // 闸门之外仍是正常服务：health 照样 200
+        HttpResponse alive;
+        check(ask(port, get(QStringLiteral("/api/health")), &alive) && alive.status == 200,
+              "契约25：限流后正常请求仍要能完成");
+
+        qDeleteAll(hangers);
+        hangers.clear();
+        pad::PadHttpServer::instance().stop();
+        QString resetErr;
+        pad::HttpServerConfig back;
+        back.port = 18899;
+        back.deviceId = QStringLiteral("EDGE-TEST");
+        check(pad::PadHttpServer::instance().start(back, &resetErr), "契约25：复位服务端失败");
     }
 
     pad::PadHttpServer::instance().stop();

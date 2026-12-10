@@ -21,9 +21,15 @@ const char *kVhost = "__defaultVhost__";
 const char *kApp = "live";
 
 // mk_media_init_video 的 codec_id：0=H264, 1=H265（见 mk_media.h 注释）
+// 调用方既可能传契约值 "hevc"/"h264"，也可能传 FFmpeg 编码器名
+// "hevc_rkmpp"/"h264_rkmpp"；只按 equals("hevc") 判断会把前者之外的一律
+// 落到 H264，直播轨就会用错 codec。
 int codecIdFor(const QString &codec)
 {
-    return codec.compare(QStringLiteral("hevc"), Qt::CaseInsensitive) == 0 ? 1 : 0;
+    return (codec.contains(QStringLiteral("hevc"), Qt::CaseInsensitive)
+            || codec.contains(QStringLiteral("h265"), Qt::CaseInsensitive))
+               ? 1
+               : 0;
 }
 
 // 全服务共享的 media source 表（streamId -> mk_media 句柄）。

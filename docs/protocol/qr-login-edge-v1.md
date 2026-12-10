@@ -30,7 +30,7 @@
 - 二维码内容不能在生成端做换行美化后破坏 JSON；带换行/缩进的 JSON 可以扫描，接收端解析前应去除首尾空白。
 - 签发方只发**一个计划日期**；如 `days` 发多个值，当前规则只取第一个非空值，多日语义需另行确认。
 - 示例文件：
-  - `tools/mock-aibox/samples/qr/qr-login.json`
+  - `assets/test/qr-login.json`
   - `tools/mock-aibox/samples/qr/qr-login.png`
 
 ---
@@ -310,7 +310,7 @@ plan.totalPersonCount
 
 | 文件 | 说明 |
 |---|---|
-| `tools/mock-aibox/samples/qr/qr-login.json` | 联调码原始 JSON（无签名） |
+| `assets/test/qr-login.json` | 随包联调码原始 JSON（无签名） |
 | `tools/mock-aibox/samples/qr/qr-login.png` | 1000×1000 联调二维码图片 |
 | `tools/mock-aibox/samples/qr/qr-no-roster.json` | 新版时间字段结构样例（旧样例计划） |
 | `app/src/main/res/raw/qr_sample.json` | Pad debug“加载样例会话”使用的同一份联调数据 |

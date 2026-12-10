@@ -30,6 +30,7 @@
 // 旧版布局（散落在根目录）由 migrateLegacy() 在 main() 最前一次性迁移。
 // ============================================================================
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -73,13 +74,37 @@ inline QString rollCallDb(const QString &ws = QString())
     return rollCallDir(ws) + QStringLiteral("/roll_call.db");
 }
 
-// 仓库自带的测试图（设置页「模型测试」的默认输入）。
-// 与上面几个不同：它在 assets/ 下而**不是** data/ 下——assets/、model/、3rdparty/
-// 都由 CMake 在构建目录挂了软链回源码根（实测 build/build_rk3588_linux/assets 存在），
-// 所以这一条是相对路径里少数"两个 cwd 下都指向同一份文件"的；产物类路径不要学它。
-// 文件可能不存在（安装树只搬库不搬 assets），调用方必须自查 exists()
-// —— frmmain.cpp 的模型测试就是先 QFileInfo::exists 再弹警告。
+// 随包分发的测试素材统一放 assets/test/：
+//   - 构建态：CMake 在 build/ 下挂 assets/ 软链回源码根，appDir/assets 命中；
+//   - 安装态：package-linux.sh 把用到的几个文件复制进包根 assets/test/，
+//     appDir/../assets 命中（可执行文件在 <包根>/bin/idge）。
+// 与 data/ 下的运行时产物不同，这两条是"随代码走"的输入文件；调用方仍应自查 exists()。
 inline QString assetsTestImage() { return QStringLiteral("assets/test/test.jpg"); }
+inline QString testLoginPayload() { return QStringLiteral("assets/test/qr-login.json"); }
+
+/**
+ * @brief 测试登录载荷的绝对路径候选，按安装态 → 构建态 → 直接在工作区根启动排序
+ * @return 已 cleanPath + 去重的候选列表；不检查文件是否存在，由调用方逐个尝试
+ *
+ * 不再按 cwd 上溯找 plan/：测试载荷是随包资源，位置由"可执行文件在哪"决定。
+ * 安装态 bin/idge 的上一级就是包根；构建态 appDir 下 CMake 已软链 assets/；
+ * 第三条只兼容手工 cd 到工作区根后直接跑 ./idge 的调试场景。
+ */
+inline QStringList testLoginPayloadCandidates()
+{
+    const QString rel = testLoginPayload();
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList out;
+    auto add = [&out, &rel](const QString &base) {
+        if (!base.isEmpty())
+            out << QDir::cleanPath(base + QLatin1Char('/') + rel);
+    };
+    add(appDir + QStringLiteral("/.."));
+    add(appDir);
+    add(QDir::currentPath());
+    out.removeDuplicates();
+    return out;
+}
 
 // 兼容历史 DB 记录：旧报警截图路径以根目录 "alarms/..." 形式存库，
 // 目录整体迁入 data/ 后旧记录在此重写前缀，新记录直接存 data/ 相对路径

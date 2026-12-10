@@ -87,6 +87,20 @@ public:
             std::cerr << "[YOLO11Model] 模型加载失败: " << modelPath << std::endl;
             throw std::runtime_error("Failed to load model: " + modelPath);
         }
+        // 输出拓扑防线（2026-12-08 审查 §2 高危）：post_process 是按
+        // "3 个 FPN 分支 × (box, score[, score_sum])"写的，索引算到 i*output_per_branch+2，
+        // 而调用方给的数组是 `rknn_output outputs[io_num.n_output]`。于是 e2e/融合 NMS 的
+        // 单输出模型、或只导两层的变种进来时，output_per_branch = n_output/3 会把索引推过
+        // 数组尾（栈上 VLA 越界读），紧接着 stride = model_in_h/grid_h 还可能除零。
+        // 与其让现场表现为"检出恒为 0"或随机段错误，不如在加载时就点名拒绝。
+        // ⚠ 构造函数体里抛出 ⇒ 析构函数不会被调用，必须先自己 release，否则漏 NPU 上下文。
+        const int nOutput = static_cast<int>(app_ctx.io_num.n_output);
+        if (nOutput % 3 != 0 || nOutput / 3 < 2) {
+            std::cerr << "[YOLO11Model] 不支持的输出拓扑 n_output=" << nOutput
+                      << "（要 3 分支且每分支 ≥2 个输出，即 6 或 9）: " << modelPath << std::endl;
+            release_yolo11_model(&app_ctx);
+            throw std::runtime_error("Unsupported YOLO11 output topology: " + modelPath);
+        }
         // 防线（审计 P0-3）：解码按 numClasses 遍历 score 通道，labels/meta 给的数
         // 大于模型输出通道就是越界读 NPU 缓冲。以第一个 score 输出（NCHW 的 dims[1]）
         // 为准夹住；不一致单独告警，便于现场发现"标签文件与权重不匹配"。
@@ -911,6 +925,21 @@ public:
         // default 3 branch
         int dfl_len = app_ctx->output_attrs[0].dims[1] / 4;
         int output_per_branch = app_ctx->io_num.n_output / 3;
+        // 兜底（审查 §2）：正常路径已在构造函数里按拓扑拒绝过（n_output 必须是 6/9），
+        // 这里再判一次是因为 post_process 是 public、也可能被别的调用方直接使——
+        // 越界读 outputs[] 与 stride 除零都不该依赖"上面挡住了"。
+        if (output_per_branch != 2 && output_per_branch != 3)
+        {
+            printf("post_process: n_output=%u 不是 3 分支×(box,score[,sum]) 的形状，放弃解码\n",
+                   app_ctx->io_num.n_output);
+            return -1;
+        }
+        if (dfl_len <= 0)
+        {
+            printf("post_process: box 输出第一维 %d 推不出合法 dfl_len，放弃解码\n",
+                   app_ctx->output_attrs[0].dims[1]);
+            return -1;
+        }
         for (int i = 0; i < 3; i++)
         {
 
@@ -928,6 +957,13 @@ public:
 
             grid_h = app_ctx->output_attrs[box_idx].dims[2];
             grid_w = app_ctx->output_attrs[box_idx].dims[3];
+            if (grid_h <= 0 || grid_w <= 0)
+            {
+                // stride = model_in_h / grid_h 会当场除零；网格尺寸非法时这一分支的
+                // 偏移计算也没有意义，跳过本层而不是崩掉整次推理。
+                printf("post_process: 第 %d 层网格尺寸非法 (%dx%d)，跳过该层\n", i, grid_w, grid_h);
+                continue;
+            }
             stride = model_in_h / grid_h;
 
             if (app_ctx->is_quant)
@@ -1104,6 +1140,15 @@ public:
         dst_img.height = app_ctx->model_height;
         dst_img.format = IMAGE_FORMAT_RGB888;
         dst_img.size = get_image_size(&dst_img);
+        // get_image_size 对不认识的格式返回 0（审查 §2 那条"走到函数尾是 UB"修掉之后的口径）。
+        // 0 尺寸绝不能往下走：convert_image 会拿它当"整幅图"来算偏移，写进 input_mem 的
+        // 实际是 RKNN 分配好的缓冲，长度由模型输入决定——两边一错位就是越界写。
+        if (dst_img.size <= 0)
+        {
+            printf("detect: model input size invalid (%dx%d fmt=%d -> %d)\n",
+                   dst_img.width, dst_img.height, (int)dst_img.format, dst_img.size);
+            return -1;
+        }
         dst_img.fd = app_ctx->input_mems[0]->fd;
         dst_img.virt_addr = (unsigned char *)app_ctx->input_mems[0]->virt_addr;
 

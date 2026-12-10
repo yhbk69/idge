@@ -531,6 +531,48 @@ bool touchFenceUpdated(QSqlDatabase &db, const QString &fenceId, const QString &
     return true;
 }
 
+/// 主行下**真实存在**的版本行数。不能用 `fence.versions.isEmpty()` 代替：
+/// loadVersions 会把状态名认不出来的行跳过（见那里的告警口径），于是"有脏版本行"
+/// 和"一条版本行都没有"在 versions 列表里长得一模一样。而回收孤儿主行是**删数据**
+/// 的动作，必须只认后者。返回 -1 表示查不动，调用方按"不许删"处理。
+int versionRowCount(QSqlDatabase &db, const QString &fenceId)
+{
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT COUNT(*) FROM pad_fence_versions WHERE fence_id = :id"));
+    query.bindValue(QStringLiteral(":id"), fenceId);
+    if (!query.exec() || !query.next()) {
+        qWarning() << "pad_fence_store versionRowCount failed:" << query.lastError().text();
+        return -1;
+    }
+    const int count = query.value(0).toInt();
+    query.finish();
+    return count;
+}
+
+/// 删一条围栏的版本行与主行（只给孤儿主行回收用；调用方负责已经开好事务）
+bool deleteFenceRows(QSqlDatabase &db, const QString &fenceId, QString *detail)
+{
+    QSqlQuery versions(db);
+    versions.prepare(QStringLiteral("DELETE FROM pad_fence_versions WHERE fence_id = :id"));
+    versions.bindValue(QStringLiteral(":id"), fenceId);
+    if (!versions.exec()) {
+        if (detail)
+            *detail = QStringLiteral("DELETE pad_fence_versions: %1").arg(versions.lastError().text());
+        return false;
+    }
+    versions.finish();
+    QSqlQuery main(db);
+    main.prepare(QStringLiteral("DELETE FROM pad_fences WHERE fence_id = :id"));
+    main.bindValue(QStringLiteral(":id"), fenceId);
+    if (!main.exec()) {
+        if (detail)
+            *detail = QStringLiteral("DELETE pad_fences: %1").arg(main.lastError().text());
+        return false;
+    }
+    main.finish();
+    return true;
+}
+
 }  // namespace
 
 PadFenceStore::DraftOutcome PadFenceStore::saveDraft(const DraftInput &input,
@@ -548,11 +590,43 @@ PadFenceStore::DraftOutcome PadFenceStore::saveDraft(const DraftInput &input,
     // ── 分支一：不带 fenceId = 新建 ────────────────────────────────────
     if (input.fenceId.isEmpty()) {
         PadFence existing;
+        bool reclaimOrphan = false;
         if (loadFenceByTaskCamera(input.taskId, input.cameraId, &existing)) {
-            // §5.3：已有草稿 → 2004；已有围栏但没草稿 → 2006（"该摄像头已有围栏，不能重复创建"）
-            return existing.draftVersion() != 0 ? DraftOutcome::DraftAlreadyExists
-                                                : DraftOutcome::CameraMismatch;
+            // 2026-12-08 审查 §1 高危：老实现"主行 INSERT 成功 → 版本行失败就 return"，
+            // 没有回滚，留下一条**没有任何版本行的主行**。它的下游后果不是"报错"
+            // 而是静默：mergePadFencesLocked 见到 Pad 侧占位就 fences_.remove(ch)
+            // 压掉本机手绘围栏，又因取不到 ACTIVE 直接 continue → 该通道既没有 Pad
+            // 围栏也没有本机围栏，永久零判定；Pad 重试恒 2006，对端无法自救。
+            // 所以这里先识别孤儿，回收后再建；版本行确实存在才走 §5.3 的两条拒绝。
+            if (existing.draftVersion() != 0)
+                return DraftOutcome::DraftAlreadyExists;         // 2004
+            const int rows = versionRowCount(db, existing.fenceId);
+            if (rows != 0)
+                return DraftOutcome::CameraMismatch;             // 2006（含 rows<0 的保守分支）
+            reclaimOrphan = true;
+            qWarning() << "pad_fence_store 回收无版本行的孤儿围栏主行:" << existing.fenceId
+                       << existing.taskId << existing.cameraId;
         }
+
+        // 主行 + 首版本必须一起成败：这是本函数唯一的两语句新建路径，
+        // 分步自动提交就是上面那条孤儿的来源。
+        if (!db.transaction()) {
+            if (detail)
+                *detail = QStringLiteral("开事务失败: %1").arg(db.lastError().text());
+            return DraftOutcome::StoreError;
+        }
+        const auto abortDraft = [&db, &detail](const QString &why) {
+            if (detail)
+                *detail = why;
+            if (!db.rollback())
+                qWarning() << "pad_fence_store saveDraft 回滚失败:" << db.lastError().text();
+        };
+
+        if (reclaimOrphan && !deleteFenceRows(db, existing.fenceId, detail)) {
+            abortDraft(detail ? *detail : QStringLiteral("回收孤儿主行失败"));
+            return DraftOutcome::StoreError;
+        }
+
         const QString fenceId = nextFenceId();
         QSqlQuery query(db);
         query.prepare(QStringLiteral(
@@ -567,15 +641,21 @@ PadFenceStore::DraftOutcome PadFenceStore::saveDraft(const DraftInput &input,
             // 唯一索引 (task_id, camera_id) 撞上也会走到这里：那就是并发下另一条先插成功了，
             // 报 2006（已有围栏）比报 3001 更贴近对端该做的事。
             const QString text = query.lastError().text();
-            if (detail)
-                *detail = QStringLiteral("INSERT pad_fences: %1").arg(text);
+            query.finish();
+            abortDraft(QStringLiteral("INSERT pad_fences: %1").arg(text));
             return text.contains(QStringLiteral("UNIQUE"), Qt::CaseInsensitive)
                 ? DraftOutcome::CameraMismatch
                 : DraftOutcome::StoreError;
         }
         query.finish();
-        if (!insertDraftRow(fenceId, 1, input, db, detail))
+        if (!insertDraftRow(fenceId, 1, input, db, detail)) {
+            abortDraft(detail ? *detail : QStringLiteral("INSERT pad_fence_versions 失败"));
             return DraftOutcome::StoreError;
+        }
+        if (!db.commit()) {
+            abortDraft(QStringLiteral("提交失败: %1").arg(db.lastError().text()));
+            return DraftOutcome::StoreError;
+        }
         if (fenceIdOut)
             *fenceIdOut = fenceId;
         if (versionOut)

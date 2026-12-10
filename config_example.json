@@ -377,7 +377,7 @@
     },
     "qr_login": {
         "_readme": [
-            "扫码登录的校验档，契约见 plan/qr-login-edge-v1.md，示例码 plan/qr-login.json。",
+            "扫码登录的校验档，契约见 docs/protocol/qr-login-edge-v1.md，测试登录载荷随包在 assets/test/qr-login.json。",
             "当前实现 §6 的 1–3 步 + §6.6：JSON 形状 / 必填字段 / 时间可推导 / taskId 比对。",
             "§6.4 有效期与 §6.5 ECDSA 验签本轮**不做**（2026-11-04 裁定）：",
             "  issuedAt/expiresAt/signature 仍照原样解析并随会话保存，但不据此拒绝登录。",

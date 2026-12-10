@@ -130,7 +130,11 @@ int main(int argc, char *argv[])
     // 才能被 installTouchDialogPolicy() 统一处理（确认结论⑤）。
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 
-    QApplication a(argc, argv);
+    // Qt 的 AA_* 属性与默认 QSurfaceFormat 都必须在 QApplication 构造前设置。
+    // 放到构造后只会得到 "must be set before QCoreApplication is created" 警告，
+    // 且高分屏缩放、共享 GL 上下文、OpenGL ES 后端可能根本没生效。
+    QtHelper::initMain();
+    QtHelper::initOpenGL(2, true, false);
 
     // ============================================================================
     // 配置 OpenGL ES 格式
@@ -147,12 +151,11 @@ int main(int argc, char *argv[])
     fmt.setOptions(QSurfaceFormat::DebugContext);  // 调试用
     QSurfaceFormat::setDefaultFormat(fmt);
 
+    QApplication a(argc, argv);
+
     // 注册自定义类型（用于 Qt 信号/槽跨线程传递）
     qRegisterMetaType<RenderFrame>("RenderFrame");
 
-    // 初始化 Qt 辅助工具
-    QtHelper::initMain();
-    QtHelper::initOpenGL(2, true, false);
     AppInit::Instance()->start();
 
     // 设置字体和编码

@@ -256,6 +256,11 @@ quint64 PadHttpServer::requestCount() const
     return requestCount_;
 }
 
+quint64 PadHttpServer::rejectedSessionCount() const
+{
+    return rejectedSessions_;
+}
+
 void PadHttpServer::addRoute(const QString &method, const QString &pattern,
                              const HttpHandler &handler)
 {
@@ -290,6 +295,23 @@ void PadHttpServer::onNewConnection()
         QTcpSocket *socket = server_->nextPendingConnection();
         if (!socket)
             break;
+        // 会话数闸门（2026-12-08 审查 §2 高危：内存 DoS）：setMaxPendingConnections(16)
+        // 只管 accept 队列，已建立的连接原先无限收，而每条会话最多可缓冲 maxBodyBytes
+        // （默认 26MB，配置可顶到 100MB）的正文——几十条挂着不发的慢连接就能把板子推到
+        // OOM，倒霉的是检测与落库。v1 现场最多两台 Pad，超出的新连接立刻关掉：
+        // 已连着的 Pad 不受影响，扫端口的一方什么也拿不到。
+        if (cfg_.maxSessions > 0 && sessions_.size() >= cfg_.maxSessions) {
+            ++rejectedSessions_;
+            emit logMessage(QStringLiteral("pad"),
+                            QStringLiteral("HTTP 连接数已达上限 %1，拒掉新连接 %2:%3（累计拒 %4 条）")
+                                .arg(cfg_.maxSessions)
+                                .arg(socket->peerAddress().toString())
+                                .arg(socket->peerPort())
+                                .arg(rejectedSessions_));
+            socket->abort();          // 不走 disconnect 握手，直接断（QAbstractSocket::abort）
+            socket->deleteLater();
+            continue;
+        }
         auto *session = new PadHttpSession(socket, this);
         session->decoderLimits(cfg_.maxHeadBytes, cfg_.maxBodyBytes);
         sessions_.append(session);

@@ -55,6 +55,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSet>
+#include <QStringList>
 #include <QUuid>
 #include <algorithm>   // ingest 里 std::max 兜底坐标倒置的异常框
 #include <chrono>
@@ -734,6 +736,8 @@ void AlarmManager::acknowledgeAll()
 }
 
 // 确认单条报警（标记为已确认）
+// 按下标版现在只做「取下标 → 转交 ById」：状态守卫和顺序（库优先）只有一处实现，
+// 这里再写一遍就是第二个会漏守卫的副本（2026-12-08 审查 §1 同源问题）。
 bool AlarmManager::acknowledgeAlarm(int index)
 {
     QString id;
@@ -742,17 +746,10 @@ bool AlarmManager::acknowledgeAlarm(int index)
         if (index < 0 || index >= static_cast<int>(alarms_.size())) {
             return false;
         }
-        alarms_[index].status = "rectified";
-        alarms_[index].updateTime = QDateTime::currentDateTime().toString(Qt::ISODate);
         id = alarms_[index].id;
     }
-    // 写入数据库
-    if (dbInitialized_ && !id.isEmpty()) {
-        AlarmDAO dao;
-        dao.updateStatus(id, "rectified");
-    }
-    emit statsUpdated();
-    return true;
+    if (id.isEmpty()) return false;
+    return acknowledgeAlarmById(id);
 }
 
 // 清空所有报警
@@ -799,23 +796,33 @@ bool AlarmManager::markAsFalsePositive(int index)
         if (index < 0 || index >= static_cast<int>(alarms_.size())) {
             return false;
         }
-        alarms_[index].status = "false_alarm";
-        alarms_[index].updateTime = QDateTime::currentDateTime().toString(Qt::ISODate);
         id = alarms_[index].id;
     }
-    // 写入数据库
-    if (dbInitialized_ && !id.isEmpty()) {
-        AlarmDAO dao;
-        dao.markFalseAlarm(id);
-    }
-    emit statsUpdated();
-    return true;
+    if (id.isEmpty()) return false;
+    // 转交 ById：三个处置人参数留空 = 该列不动，与旧行为一致
+    return markAsFalsePositiveById(id);
 }
 
 // 确认单条报警（按ID，标记为已确认）- 推荐使用
+// 顺序：库优先（2026-12-08 审查 §1 高危）。DAO 侧的 UPDATE 现在带终态守卫并回三态，
+// 这里按三态决定要不要动内存：
+//   - Written  → 库里改成了，内存副本跟着改；
+//   - NotFound → 库里查不到这条，通常是它还排在 AlarmDbWriter 队列里（内存已有、库未落）。
+//                这种情况以内存为准是对的，否则刚产生的报警点「已确认」会没反应；
+//   - Rejected → 库里已是 disposed/false_alarm。**内存一律不动、信号一律不发**：
+//                内存副本一旦回退成 rectified，关机 syncToDatabase() 的 INSERT OR REPLACE
+//                会把 Pad 落进去的处置人/处置时间/整改照片整行盖掉（伪造一次没发生过的处置）。
 bool AlarmManager::acknowledgeAlarmById(const QString &id)
 {
     if (id.isEmpty()) return false;
+
+    bool dbWritten = false;
+    if (dbInitialized_) {
+        AlarmDAO dao;
+        const AlarmDAO::WriteOutcome outcome = dao.tryUpdateStatus(id, "rectified");
+        if (outcome == AlarmDAO::WriteOutcome::Rejected) return false;
+        dbWritten = (outcome == AlarmDAO::WriteOutcome::Written);
+    }
     bool foundInRam = false;
     {
         QMutexLocker lock(&mutex_);
@@ -829,15 +836,10 @@ bool AlarmManager::acknowledgeAlarmById(const QString &id)
         }
     }
     // 库是权威，所以写库**不以"内存里找得到"为前提**：alarms_ 只留最近 1000 条，
-    // 而报警列表现在能翻到几万条之外的历史行。沿用旧的 `if (found)` 闸门，
+    // 而报警列表现在能翻到几万行之外的历史行。沿用旧的 `if (found)` 闸门，
     // 结果就是点老报警的「已确认」什么都没发生、界面重载后状态照旧 —— 静默失效。
-    bool dbOk = false;
-    if (dbInitialized_) {
-        AlarmDAO dao;
-        dbOk = dao.updateStatus(id, "rectified");
-    }
     emit statsUpdated();
-    const bool changed = foundInRam || dbOk;
+    const bool changed = foundInRam || dbWritten;
     // 报告 P1-1：状态写成功了就发一条带记录的信号，Pad 靠它把那条从 PENDING 换成
     // RECTIFIED。以前只有 statsUpdated，对端拿不到"是哪一条"，只能等下次重连补漏。
     if (changed) {
@@ -879,6 +881,17 @@ bool AlarmManager::markAsFalsePositiveById(const QString &id, const QString &per
                                            const QString &markedAtInternal)
 {
     if (id.isEmpty()) return false;
+    // 与 acknowledgeAlarmById 同一条顺序：库先判，Rejected 就到此为止。
+    // 终态行被内存顶成 false_alarm 之后，关机回写会把 Pad 那次真实处置的记录盖掉，
+    // 这是本函数以前最容易踩的一脚（UI 侧已经靠"终态行不铺按钮"绕开，Pad §4.3 没有那道墙）。
+    bool dbWritten = false;
+    if (dbInitialized_) {
+        AlarmDAO dao;
+        const AlarmDAO::WriteOutcome outcome =
+            dao.tryMarkFalseAlarm(id, QString(), personId, personName, markedAtInternal);
+        if (outcome == AlarmDAO::WriteOutcome::Rejected) return false;
+        dbWritten = (outcome == AlarmDAO::WriteOutcome::Written);
+    }
     bool foundInRam = false;
     {
         QMutexLocker lock(&mutex_);
@@ -897,19 +910,13 @@ bool AlarmManager::markAsFalsePositiveById(const QString &id, const QString &per
         }
     }
     // 与 acknowledgeAlarmById 同理：内存窗口外的历史行也要能标误报。
-    bool dbOk = false;
-    if (dbInitialized_) {
-        AlarmDAO dao;
-        dbOk = dao.markFalseAlarm(id, QString(), personId, personName, markedAtInternal);
-    }
     emit statsUpdated();
-    // changed 的判据沿用改造前那条（内存命中**或**库改成功都算）：
+    // changed 的判据沿用改造前那条（内存命中**或**库里确实改成都算）：
     // 刚产生的报警可能还在 AlarmDbWriter 的队列里，库里查不到但内存里有，
     // 那种情况下判 false 会让本机「误报」按钮按下去没反应。
-    // ⚠ 「库里这条已经是终态所以 UPDATE 了 0 行」在这里仍可能被 foundInRam 顶成 true ——
-    //   那是刻意的（UI 那条路径要照旧能点），而 §4.3 的 409/2003 由 HTTP 路由
-    //   先 queryById 判出来，不依赖这里的返回值。
-    const bool changed = foundInRam || dbOk;
+    // ⚠ 「库里这条已是终态」不再被 foundInRam 顶成 true —— 那正是本次要堵的洞，
+    //   §4.3 的 409/2003 由 HTTP 路由先 queryById 判出，不依赖这里的返回值。
+    const bool changed = foundInRam || dbWritten;
     if (changed) {
         const AlarmRecord snapshot = recordForId(id);
         if (!snapshot.id.isEmpty()) {
@@ -1155,6 +1162,31 @@ void AlarmManager::syncToDatabase()
     } // 解锁后再调用 DAO
 
     AlarmDAO dao;
+
+    // 写前闸门（2026-12-08 审查 §1 高危）：insertAlarms 是 INSERT OR REPLACE——整行覆盖。
+    // 内存窗口只有最近 1000 条，只要其中任何一条的状态比库里旧（典型场景：Pad 已把某条
+    // 处置成 disposed，而这条在内存里还停在 pending/rectified），退出回写就会把处置人、
+    // 处置时间、整改照片一起抹掉，等于伪造一次"没被处置过"。库里已是终态的那些 id
+    // 直接从本批剔除； ack/误报 两条入口现在也已经是"库优先"，这里是第二道保险。
+    QStringList ids;
+    ids.reserve(alarmsCopy.size());
+    for (const AlarmRecord &a : alarmsCopy) ids.append(a.id);
+    const QSet<QString> terminal = dao.terminalStatusIds(ids);
+    if (!terminal.isEmpty()) {
+        QVector<AlarmRecord> kept;
+        kept.reserve(alarmsCopy.size());
+        for (const AlarmRecord &a : alarmsCopy) {
+            if (!terminal.contains(a.id)) kept.append(a);
+        }
+        qInfo() << "AlarmManager: syncToDatabase 跳过" << terminal.size()
+                << "条库里已是终态（disposed/false_alarm）的报警，避免回写盖掉处置记录";
+        alarmsCopy = kept;
+        if (alarmsCopy.isEmpty()) {
+            qInfo() << "AlarmManager: Synced 0 alarms to database";
+            return;
+        }
+    }
+
     int64_t inserted = dao.insertAlarms(alarmsCopy);
     qInfo() << "AlarmManager: Synced" << inserted << "alarms to database";
 }

@@ -50,7 +50,7 @@ int write_image(const char* path, image_buffer_t* image);
  * @param color [in] 目标图像填充颜色（当dst_box无法填满目标时）
  * @return int 
  */
-int convert_image(image_buffer_t* src_image, image_buffer_t* dst_image, image_rect_t* src_box, image_rect_t* dst_box, char color);
+int convert_image(image_buffer_t* src_image, image_buffer_t* dst_image, image_rect_t* src_box, image_rect_t* dst_box, int color);
 
 /**
  * @brief 带LetterBox的图像转换
@@ -63,7 +63,7 @@ int convert_image(image_buffer_t* src_image, image_buffer_t* dst_image, image_re
  * @param color [in] 填充颜色
  * @return int 
  */
-int convert_image_with_letterbox(image_buffer_t* src_image, image_buffer_t* dst_image, letterbox_t* letterbox, char color);
+int convert_image_with_letterbox(image_buffer_t* src_image, image_buffer_t* dst_image, letterbox_t* letterbox, int color);
 
 /**
  * @brief 获取图像数据大小（字节）

@@ -9,7 +9,7 @@
 //   2. 解析并校验二维码文本（fromJson / fromQrText，校验只有这一处）
 //   3. 保存当前登录会话的施工信息（单例 + QReadWriteLock）
 //
-// **契约出处**：docs/protocol/qr-login-edge-v1.md（2026-11-04），示例载荷 plan/qr-login.json。
+// **契约出处**：docs/protocol/qr-login-edge-v1.md（2026-11-04），随包测试载荷 assets/test/qr-login.json。
 // 形状是嵌套的：`person{}` + `plan{}`，顶层另有 issuedAt/expiresAt/signatureAlg/signature。
 // 旧扁平形状（construction_id/worker_name/worker_phone/worker_id/work_content）只作为
 // **历史库的读取兼容**保留：alarms.construction_info 里已经躺着这种 JSON 的行不再改写，

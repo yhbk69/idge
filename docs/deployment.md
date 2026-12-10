@@ -44,7 +44,7 @@ idge-<日期>-<哈希>-rk3588/
 ├── lib/                # 约 203 个库：Qt/OpenCV 及长尾/FFmpeg-rkmpp/rknnrt/mk_api/openssl1.1/libstdc++…
 ├── plugins/            # 9 类 Qt 插件
 ├── model/{face,library,README.md}
-├── assets/test/…
+├── assets/test/{test.jpg,192.mp4,qr-login.json}   # 自检图/默认源/测试登录载荷
 ├── 3rdparty/ppocrv4/{bin,lib,…}
 ├── config_example.json
 └── sql/idge_init.sql

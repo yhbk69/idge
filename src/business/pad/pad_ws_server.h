@@ -55,6 +55,17 @@ struct ServerConfig {
     QString mediaRootDir;         ///< 与 mediaBaseUrl 对应的那棵树（绝对路径）
     int syncLimit = 500;          ///< 一次 sync_result 最多带几条（v1 未定分页，先设上限）
                                   ///  <=0 时实现里按 500 兜底，不填比填 0 安全
+    /// 同时保活的 Pad 连接上限（2026-12-08 审查 §2 高危，与 PadHttpServer::maxSessions 同因）：
+    /// 客户端数量无上限 + 每只 QWebSocket 的入站缓冲无上限（板端 Qt 5.12 没有
+    /// setMaxAllowedIncomingMessageSize，那条守卫是编译期跳过的）= 局域网任意主机
+    /// 都能用几条挂着不发的连接把板子推到 OOM。v1 现场两台 Pad，4 已留冗余。
+    int maxClients = 4;
+    /// 单条入站消息的字符上限，超限即断开该连接。
+    /// ⚠ 5.12 上这是**事后**闸门：Qt 已经把整条消息缓冲进内存了才回调，所以它挡的是
+    ///   "持续刷大帧"和后续解析的放大，挡不住一次性超大帧的瞬时峰值——根治要么升 Qt，
+    ///   要么像 HTTP 侧那样自己解帧（见 pad_http_message.cpp）。v1 入站只有几百字节的
+    ///   JSON，1MB 已经宽松到不影响任何合法对端。
+    int maxIncomingChars = 1024 * 1024;
 };
 
 /**
@@ -97,6 +108,8 @@ public:
 
     bool running() const;      ///< server_ 存在且正在监听（与"有没有 Pad 连着"无关）
     int clientCount() const;   ///< 当前已握手的连接数，仅用于日志与设置页显示
+    /// 因超过 maxClients 被拒的新连接数（日志/自测用；非 0 就说明有人在扫这个口）
+    quint64 rejectedClientCount() const;
     quint16 port() const;      ///< 未监听时返回 0（不是 cfg_.port——让调用方看出"没起来"）
 
     // 手动推送（装配处/自测用；正常路径由 AlarmManager 信号驱动）
@@ -151,6 +164,7 @@ private:
     QList<QWebSocket *> clients_;   ///< 裸指针，所有权在本类：断开即 deleteLater
     ServerConfig cfg_;
     bool alarmsWired_ = false;    ///< 只连一次 AlarmManager，避免 stop/start 后重复投递
+    quint64 rejectedClients_ = 0; ///< 超过 maxClients 被拒的新连接数（日志/自测）
 };
 
 } // namespace pad

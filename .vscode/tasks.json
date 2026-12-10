@@ -1,0 +1,70 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "构建 Release (rk3588)",
+      "type": "shell",
+      "command": "./build-linux.sh -t rk3588 -b Release",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "打包到 /tmp",
+      "type": "shell",
+      "command": "./package-linux.sh -o /tmp",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "安装到本机",
+      "type": "shell",
+      "command": "STAGE=$(ls -td '${workspaceFolder}'/build/package/idge-*-rk3588 2>/dev/null | head -n 1); if [ -z \"$STAGE\" ]; then echo '未找到打包目录，请先运行【打包到 /tmp】任务' >&2; exit 1; fi; cd \"$STAGE\" && ./install.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "打包并安装到本机",
+      "type": "shell",
+      "command": "./package-and-install.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "运行本机安装版",
+      "type": "shell",
+      "command": "$HOME/idge/current/run.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    }
+  ]
+}

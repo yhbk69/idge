@@ -93,7 +93,7 @@ C++ 测试源码目录。含二十三个测试程序与一个人工联调工具�
   `roleFromString` 对缺键/空串/垃圾一律回落 `forbidden`（迁移的安全失效方向）。
   只链 `Qt5::Core`、无 GUI、与 cwd 无关，任意机器可跑。
 - `test_construction_qr.cpp`：扫码登录门的**全部契约**离线自检（13 组）。契约是
-  `docs/protocol/qr-login-edge-v1.md`，夹具就是 `plan/qr-login.json` 的副本。施工信息的解析/校验/
+  `docs/protocol/qr-login-edge-v1.md`，夹具与随包载荷 `assets/test/qr-login.json` 同内容。施工信息的解析/校验/
   会话状态机（`ConstructionInfo::fromJson`/`fromQrText` + `ConstructionSession`）覆盖
   §6 第 2–3 步（必填、时间可推导）与 §6.6（taskId 比对），加上真解一张新契约码图：
   `qrcode::scanQrFromImageFile()` → 与登录页完全同一条 `startLogin()` 路径。

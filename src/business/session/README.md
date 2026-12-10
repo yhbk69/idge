@@ -7,7 +7,7 @@
 校验通过才叫"登录成功"，主窗口的门禁才放行。会话内容随后被盖到每一条报警上
 （落库、详情框、WebSocket 上行三处共用同一份 JSON）。
 
-**契约出处**：`docs/protocol/qr-login-edge-v1.md`（2026-11-04），示例载荷 `plan/qr-login.json`。
+**契约出处**：`docs/protocol/qr-login-edge-v1.md`（2026-11-04），随包测试载荷 `assets/test/qr-login.json`。
 形状是 `person{}` + `plan{}` 的嵌套对象，顶层另有 `issuedAt/expiresAt/signatureAlg/signature`。
 旧扁平形状（`construction_id`/`worker_name`/`worker_phone`/`worker_id`/`work_content`）
 **只作为历史库的读取兼容**存在，不再是登录输入。

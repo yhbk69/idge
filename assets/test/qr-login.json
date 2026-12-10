@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "issuedAt": "2026-11-04T20:00:00+08:00",
+  "expiresAt": "2027-12-31T23:59:59+08:00",
+  "person": {
+    "id": "16016",
+    "name": "张三",
+    "role": "SITE_LEAD"
+  },
+  "plan": {
+    "taskId": "202601211641114927023",
+    "lineName": "5号线",
+    "stationName": "宋家庄",
+    "workType": "轨行区综合检修",
+    "year": 2026,
+    "month": 11,
+    "days": ["04"],
+    "tendays": 1,
+    "starttime": "",
+    "startmorrow": false,
+    "constrainttime": "4",
+    "endtime": "03:30",
+    "endmorrow": true,
+    "totalPersonCount": 15
+  }
+}

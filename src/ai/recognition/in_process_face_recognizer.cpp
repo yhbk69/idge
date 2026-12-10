@@ -340,6 +340,17 @@ bool InProcessFaceRecognizer::extractFeature(const cv::Mat& bgr,
     if (rknn_outputs_get(rec_ctx_, 1, &output, nullptr) < 0) return false;
 
     const float* feature = (const float*)output.buf;
+    // 输出长度必须验（2026-12-08 审查 §2 高危）：下面按 FEATURE_DIM 个 float 取值，
+    // 而 want_float=1 时 output.size 才是这次真正交回来的字节数。model/face/ 下的权重
+    // 是**现场可替换**的（设置页导入/工作区目录约定），放错一个非 512 维输出的 rec 权重
+    // 就是越界读堆 + 特征静默失真——后者更坏：点名会把不相干的人比成同一个人。
+    if (feature == nullptr || output.size < FEATURE_DIM * sizeof(float)) {
+        std::cerr << "[InProcessFaceRecognizer] rec 模型输出长度不足：期望 ≥"
+                  << (unsigned)(FEATURE_DIM * sizeof(float)) << " 字节，实得 " << output.size
+                  << " 字节（权重与点名业务不匹配？）" << std::endl;
+        rknn_outputs_release(rec_ctx_, 1, &output);
+        return false;
+    }
     feature_vec.assign(feature, feature + FEATURE_DIM);
     double sum = 0.0;
     for (int i = 0; i < FEATURE_DIM; ++i) sum += (double)feature[i] * (double)feature[i];

@@ -61,6 +61,12 @@ struct HttpServerConfig {
     QString apiPrefix = QStringLiteral("/api");   ///< 仅日志显示；路由本身已经带 /api
     qint64 maxBodyBytes = 26LL * 1024 * 1024;     ///< 正文上限：§4.2 五张 5MB + JSON 余量
     int maxHeadBytes = 16384;         ///< 请求行+头上限
+    /// 同时保活的会话上限（2026-12-08 审查 §2 高危：内存 DoS）。
+    /// setMaxPendingConnections(16) 只挡 accept 队列，**已建立**的连接原先没有上限，
+    /// 而每条连接最多可以缓冲 maxBodyBytes 的正文——局域网几十条慢连接就能积出 GB 级
+    /// 接收缓冲，把 RK3588 顶到 OOM（连带检测与落库一起没）。v1 现场最多两台 Pad，
+    /// 8 已经留足自测与浏览器调试的余量；超限的新连接直接被关掉，不影响已连着的 Pad。
+    int maxSessions = 8;
     int idleTimeoutMs = 60000;        ///< 空闲连接回收（Pad 的 OkHttp 连接池会长期挂着）
     QString deviceId;                 ///< 仅日志，例 "EDGE-05-007"
 };
@@ -97,6 +103,8 @@ public:
     quint16 port() const;             ///< 未监听时返回 0（不是 cfg 里那个）
     int clientCount() const;          ///< 当前挂着的连接数（含还没发请求的）
     quint64 requestCount() const;     ///< 本进程累计处理完的请求数，日志与自测用
+    /// 本进程因超过 maxSessions 而被拒的新连接数（日志与自测用，非 0 就说明有人在扫端口）
+    quint64 rejectedSessionCount() const;
 
     /// 注册一条路由。pattern 形如 `/api/alarms/{alarmId}/dispose`，
     /// `{name}` 抓一段（不含 '/'），结果进 Request::pathParams。
@@ -145,6 +153,7 @@ private:
     HttpServerConfig cfg_;
     QTimer *sweepTimer_ = nullptr;
     quint64 requestCount_ = 0;
+    quint64 rejectedSessions_ = 0;   ///< 因超过 maxSessions 被关掉的新连接数（仅日志/自测）
 };
 
 }  // namespace pad

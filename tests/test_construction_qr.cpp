@@ -1,7 +1,7 @@
 // ============================================================================
 // test_construction_qr.cpp — 施工信息解析/校验/会话 + 二维码离线解码自检
 // ----------------------------------------------------------------------------
-// 契约：docs/protocol/qr-login-edge-v1.md（2026-11-04），载荷示例 plan/qr-login.json。
+// 契约：docs/protocol/qr-login-edge-v1.md（2026-11-04），随包载荷 assets/test/qr-login.json。
 // 只链 Qt5::Core + Qt5::Gui + zbar + libcrypto + construction_session.cpp +
 // qr_decoder.cpp：不开摄像头、不碰 GUI 线程、不读 config.json。
 //
@@ -26,7 +26,7 @@
 // §6.4 有效期与 §6.5 验签**本轮不做**（2026-11-04 裁定），所以没有对应用例；
 // issuedAt/expiresAt/signature 仍要求被原样解析保存（第 1 组断言 raw 保留了它们）。
 //
-// 第 10/11 条需要码图（缺了就 SKIP）。图是用 plan/qr-login.json 原样生成的 M 级码，
+// 第 10/11 条需要码图（缺了就 SKIP）。图是用 assets/test/qr-login.json 原样生成的 M 级码，
 // 等价于现场张贴的码。
 //
 // 仓库根运行：./build/build_rk3588_linux/test_construction_qr [码图路径 ...]，rc 0=PASS 1=FAIL
@@ -74,7 +74,7 @@ QJsonObject obj(const QString &json)
     return doc.object();
 }
 
-// plan/qr-login.json 的最小化副本（值一字不差，保证第 10 组的签名向量对得上）
+// assets/test/qr-login.json 的最小化副本（值一字不差，保证第 10 组的签名向量对得上）
 QString sampleJson()
 {
     return QStringLiteral(

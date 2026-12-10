@@ -903,15 +903,58 @@ QVector<AlarmRecord> AlarmDAO::queryUpdatedSince(const QString &sinceInternal, i
 // 另外这些函数的 false 有双重含义：SQL 失败 / 该行不存在（numRowsAffected==0），
 // 二者在这里分不出来；调用方（AlarmManager）目前也不区分，只记一条日志。
 
-bool AlarmDAO::updateStatus(const QString &id, const QString &status)
+namespace {
+
+/// v1 §3.7 的终态集合。这里的 C++ 判据与下面 SQL 的 NOT IN 是同一份口径，改一处必须改两处。
+bool isTerminalStatusText(const QString &status)
+{
+    return status == QLatin1String("disposed") || status == QLatin1String("false_alarm");
+}
+
+/**
+ * @brief UPDATE 影响 0 行之后补一刀：是"库里没这条"还是"被终态守卫挡下"
+ * @note 只在 0 行的失败路径多跑一条主键查询，热路径零额外成本。
+ *       回查本身失败也返回 Rejected——分不清就取"调用方别动内存"那个保守值。
+ */
+AlarmDAO::WriteOutcome classifyZeroRow(QSqlDatabase &db, const QString &id, const char *where)
+{
+    QSqlQuery probe(db);
+    probe.prepare(QStringLiteral("SELECT status FROM alarms WHERE id = :id"));
+    probe.bindValue(QStringLiteral(":id"), id);
+    if (!probe.exec()) {
+        qWarning() << "AlarmDAO" << where << "回查状态失败:" << probe.lastError().text();
+        return AlarmDAO::WriteOutcome::Rejected;
+    }
+    if (!probe.next())
+        return AlarmDAO::WriteOutcome::NotFound;
+    const QString current = probe.value(0).toString();
+    probe.finish();
+    if (isTerminalStatusText(current)) {
+        qInfo() << "AlarmDAO" << where << "拒绝改终态报警:" << id << "当前" << current;
+        return AlarmDAO::WriteOutcome::Rejected;
+    }
+    // 行在、不是终态、却改了 0 行——同连接上不该发生，真出现就是并发写撞车，
+    // 同样按"没改成"报出去，让调用方保留"以库为准"的语义。
+    qWarning() << "AlarmDAO" << where << "改了 0 行但库里那行不是终态:" << id << current;
+    return AlarmDAO::WriteOutcome::Rejected;
+}
+
+}  // namespace
+
+AlarmDAO::WriteOutcome AlarmDAO::tryUpdateStatus(const QString &id, const QString &status)
 {
     QSqlDatabase db = DatabaseManager::instance().database();
-    if (!db.isOpen()) return false;
+    if (!db.isOpen()) return WriteOutcome::Rejected;
 
     QSqlQuery query(db);
+    // 终态守卫（2026-12-08 审查 §1 高危）：以前 WHERE 只有 id，于是「已确认」能把
+    // Pad 已经处置完（disposed）或已标误报的行拽回 rectified；内存那份一旦跟着回退，
+    // 关机 syncToDatabase() 的 INSERT OR REPLACE 就把处置人/处置时间/整改照片一起抹掉。
+    // 界面侧此前靠「终态行不铺按钮」绕过（见 alarm_detail_dialog.cpp 那段注释），
+    // 那只是把守卫放在最外层：Pad 的 §4.3 路径与内存副本照旧能穿透——守卫收回库里。
     query.prepare(R"(
         UPDATE alarms SET status = :status, update_time = :update_time
-        WHERE id = :id
+        WHERE id = :id AND status NOT IN ('disposed', 'false_alarm')
     )");
     query.bindValue(":status", status);
     query.bindValue(":update_time", currentDateTimeStr());
@@ -919,10 +962,52 @@ bool AlarmDAO::updateStatus(const QString &id, const QString &status)
 
     if (!query.exec()) {
         qWarning() << "Update status failed:" << query.lastError().text();
-        return false;
+        return WriteOutcome::Rejected;
     }
+    if (query.numRowsAffected() > 0) return WriteOutcome::Written;
+    return classifyZeroRow(db, id, "tryUpdateStatus");
+}
 
-    return query.numRowsAffected() > 0;
+bool AlarmDAO::updateStatus(const QString &id, const QString &status)
+{
+    return tryUpdateStatus(id, status) == WriteOutcome::Written;
+}
+
+/**
+ * @brief 挑出库里已是终态的 id（syncToDatabase 的写前闸门）
+ * @note 400 个占位符一批：SQLite 变量上限默认 999，整份内存窗口（1000 条）一把梭
+ *       会直接 "too many SQL variables" 失败。全部走绑定，id 不参与 SQL 文本拼接。
+ */
+QSet<QString> AlarmDAO::terminalStatusIds(const QStringList &ids)
+{
+    QSet<QString> out;
+    if (ids.isEmpty()) return out;
+
+    QSqlDatabase db = DatabaseManager::instance().database();
+    if (!db.isOpen()) return out;
+
+    const int kChunk = 400;
+    for (int offset = 0; offset < ids.size(); offset += kChunk) {
+        const QStringList chunk = ids.mid(offset, kChunk);
+        QString placeholders;
+        for (int i = 0; i < chunk.size(); ++i) {
+            if (i > 0) placeholders += QLatin1Char(',');
+            placeholders += QLatin1Char('?');
+        }
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral(
+            "SELECT id FROM alarms WHERE status IN ('disposed', 'false_alarm') AND id IN (%1)")
+            .arg(placeholders));
+        for (const QString &one : chunk)
+            query.addBindValue(one);
+        if (!query.exec()) {
+            qWarning() << "AlarmDAO terminalStatusIds failed:" << query.lastError().text();
+            return out;   // 退化成"不额外拦"，与改动前行为一致
+        }
+        while (query.next())
+            out.insert(query.value(0).toString());
+    }
+    return out;
 }
 
 // ============================================================================
@@ -1032,12 +1117,13 @@ bool AlarmDAO::dispose(const QString &id, const QString &measure, const QString 
  * 与本次改动前逐字节相同——唯一差别是 remark 从"被空串清掉"变成"不动"（COALESCE），
  * 那个差别是修 bug：误报从来不该顺手抹掉别人写的补充说明。
  */
-bool AlarmDAO::markFalseAlarm(const QString &id, const QString &remark,
-                              const QString &personId, const QString &personName,
-                              const QString &markedAt)
+AlarmDAO::WriteOutcome AlarmDAO::tryMarkFalseAlarm(const QString &id, const QString &remark,
+                                                   const QString &personId,
+                                                   const QString &personName,
+                                                   const QString &markedAt)
 {
     QSqlDatabase db = DatabaseManager::instance().database();
-    if (!db.isOpen()) return false;
+    if (!db.isOpen()) return WriteOutcome::Rejected;
 
     QSqlQuery query(db);
     query.prepare(R"(
@@ -1059,10 +1145,17 @@ bool AlarmDAO::markFalseAlarm(const QString &id, const QString &remark,
 
     if (!query.exec()) {
         qWarning() << "Mark false alarm failed:" << query.lastError().text();
-        return false;
+        return WriteOutcome::Rejected;
     }
+    if (query.numRowsAffected() > 0) return WriteOutcome::Written;
+    return classifyZeroRow(db, id, "tryMarkFalseAlarm");
+}
 
-    return query.numRowsAffected() > 0;
+bool AlarmDAO::markFalseAlarm(const QString &id, const QString &remark,
+                              const QString &personId, const QString &personName,
+                              const QString &markedAt)
+{
+    return tryMarkFalseAlarm(id, remark, personId, personName, markedAt) == WriteOutcome::Written;
 }
 
 /**

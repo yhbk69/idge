@@ -47,8 +47,14 @@ config.json
 
 # Test
 test_database
-test_*.cpp
-# 正式测试源，须入库，豁免上面的临时文件规则：
+# 仓库根的一次性试验文件。**必须带前导斜杠**：旧写法 `test_*.cpp` 无锚点，会连
+# tests/ 目录下的正式用例一起屏蔽，而根 CMakeLists 是按 `tests/xxx.cpp` 显式
+# 引用测试源的——文件被静默忽略后干净克隆 configure 直接失败。
+# 2026-11-25 起靠下面一串 `!` 逐条豁免，结果漏了 test_ladder_guard /
+# test_fire_guard / test_alarm_track 三条（2026-12-08 审查 §1 高危）。
+# 现在改为只锚定仓库根：tests/ 下新增用例会自动出现在 git status，必须入库。
+/test_*.cpp
+# 正式测试索引（每条对应根 CMakeLists 的同名目标）：
 #   test_database                 —— 检测/报警库黑盒断言（根 CMakeLists 有同名 target）
 #   test_equipment / test_rollcall —— 点名、盘点离线全链自检
 #   test_latest_frame_slot        —— 帧广播槽的跳帧/生命周期自检（根 CMakeLists 有同名 target）
@@ -65,30 +71,11 @@ test_*.cpp
 #   test_pad_http_message         —— HTTP 传输层（解码/上限/multipart/信封）19 组离线契约
 #   test_pad_http_api             —— HTTP /api/ 面线上自检（loopback 真服务端+真库+真渲染 21 组）
 #   test_net_route                —— 默认路由选网卡判据（/proc/net/route 文本）12 条离线契约
-!tests/test_database.cpp
-!tests/test_equipment.cpp
-!tests/test_rollcall.cpp
-!tests/test_latest_frame_slot.cpp
-!tests/test_channel_reload.cpp
-!tests/test_alarm_uplink.cpp
-!tests/test_geofence_role.cpp
-!tests/test_construction_qr.cpp
-!tests/test_pad_wire.cpp
-!tests/test_pad_sync.cpp
-!tests/test_pad_ws_server.cpp
-!tests/test_video_sources.cpp
-!tests/test_stream_params.cpp
-!tests/test_gb28181_source_ref.cpp
-!tests/test_pad_http_message.cpp
-!tests/test_pad_http_api.cpp
-!tests/test_net_route.cpp
 #   test_fence_merge              —— 检测快照并两库（native+pad_fences）九条契约：cameraId 两套编号、Pad 优先、不自死锁
 #   test_media_prune              —— 报警媒体双闸门 8 条契约：过期整目录、超上限只端大文件保住 *_thumb.jpg
 #   test_fence_canvas             —— 围栏编辑画布/管理页离屏自检：合成鼠标事件验几何与各版本态构造
-
-!tests/test_fence_merge.cpp
-!tests/test_media_prune.cpp
-!tests/test_fence_canvas.cpp
+#   test_alarm_track              —— 报警轨迹闸门（minHits/minAlive/IoU 随动）离线契约
+#   test_fire_guard / test_ladder_guard —— 动火监护、登高作业状态机离线契约
 # 测试素材（*.jpg/*.mp4 全局忽略，此处显式放行；*_faces.json 等为运行产物不放行）
 !assets/test/1.mp4
 !assets/test/bus.jpg

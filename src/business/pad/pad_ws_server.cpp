@@ -178,6 +178,11 @@ int PadWsServer::clientCount() const
     return clients_.size();
 }
 
+quint64 PadWsServer::rejectedClientCount() const
+{
+    return rejectedClients_;
+}
+
 // port() 在未监听时故意返回 0 而不是 cfg_.port：设置页拿它显示"当前监听端口"，
 // 报出配置值会掩盖"服务其实没起来"这种状态。
 quint16 PadWsServer::port() const
@@ -209,6 +214,18 @@ void PadWsServer::onNewConnection()
 #if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)   // 5.12（板端 Qt）无此 API，编译期自动跳过
         socket->setMaxAllowedIncomingMessageSize(1024 * 1024);
 #endif
+        // 连接数闸门（2026-12-08 审查 §2 高危）：见 ServerConfig::maxClients 的注释。
+        // 板端 5.12 上没有入站大小上限的 API，客户端数量就是唯一还能立住的闸门——
+        // 拒掉的是**新**连接，已连着的 Pad 与它正在跑的订阅都不受影响。
+        if (cfg_.maxClients > 0 && clients_.size() >= cfg_.maxClients) {
+            ++rejectedClients_;
+            emit logMessage(QStringLiteral("pad"),
+                            QStringLiteral("Pad 连接数已达上限 %1，拒掉新连接 %2（累计拒 %3 条）")
+                                .arg(cfg_.maxClients).arg(peerText(socket)).arg(rejectedClients_));
+            socket->close();
+            socket->deleteLater();
+            continue;
+        }
         // 所有权归本类：Qt 的 echo server 例子就是 disconnected → deleteLater，
         // 不删就是每根连接漏一只 QWebSocket（tests/ws_sink 那种写法只删了自己的包装）。
         connect(socket, &QWebSocket::textMessageReceived, this, &PadWsServer::onTextMessage);
@@ -254,6 +271,22 @@ void PadWsServer::onTextMessage(const QString &text)
 {
     QWebSocket *socket = qobject_cast<QWebSocket *>(sender());
     if (!socket) {
+        return;
+    }
+
+    // 入站大小闸门（2026-12-08 审查 §2）：5.13+ 上面那道 setMaxAllowedIncomingMessageSize
+    // 已经让 Qt 自己在超限时断连，这里主要覆盖板端 5.12（那条 API 不存在）。
+    // ⚠ 诚实的口径：5.12 上这是**事后**判——Qt 已经把整条帧缓冲好了才回调，所以它挡不住
+    //   一次性超大帧的瞬时峰值，只挡住"持续刷大帧 + 后续解析放大"。根治要么升 Qt，
+    //   要么像 HTTP 侧那样自己解帧（pad_http_message.cpp）。v1 入站是几百字节的 JSON，
+    //   1MB 的线不会碰到任何合法对端。
+    if (cfg_.maxIncomingChars > 0 && text.size() > cfg_.maxIncomingChars) {
+        emit logMessage(QStringLiteral("warning"),
+                        QStringLiteral("Pad 入站消息 %1 字符超过上限 %2，断开该连接")
+                            .arg(text.size()).arg(cfg_.maxIncomingChars));
+        clients_.removeAll(socket);
+        socket->close();
+        socket->deleteLater();
         return;
     }
 

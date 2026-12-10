@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QDateTime>
 #include <QTextStream>
 
@@ -723,18 +724,47 @@ void ConfigManager::updateCache()
 // 将当前配置保存到 JSON 文件（内部不加锁版本）
 // ============================================================================
 /**
+ * @brief 把某个文件所在**目录**的目录项落盘
+ * @note rename(2) 改的是父目录里的目录项：数据页与目录项各有各的脏页，只 fsync
+ *       文件本身，断电后仍可能出现"目录项已生效、数据块还没落"（长度 0 的
+ *       config.json）或"数据已落、改名没留住"（回滚成旧内容 + 一个孤儿 .tmp）。
+ *       POSIX 里能把这次改名持久化的手段只有对目录 fd 调 fsync。
+ *       非 Unix 平台跳过（本仓只出 rk3588 Linux，此处仅为不破坏别的平台编译）。
+ */
+static void fsyncParentDir(const QString &filePath)
+{
+#ifdef Q_OS_UNIX
+    const QString dirPath = QFileInfo(filePath).absolutePath();
+    const int fd = ::open(QFile::encodeName(dirPath).constData(), O_RDONLY | O_DIRECTORY);
+    if (fd < 0) {
+        qWarning() << "[ConfigManager] 打开配置目录以 fsync 失败:" << dirPath << strerror(errno);
+        return;
+    }
+    if (::fsync(fd) != 0) {
+        qWarning() << "[ConfigManager] 配置目录 fsync 失败:" << dirPath << strerror(errno);
+    }
+    ::close(fd);
+#else
+    Q_UNUSED(filePath);
+#endif
+}
+
+/**
  * @brief 把 root_ 整体序列化写回 configPath_（**调用方必须已持有 mutex_**）
  * @note ⚠ 前置条件违反就是死锁：std::mutex 不可重入，公开接口（save/getter/setter）
  *       内部已加锁，在那些路径上再调本函数会二次加锁自锁。
  *       这也是 saveUnsafe() 不放进 public 的原因——见 ConfigManager.h 顶部第 2 条。
- * @note 原子写：tmp + rename(2)，崩溃只会留下
- *       .tmp 残片，正式文件恒为某一次完整写入；失败时打 qWarning。
+ * @note 原子写：tmp + fsync + rename(2) + fsync(目录)。
+ *       崩溃只会留下 .tmp 残片，正式文件恒为某一次完整写入；失败时打 qWarning。
  */
 void ConfigManager::saveUnsafe()
 {
-    // 原子写（审计 P1-9）：先写 <config>.tmp，成功落盘后 rename(2) 覆盖目标。
+    // 原子写（审计 P1-9 + 2026-12-08 审查 §1 补强）：先写 <config>.tmp，
+    // 成功落盘后 rename(2) 覆盖目标。
     // POSIX 的 rename 对同目录文件是原子的——进程哪怕死在写的中途，磁盘上的
-    // config.json 恒为某一次完整写入的版本。
+    // config.json 恒为某一次完整写入的版本。但"原子"只保证看不到半截内容，
+    // 不保证看得见内容：只 flush 不 fsync 时，rename 可以先生效、数据块还停在
+    // 页缓存里，板端断电后拿到的就是一个 0 字节的 config.json，整份配置回出厂默认。
     const QString tmpPath = configPath_ + QStringLiteral(".tmp");
     QFile file(tmpPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -748,13 +778,23 @@ void ConfigManager::saveUnsafe()
         QFile::remove(tmpPath);
         return;
     }
+#ifdef Q_OS_UNIX
+    // 两处 fsync 失败都只告警、不放弃改名：数据已经写完，此时不替换反而把配置
+    // 停在"界面上改过、文件里没生效"的更坏状态；断电是概率问题，不该拿确定性
+    // 的功能失效去换。
+    if (::fsync(static_cast<int>(file.handle())) != 0) {
+        qWarning() << "[ConfigManager] 配置临时文件 fsync 失败:" << tmpPath << strerror(errno);
+    }
+#endif
     file.close();
     if (::rename(QFile::encodeName(tmpPath).constData(),
                  QFile::encodeName(configPath_).constData()) != 0) {
         qWarning() << "[ConfigManager] 配置原子替换失败:" << configPath_
                    << strerror(errno);
         QFile::remove(tmpPath);
+        return;
     }
+    fsyncParentDir(configPath_);
 }
 
 // ============================================================================

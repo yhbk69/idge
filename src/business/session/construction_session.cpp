@@ -6,7 +6,7 @@
  * JSON 文本"进入本机的**唯一**入口：解析与校验只写在 fromJson 一处，
  * 登录页、"测试登录"、单测都走它，口径不分叉。
  *
- * 契约：docs/protocol/qr-login-edge-v1.md（2026-11-04），载荷示例 plan/qr-login.json。
+ * 契约：docs/protocol/qr-login-edge-v1.md（2026-11-04），随包测试载荷 assets/test/qr-login.json。
  * 形状是 `person{}` + `plan{}` 的嵌套对象；旧扁平形状只作为历史库的**读取兼容**。
  *
  * 本文件的两块内容刻意分开：

@@ -387,6 +387,11 @@ int write_image(const char* path, image_buffer_t* img)
     } else if (strcmp(_ext, ".data") == 0 | strcmp(_ext, ".DATA") == 0) {
         // 原始数据格式：直接写入二进制数据
         int size = get_image_size(img);
+        if (size <= 0) {
+            // 未知格式：get_image_size 现在返 0（以前是未定义值），不能拿它去写文件
+            printf("write_image: can not size the buffer for .data output\n");
+            return -1;
+        }
         ret = write_data_to_file(path, (char*)data, size);
     } else {
         return -1;  // 不支持的文件格式
@@ -501,7 +506,7 @@ static int crop_and_scale_image_yuv420sp(unsigned char *src, int src_width, int 
 // 使用纯软件算法进行图像格式转换和缩放
 // 作为RGA硬件加速不可用时的备用方案
 // ============================================================================
-static int convert_image_cpu(image_buffer_t *src, image_buffer_t *dst, image_rect_t *src_box, image_rect_t *dst_box, char color) {
+static int convert_image_cpu(image_buffer_t *src, image_buffer_t *dst, image_rect_t *src_box, image_rect_t *dst_box, int color) {
     int ret;
     if (dst->virt_addr == NULL) {
         return -1;
@@ -545,7 +550,13 @@ static int convert_image_cpu(image_buffer_t *src, image_buffer_t *dst, image_rec
     // 用填充颜色清空目标图像背景
     if (dst_box_w != dst->width || dst_box_h != dst->height) {
         int dst_size = get_image_size(dst);
-        memset(dst->virt_addr, color, dst_size);
+        if (dst_size <= 0) {
+            printf("convert_image_cpu: 目标格式取不到尺寸，拒绝填充 %d 字节\n", dst_size);
+            return -1;
+        }
+        // color 现在是 int（形参原为 char，见 §2 那条栈越界）；memset 只取低 8 位，
+        // 与 RGA 路径按字节复制成 0xXX repeating 的语义一致。
+        memset(dst->virt_addr, color & 0xFF, dst_size);
     }
 
     int need_release_dst_buffer = 0;
@@ -624,9 +635,11 @@ int get_image_size(const image_buffer_t* image)
     case IMAGE_FORMAT_YUV420SP_NV21:
         return image->width * image->height * 3 / 2;   // YUV420: 1.5字节/像素
     default:
-        // 注意（原逻辑保持不改）：未知格式时 switch 后无 return，走到函数尾属未定义行为；
-        // 调用方应只传入上述受支持的格式。
-        break;
+        // 审计 §2（2026-12-08）：原实现在这里 break 出 switch，非 void 函数走到函数尾
+        // 是未定义行为，返回值会原样喂给 memset/malloc/`image_buffer_t::size`——未知格式
+        // 时等于"拿一个随机长度去写一块不确定的缓冲"。现在明确返 0，由调用方判 0 失败。
+        printf("get_image_size: unsupported image format %d\n", image->format);
+        return 0;
     }
 }
 
@@ -636,7 +649,7 @@ int get_image_size(const image_buffer_t* image)
 // 支持图像缩放、旋转、格式转换等操作，速度远快于CPU处理
 // 通过DRM框架与内核驱动交互，实现零拷贝图像处理
 // ============================================================================
-static int convert_image_rga(image_buffer_t* src_img, image_buffer_t* dst_img, image_rect_t* src_box, image_rect_t* dst_box, char color)
+static int convert_image_rga(image_buffer_t* src_img, image_buffer_t* dst_img, image_rect_t* src_box, image_rect_t* dst_box, int color)
 {
     // 配置RGA调度核心：使用RGA3的双核心进行并行处理
     imconfig(IM_CONFIG_SCHEDULER_CORE, IM_SCHEDULER_RGA3_CORE0 | IM_SCHEDULER_RGA3_CORE1);
@@ -773,21 +786,26 @@ static int convert_image_rga(image_buffer_t* src_img, image_buffer_t* dst_img, i
     // 如果目标区域不等于整个图像，先用填充颜色清空目标图像
     if (drect.width != dstWidth || drect.height != dstHeight) {
         im_rect dst_whole_rect = {0, 0, dstWidth, dstHeight};
-        char imcolor;
-        char* p_imcolor = &imcolor;
-        p_imcolor[0] = color;
-        p_imcolor[1] = color;
-        p_imcolor[2] = color;
-        p_imcolor[3] = color;
+        // 审查 §2 高危（2026-12-08）：这里原来是
+        //     char imcolor; char* p = &imcolor; p[0..3] = color;
+        // 把一个 rknn 样例里的写法照搬过来——4 字节写进 1 字节的栈变量，越过对象边界
+        // 踩相邻栈槽，之后还把可能已被覆盖的值喂给 imfill。形参也已从 char 改成 int，
+        // 所以按"每字节同值"展开就够了：RGA 无论按哪种通道序解释 24/32 位格式，
+        // R/G/B 都拿到同一个灰度，与 CPU 回退的 memset 语义一致。
+        const uint32_t fill_color = (uint32_t)(uint8_t)color * 0x01010101u;
         printf("fill dst image (x y w h)=(%d %d %d %d) with color=0x%x\n",
-            dst_whole_rect.x, dst_whole_rect.y, dst_whole_rect.width, dst_whole_rect.height, imcolor);
+            dst_whole_rect.x, dst_whole_rect.y, dst_whole_rect.width, dst_whole_rect.height, fill_color);
 
         // 使用RGA填充背景色（当地址超过4GB限制时回退到memset）
-        ret_rga = imfill(rga_buf_dst, dst_whole_rect, imcolor); 
+        ret_rga = imfill(rga_buf_dst, dst_whole_rect, (int)fill_color);
         if (ret_rga <= 0) {
             if (dst != NULL) {
                 size_t dst_size = get_image_size(dst_img);
-                memset(dst, color, dst_size);  // 回退方案：使用CPU填充
+                if (dst_size == 0) {
+                    printf("convert_image_rga: 目标格式取不到尺寸，放弃填充回退\n");
+                } else {
+                    memset(dst, color & 0xFF, dst_size);  // 回退方案：使用CPU填充
+                }
             } else {
                 printf("Warning: Can not fill color on target image\n");
             }
@@ -823,7 +841,7 @@ err:
 // 自动选择RGA硬件加速或CPU软处理方式
 // 优先使用RGA以获得更高性能，当宽高不满足16对齐时回退到CPU
 // ============================================================================
-int convert_image(image_buffer_t* src_img, image_buffer_t* dst_img, image_rect_t* src_box, image_rect_t* dst_box, char color)
+int convert_image(image_buffer_t* src_img, image_buffer_t* dst_img, image_rect_t* src_box, image_rect_t* dst_box, int color)
 {
     int ret;
 
@@ -850,7 +868,7 @@ int convert_image(image_buffer_t* src_img, image_buffer_t* dst_img, image_rect_t
 // 2. 在短边方向居中填充指定颜色
 // 3. 返回填充偏移量和缩放比例，用于后处理还原检测框坐标
 // ============================================================================
-int convert_image_with_letterbox(image_buffer_t* src_image, image_buffer_t* dst_image, letterbox_t* letterbox, char color)
+int convert_image_with_letterbox(image_buffer_t* src_image, image_buffer_t* dst_image, letterbox_t* letterbox, int color)
 {
     int ret = 0;
     int allow_slight_change = 1;  // 允许轻微调整尺寸以满足对齐要求
@@ -938,6 +956,12 @@ int convert_image_with_letterbox(image_buffer_t* src_image, image_buffer_t* dst_
     // 分配目标图像缓冲区
     if (dst_image->virt_addr == NULL && dst_image->fd <= 0) {
         int dst_size = get_image_size(dst_image);
+        if (dst_size <= 0) {
+            // 未知格式：get_image_size 返 0，malloc(0) 拿到的指针非空但零字节，
+            // 下一步 convert_image 会照原样写进去——先在这里停住。
+            printf("convert_image_with_letterbox: 目标格式取不到尺寸，拒绝分配\n");
+            return -1;
+        }
         dst_image->virt_addr = (uint8_t *)malloc(dst_size);
         if (dst_image->virt_addr == NULL) {
             printf("malloc size %d error\n", dst_size);

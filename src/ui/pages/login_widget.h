@@ -11,7 +11,7 @@
 // 两个登录入口走的是**同一条** ConstructionSession::startLogin(qrText) 路径：
 //   扫码登录 → QrScanDialog::scan() 实时扫出码内原文（打开即扫、无快门键；
 //              解出即返回，**不显示码内内容、没有确认键**，直接登录）
-//   测试登录 → 读 plan/construction_qr.json（伪造信息，多候选路径，见 .cpp）
+//   测试登录 → 读随包载荷 assets/test/qr-login.json（路径见 RuntimePaths / .cpp）
 // 没有第二套解析/校验分支，测试登录通过就等于扫码登录通过。
 //
 // 版面：仅保留 **logo（IDGE + 品牌标题 + 强调线）** 与右侧 **「扫码登录 / 退出程序」
@@ -49,8 +49,8 @@ private slots:
     void onTestLoginClicked();                 ///< 由 IDGE 隐藏入口触发
 
 private:
-    // 伪造信息的落点：按候选路径顺序找第一个存在的文件，全找不到时
-    // err 里把**每个试过的路径都列出来**（现场排障靠这行，绝不静默）
+    // 随包载荷 assets/test/qr-login.json：按 RuntimePaths 给的候选顺序找第一个存在的文件，
+    // 全找不到时 err 里把**每个试过的路径都列出来**（现场排障靠这行，绝不静默）
     static bool loadFakePayload(QString *jsonText, QString *err);
 
     QLabel *kicker_ = nullptr;

@@ -1402,6 +1402,43 @@ target_link_libraries(test_net_route
 )
 
 # ============================================================================
+# 图像尺寸/填充/转换边界离线自测（审查 §2 2-A/2-B 回归）
+# get_image_size 未知格式返 0 + 三个 size<=0 拒绝点 + 填充色 int 语义（RGA 优先、CPU 兜底）。
+# image_utils.cpp 依赖 file_utils.cpp 的读写原语与 librga（本机即板端，RGA 真跑），
+# 不链 OpenCV/Qt：这些函数全是 C 风格裸缓冲，链接面越小越不容易被 turbojpeg 符号劫持牵连。
+# 仓库根运行：./build/build_rk3588_linux/test_imaging_convert，rc 0=PASS 1=FAIL
+# ============================================================================
+add_executable(test_imaging_convert
+    tests/test_imaging_convert.cpp
+    src/base/imaging/image_utils.cpp
+    src/base/imaging/file_utils.cpp
+)
+
+target_link_libraries(test_imaging_convert
+    ${LIBRGA}
+    ${LIBJPEG}
+    ${CMAKE_DL_LIBS}
+    pthread
+)
+
+# ============================================================================
+# DMA 缓冲池所有权离线自测（审查 §2 2-C 回归：池亡于持有者之前不得双删/漏放）
+# 判据是 /proc/self/fd 的条目数——每块 DMA 缓冲占一个 fd，漏放回不到基线、
+# 双删会把复用的 fd 误关掉。需要 /dev/dma_heap，缺了本目标自己打 SKIP 返 0。
+# 仓库根运行：./build/build_rk3588_linux/test_dma_pool，rc 0=PASS 1=FAIL
+# ============================================================================
+add_executable(test_dma_pool
+    tests/test_dma_pool.cpp
+    src/base/buffer/dma_alloc.cpp
+)
+
+target_link_libraries(test_dma_pool
+    ${LIBRGA}
+    ${CMAKE_DL_LIBS}
+    pthread
+)
+
+# ============================================================================
 # 电子围栏图文说明的离屏出图工具（tools/geofence_shots）
 # 底图用板端真实报警快照，围栏由真 FenceCanvas + 合成鼠标事件提交（只读
 # FenceOverlay 负责显示），判定由真 FenceChecker 出，落库写到临时 idge.db

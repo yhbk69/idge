@@ -575,6 +575,57 @@ try {
         QCoreApplication::processEvents();
     }
 
+    // ── 连接数闸门（2026-12-08 审查 §2 高危：Pad WS 客户端数量原先无上限）─────────
+    // 板端 Qt 5.12 没有 setMaxAllowedIncomingMessageSize（onNewConnection 里那条守卫
+    // 是编译期跳过的），所以"连接数"是唯一还能立住的内存闸门：无上限时局域网任意主机
+    // 挂几条不发的连接就能把板子推到 OOM，倒霉的是检测与落库。
+    // 判据口径：已连着的 Pad 不受影响，超限的**新**连接要么连不上、要么被立即关掉。
+    {
+        pad::PadWsServer::instance().stop();
+        pad::ServerConfig capped = cfg;
+        capped.maxClients = 2;
+        QString capErr;
+        check(pad::PadWsServer::instance().start(capped, &capErr),
+              qPrintable(QStringLiteral("限流配置重启失败：") + capErr));
+        QWebSocket *first = connectTo(kPort);
+        QWebSocket *second = connectTo(kPort);
+        QCoreApplication::processEvents();
+        check(pad::PadWsServer::instance().clientCount() == 2,
+              qPrintable(QStringLiteral("两条正常连接都要登记（实为 %1）")
+                             .arg(pad::PadWsServer::instance().clientCount())));
+
+        QWebSocket *third = tryConnectTo(kPort, QString());
+        const bool thirdHandshook = (third != nullptr);
+        bool thirdServed = thirdHandshook;
+        if (thirdHandshook) {
+            QElapsedTimer gateClock;
+            gateClock.start();
+            while (third->state() == QAbstractSocket::ConnectedState && gateClock.elapsed() < 1500) {
+                QCoreApplication::processEvents();
+            }
+            thirdServed = (third->state() == QAbstractSocket::ConnectedState);
+            third->deleteLater();
+        }
+        check(!thirdServed, "超过 maxClients 的第三条连接不得进入服务（要么拒、要么被关掉）");
+        check(pad::PadWsServer::instance().clientCount() <= 2, "登记数不得超过上限");
+        if (thirdHandshook) {
+            check(pad::PadWsServer::instance().rejectedClientCount() >= 1,
+                  "被拒的新连接要留计数（否则现场看不到有人在扫这个口）");
+        }
+        // 已连着的两条不受影响：第一条还能正常收发
+        Recorder survivor(first);
+        check(sendJson(first, envelopeOf(QStringLiteral("ping"), QJsonObject())).isEmpty()
+                  && survivor.waitFor(1) >= 1,
+              "闸门只拒新连接，已登记的连接必须照常服务");
+        first->close();
+        second->close();
+        QCoreApplication::processEvents();
+
+        pad::PadWsServer::instance().stop();
+        check(pad::PadWsServer::instance().start(cfg, &capErr), "复位服务端失败");
+        pad::PadWsServer::instance().stop();
+    }
+
     pad::PadWsServer::instance().stop();
     check(!pad::PadWsServer::instance().running(), "stop() 之后 running() 为假");
     // QWebSocketServer 可以关掉了再开（与 ZLM 那种进程级一次不同）

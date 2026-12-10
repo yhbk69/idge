@@ -1910,7 +1910,16 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             // 就会出现"H264 字节喂 pushH265 / 直播 codec 标签不符"。片段路径早就用
             // encoderName() 修过这个坑（见 dump 处注释），直播侧同一口径。
             const QString streamId = QStringLiteral("CH%1").arg(channel_ + 1);
-            const QString liveCodec = videoRecorder_->encoderName();
+            // encoderName() 返回的是 FFmpeg 实际编码器名（hevc_rkmpp / h264_rkmpp），
+            // 而 RtspLiveService 的契约只认 "hevc"/"h264"。这里必须归一：
+            // 旧写法把 "hevc_rkmpp" 原样传下去，codecIdFor 和 push 分支都按
+            // "不等于 hevc" 处理，于是 H.265 码流被当成 H.264 喂进 ZLM，
+            // 直播 track 永远等不到可解析的关键帧（MediaSink 报 track(H264) not ready）。
+            const QString liveCodec =
+                videoRecorder_->encoderName().startsWith(QStringLiteral("hevc"),
+                                                         Qt::CaseInsensitive)
+                    ? QStringLiteral("hevc")
+                    : QStringLiteral("h264");
             const int liveFps = videoRecorder_->fps() > 0
                                     ? videoRecorder_->fps()
                                     : recordingCfg_.fps;
@@ -2174,9 +2183,17 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     // 这一路怎么收场的，供外环判要不要重连。默认值就是"被 stop() 叫停"：
     // while(running_) 因为 running_ 变假而自然退出时，下面那行赋值根本不会执行。
     PassEnd pass = PassEnd::StoppedByUser;
+    // 分辨率中途变更的收场标志（见下面 4.3a）。置位后内层帧循环 break、外层循环
+    // 在下一圈开头把本 pass 判成 Failed，交给外环 reconnectWanted() 重开。
+    bool resolutionChanged = false;
 
     while (running_)
     {
+        if (resolutionChanged) {
+            // 不按"用户停止"收场：这一路还在跑，只是缓冲/任务得按新尺寸重建。
+            pass = PassEnd::Failed;
+            break;
+        }
         // ===== 4.1 读取一个压缩数据包 =====
         // av_read_frame() 从容器中读取下一个 packet
         // 对于 RTSP 流，这里可能会阻塞等待网络数据
@@ -2261,6 +2278,25 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             ds.add(ds.recv);
             ds.stage.restart();
 
+            // ===== 4.3a 分辨率中途变更 → 结束本 pass 重开（2026-12-08 审查 §1 高危）=====
+            // vid_w/vid_h 是开解码器时从 dec_ctx 定死的（见"从解码器上下文获取视频分辨率"），
+            // 而下面这一整套都按它 sizing：RGA 的 importbuffer 尺寸、dst_bufs 两块 DMA 缓冲、
+            // 围栏坐标换算、录像器的宽高、EGL 侧的帧池。对端中途改分辨率（IP 枪换 profile、
+            // 源重协商、ONVIF 改码率档位）时，转换只会得到 ok=false——既不告警也不重建，
+            // 于是这一路"有流但永远黑屏"：推理、报警、录像一起静默停摆，而界面上通道仍显示在线。
+            // 把它当"这一 pass 结束了"处理最省事：外环本来就有重开流的路径，重开后
+            // dec_ctx 带回新尺寸，缓冲与任务自然按新尺寸重建。
+            if (frame->width > 0 && frame->height > 0 &&
+                (static_cast<int>(frame->width) != vid_w || static_cast<int>(frame->height) != vid_h))
+            {
+                qWarning() << "ch" << channel_ << "解码帧尺寸" << vid_w << "x" << vid_h
+                           << "→" << frame->width << "x" << frame->height
+                           << "，结束本 pass 重开流（缓冲与任务按新尺寸重建）";
+                resolutionChanged = true;
+                av_frame_unref(frame);
+                break;
+            }
+
             // ===== 4.3b 实时 RTSP：陈旧帧只解码不渲染 =====
             // 节拍器关掉后，积压只靠这里排。用帧的 PTS 换算出采集墙钟，跟当前墙钟
             // 比：差超过 kMaxLiveLatencyMs 说明这帧已经太旧，跳过 RGA/推理/绘制/emit，
@@ -2338,13 +2374,14 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             // close/munmap——RGA 同步调用在 av_frame_unref(frame) 之前完成，
             // 因此 unref 释放 surface 时 RGA 已读完，生命周期安全。
             //
-            // 审查点（vstride 假设）：这里把 RGA 的 vstride 参数直接传
-            // frame->height（见 4.5 调用），隐含假设 MPP 输出无垂直对齐填充。
-            // 若某些分辨率下 UV 平面按 16 行对齐产生 padding，色度平面会错位
-            // （画面偏色/横条纹）。更稳健的做法见 camera_preview_decoder.cpp：
-            // 用 planes[1].offset - planes[0].offset 再除以 pitch 反推真实 vstride。
+            // 审查点（vstride 口径）：RGA 的垂直步长现在按 DRM 描述符反推
+            // （planes[1].offset - planes[0].offset 除以 Y 的 pitch，见下面 src_vstride），
+            // 与 camera_preview_decoder 同一套口径。以前这里直接传 frame->height，
+            // 隐含"MPP 输出无垂直填充"的假设——1080 被对齐成 1088 时色度平面整体错位，
+            // 表现为画面偏色/横条纹（2026-12-08 审查 §2）。反推值不合理时仍退回 height。
             int src_fd = -1;
             int src_stride = vid_w;
+            int src_vstride = static_cast<int>(frame->height);
 
             if (frame->format == AV_PIX_FMT_DRM_PRIME)
             {
@@ -2353,6 +2390,23 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                 {
                     src_fd = desc->objects[0].fd;           // DMA-BUF fd
                     src_stride = desc->layers[0].planes[0].pitch;  // 实际 stride
+                    // 垂直步长同样要按**实际内存**算，不能拿 coded height 当 vstride
+                    // （2026-12-08 审查 §2 与 4.4 那条"审查点（vstride 假设）"是同一件事）：
+                    // MPP 把 UV 平面按 16 行对齐，1080 的物理行数是 1088，直接传 1080
+                    // 会让 RGA 从错误的偏移读色度平面，画面偏色/出现横条纹。
+                    // 与 camera_preview_decoder 用同一套反推口径：
+                    //   vstride = (UV 平面偏移 - Y 平面偏移) / Y 的 pitch。
+                    // 只在结果落在合理区间（不少于一行、不超过两行）时才采信，
+                    // 异常描述符一律退回 height，保持与改动前一致的行为。
+                    const AVDRMLayerDescriptor &layer = desc->layers[0];
+                    if (layer.nb_planes > 1 && src_stride > 0) {
+                        const int derived = static_cast<int>(
+                            (layer.planes[1].offset - layer.planes[0].offset) / src_stride);
+                        if (derived >= static_cast<int>(frame->height)
+                            && derived <= static_cast<int>(frame->height) * 2) {
+                            src_vstride = derived;
+                        }
+                    }
                 }
             }
 
@@ -2390,7 +2444,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                         frame->width, 
                         frame->height, 
                         src_stride, 
-                        frame->height,
+                        src_vstride,   // 不再是 frame->height：见上面 4.4 的 vstride 反推
                         RK_FORMAT_YCbCr_420_SP,
                         pImp, pCvt);
                 } else {

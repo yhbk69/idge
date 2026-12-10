@@ -286,6 +286,47 @@ void testAlarmOperations()
     bool marked = dao.markFalseAlarm(alarm.id);
     TEST_ASSERT(marked, "标记为误报");
 
+    // ── 终态守卫（2026-12-08 审查 §1 高危）────────────────────────────────
+    // 上面已经把这条标成 false_alarm（终态）。此后任何状态写都不许再动它：内存窗口那份
+    // 一旦被拽回 rectified，关机 syncToDatabase() 的 INSERT OR REPLACE 就会把处置人、
+    // 处置时间、整改照片整行盖掉——症状是"过一夜处置没了"，白天怎么点都正常。
+    TEST_ASSERT(!dao.updateStatus(alarm.id, "rectified"), "终态行拒绝被改回已确认");
+    const AlarmRecord held = dao.queryById(alarm.id);
+    TEST_ASSERT(held.status == "false_alarm", "终态行在库里没被改动");
+    // 三态的意义在调用方能不能决定"要不要动内存"：
+    //   Rejected = 库里是终态 → 内存一律不动；NotFound = 库里还没这条（排队落库）→ 以内存为准。
+    TEST_ASSERT(dao.tryUpdateStatus(alarm.id, "rectified") == AlarmDAO::WriteOutcome::Rejected,
+                "三态：终态回 Rejected");
+    TEST_ASSERT(dao.tryUpdateStatus("no-such-alarm-id", "rectified") == AlarmDAO::WriteOutcome::NotFound,
+                "三态：库里没这条回 NotFound");
+    TEST_ASSERT(!dao.markFalseAlarm(QStringLiteral("no-such-alarm-id")),
+                "不存在 id 的误报标记返回 false");
+
+    // 写前闸门的判据：只认**库里**的状态，内存给不给那个 id 都不影响
+    QStringList probeIds;
+    probeIds << alarm.id << QStringLiteral("no-such-alarm-id");
+    const QSet<QString> terminals = dao.terminalStatusIds(probeIds);
+    TEST_ASSERT(terminals.size() == 1 && terminals.contains(alarm.id),
+                "终态 id 闸门只含库里那条");
+
+    // 正向对照：非终态行照样能确认、能处置，处置之后又变回"改不动"
+    AlarmRecord fresh = alarm;
+    fresh.id = "test-alarm-terminal-2";
+    fresh.status = "pending";
+    TEST_ASSERT(dao.insertAlarm(fresh) == 1, "终态守卫用例：插入一条 pending");
+    TEST_ASSERT(dao.tryUpdateStatus(fresh.id, "rectified") == AlarmDAO::WriteOutcome::Written,
+                "三态：非终态行回 Written");
+    TEST_ASSERT(dao.dispose(fresh.id, "已现场纠正", "05-0101", "张伟", QString(),
+                            QStringLiteral("[]"), QString(), 0),
+                "非终态行可以写入处置");
+    TEST_ASSERT(dao.tryUpdateStatus(fresh.id, "rectified") == AlarmDAO::WriteOutcome::Rejected,
+                "disposed 之后同样拒绝再确认");
+    const AlarmRecord disposedRow = dao.queryById(fresh.id);
+    TEST_ASSERT(disposedRow.status == "disposed" && disposedRow.disposeResult == "已现场纠正"
+                    && disposedRow.disposePersonId == "05-0101",
+                "处置三列写进去了");
+    dao.remove(fresh.id);
+
     // 测试统计
     int total = dao.totalAlarmCount(now - 10000, now + 1000);
     TEST_ASSERT(total >= 6, "总报警次数统计");

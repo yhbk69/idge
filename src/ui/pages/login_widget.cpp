@@ -14,21 +14,20 @@
  *     进程的 /dev/video* 句柄数为 0（板端实测）——这是"门挡着的时候不碰摄像头"
  *     能成立的前提，也避免与智能识别页抢同一个 /dev/videoNN。
  *   - 「测试登录」与扫码走**完全同一条** startLogin(qrText) 路径，没有第二套解析分支；
- *     测试数据（plan/construction_qr.json）不进仓，多候选路径的找法见 loadFakePayload。
+ *     测试数据随包放在 assets/test/qr-login.json，路径由 RuntimePaths 统一解析。
  *     入口不上面：点左侧 IDGE 字样触发，属于隐蔽调试入口，避免无关人员登入。
  */
 #include "login_widget.h"
 
 #include "construction_session.h"
 #include "qr_scan_dialog.h"
+#include "runtime_paths.h"
 #include "theme.h"
 
 #include <QByteArray>
 #include <QDebug>
-#include <QDir>
 #include <QEvent>
 #include <QFile>
-#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -196,43 +195,22 @@ void LoginWidget::onScanClicked()
 }
 
 /**
- * @brief 读「测试登录」的伪造施工信息
+ * @brief 读「测试登录」的随包载荷 assets/test/qr-login.json
  * @param jsonText [out] 文件原文；**不可为空指针**（命中时直接解引用写入）
  * @param err      [out] 失败原因，可为空指针（内部每处都判了 if (err)）
  * @return true = 已把原文写进 jsonText；false = 没读到，原因在 err 里
  *
- * 失败有三类，提示各不相同（现场排障全靠这一行，绝不静默）：
- *   文件不存在（列出**每个试过的路径**）、存在但打不开（带 QFile::errorString）、
- *   存在但内容空白（"测试信息文件是空的"）。
- * 中途某个候选路径存在却读失败就**直接返回**，不再试后面的路径——
- * 这是有意的：空文件/权限问题多半是人为放错位置，继续往下找只会掩盖它。
+ * 路径只由 RuntimePaths::testLoginPayloadCandidates() 给出：安装态、构建态、
+ * 直接在工作区根启动三种情形各有一条，不再读 IDGE_PLAN_DIR，也不再找 plan/。
+ * 失败三类提示保持原样（文件不存在 / 打不开 / 空白），现场排障仍能一眼看到试过哪些路径。
+ * 中途某个候选存在却读失败就**直接返回**，不再试后面的路径——空文件/权限问题
+ * 多半是人为放错位置，继续往下找只会掩盖它。
  */
 bool LoginWidget::loadFakePayload(QString *jsonText, QString *err)
 {
-    // 候选路径按"最可能"排序，**必须多条**：RuntimePaths 全是相对 CWD 的，
-    // 经 run.sh 启动时 CWD 是 build/build_rk3588_linux，仓库根下的 plan/ 根本不在
-    // 相对路径上；而部署机上 plan/ 既不随克隆分发、也不该分发（伪造信息不进仓）。
-    // data/ 那条是部署机上真正可用的落点：data/ 是运行时就存在的数据目录。
-    // 新名在前、旧名在后：2026-11-04 起生产示例是 qr-login.json（qr-login-edge-v1），
-    // construction_qr.json 是换契约前的同内容副本，现场要是只认旧名也照样能用。
-    const QStringList fileNames = {QStringLiteral("/qr-login.json"),
-                                   QStringLiteral("/construction_qr.json")};
-    const QString cwd = QDir::currentPath();
-    QStringList candidates;
-    for (const QString &fileName : fileNames) {
-        candidates << qEnvironmentVariable("IDGE_PLAN_DIR") + fileName
-                   << cwd + QStringLiteral("/plan") + fileName
-                   << cwd + QStringLiteral("/../plan") + fileName
-                   << cwd + QStringLiteral("/../../plan") + fileName
-                   << cwd + QStringLiteral("/../../../plan") + fileName
-                   << cwd + QStringLiteral("/data") + fileName;
-    }
-
+    const QStringList candidates = RuntimePaths::testLoginPayloadCandidates();
     QStringList tried;
-    for (const QString &raw : candidates) {
-        if (raw.isEmpty())
-            continue;   // IDGE_PLAN_DIR 未设置时那条是空路径，不算"试过"
-        const QString path = QDir::cleanPath(raw);
+    for (const QString &path : candidates) {
         tried << path;
         QFile file(path);
         if (!file.exists())
@@ -255,12 +233,11 @@ bool LoginWidget::loadFakePayload(QString *jsonText, QString *err)
         return true;
     }
 
-    // 一个都没找到：把每个试过的路径都列出来，现场照着放文件就行，绝不静默也不崩
     if (err) {
-        *err = QString::fromUtf8("找不到测试登录信息文件，已尝试：\n%1")
+        *err = QString::fromUtf8("找不到随包测试登录载荷，已尝试：\n%1")
                    .arg(tried.join(QLatin1Char('\n')));
     }
-    qWarning() << "Test login payload not found; tried:" << tried;
+    qWarning() << "Packaged test login payload not found; tried:" << tried;
     return false;
 }
 

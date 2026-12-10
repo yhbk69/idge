@@ -10,6 +10,8 @@
 #include <QObject>
 #include <QVector>
 #include <QString>
+#include <QStringList>
+#include <QSet>
 #include <QPair>
 #include "alarm_manager.h"
 
@@ -150,7 +152,43 @@ public:
     // 更新操作
     // ========================================================================
 
-    // 更新状态
+    /**
+     * @brief 一次状态写的三种结局（2026-12-08 审查 §1 高危：报警终态可被覆盖）
+     *
+     * 为什么要把「0 行」拆开：本类的 UPDATE 全部带 `status NOT IN ('disposed','false_alarm')`
+     * 一类的守卫，所以「库里没这条」和「库里那条是终态、被守卫挡下」在返回值上原本长得
+     * 一样。而调用方（AlarmManager）对这两件事**必须做不同的动作**：
+     *   - 库里没这条：多半是刚产生的报警还排在 AlarmDbWriter 队列里（内存已有、库还没有），
+     *     此时以内存为准改状态是对的，否则本机按钮会「按下去没反应」；
+     *   - 库里是终态：绝不能动内存。内存副本一旦回退成 rectified/false_alarm，
+     *     关机 syncToDatabase() 的 INSERT OR REPLACE 会把库里的处置结论
+     *     （处置人/时间/照片）整行盖掉——那是伪造一次没发生过的处置。
+     * SQL 执行失败按 Rejected 处理（分不出来时一律取「不动内存」这个保守值）。
+     */
+    enum class WriteOutcome { Written, NotFound, Rejected };
+
+    /**
+     * @brief 带终态守卫的状态写，返回三态
+     * @note 终态行（disposed/false_alarm）永不再改，与 §3.7 和 AlarmDAO::dispose 同口径。
+     */
+    WriteOutcome tryUpdateStatus(const QString &id, const QString &status);
+
+    /// 三态版的标记误报，判据与 tryUpdateStatus 一致（复用 markFalseAlarm 的 SQL）
+    WriteOutcome tryMarkFalseAlarm(const QString &id, const QString &remark = QString(),
+                                   const QString &personId = QString(),
+                                   const QString &personName = QString(),
+                                   const QString &markedAt = QString());
+
+    /**
+     * @brief 从给定 id 里挑出**库里已是终态**的那些
+     * @note 给 syncToDatabase() 当闸门用：内存窗口是 1000 条环形副本，退出时要整批
+     *       INSERT OR REPLACE 回库，只要有一条内存副本比库里的终态旧，就会把处置盖掉。
+     *       id 按 400 个一批拼占位符（SQLite 默认变量上限 999），全部走绑定、无拼接注入面。
+     *       查询失败返回空集合并告警——退化成"不额外拦"，与改动前行为一致，不会更坏。
+     */
+    QSet<QString> terminalStatusIds(const QStringList &ids);
+
+    // 更新状态（终态守卫见 tryUpdateStatus；true = 确实改到了行）
     bool updateStatus(const QString &id, const QString &status);
 
     // 把当前所有未确认一次性置为已确认，返回受影响行数。

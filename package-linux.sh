@@ -68,7 +68,16 @@ cp -a "$ROOT_PWD/model/face" "$ROOT_PWD/model/library" "$ROOT_PWD/model/README.m
 # CLI 对照工具用 install 重链过的那份（源码树里那份 RPATH 还是绝对路径）
 cp "$INSTALL_DIR/model/face/face_recognition" "$STAGE/model/face/"
 
-cp -a "$ROOT_PWD/assets" "$STAGE/"
+# assets 只带运行期真正引用的三个文件：出厂默认视频源 assets/test/192.mp4
+# （ConfigManager_p.h:117、stream_editor_dialog.cpp:446）、模型自检用图
+# assets/test/test.jpg（runtime_paths.h、frmmain_settings_model.cpp:884）与测试登录载荷
+# assets/test/qr-login.json（runtime_paths.h、login_widget.cpp）。
+# 仓库根的 assets/ 还含现场图片/工人照片等开发期素材（约 88MB，含 68MB 现场照片），
+# 整拷会把现场资料带进交付包——2026-12-08 审查 §1 高危。新增运行期素材请显式加行。
+mkdir -p "$STAGE/assets/test"
+cp "$ROOT_PWD/assets/test/test.jpg"      "$STAGE/assets/test/"
+cp "$ROOT_PWD/assets/test/192.mp4"       "$STAGE/assets/test/"
+cp "$ROOT_PWD/assets/test/qr-login.json" "$STAGE/assets/test/"
 # ppocrv4 保持 bin+lib 原结构：demo 的 RUNPATH 是 $ORIGIN/../lib，自带
 # librknnrt.so 与主程序用的 rknpu2 版本可能不同，绝不能混进中央 lib/
 cp -a "$ROOT_PWD/3rdparty/ppocrv4" "$STAGE/3rdparty/"

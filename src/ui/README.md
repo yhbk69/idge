@@ -129,13 +129,13 @@
 - **门挡的是"检测与报警产生"，不是整个进程的网络出口**：GB28181 在 `main.cpp` 里按配置启动、
   WsClient 照连接、备份定时器照跑。它配置驱动、板上无 `gb28181` 段即静默跳过、不占摄像头、不产报警，
   挪进门内要改 `main()` 的作用域与 `unique_ptr` 生命周期，风险大于收益。如实写在这里，别当成"登录后才联网"。
-- **测试登录与扫码是同一条路**：`plan/construction_qr.json`（gitignore，不入库）读进来后
+- **测试登录与扫码是同一条路**：随包载荷 `assets/test/qr-login.json` 读进来后
   喂给与扫码完全相同的 `startLogin(qrText, &err)`，没有第二套解析/校验分支。
-  载荷按 `$IDGE_PLAN_DIR` → `plan/` → `../plan/` → `../../plan/` → `../../../plan/` →
-  `data/construction_qr.json` 顺序找：`RuntimePaths` 全是相对 CWD 的，而 `run.sh` 会先 cd 进
-  `build/build_rk3588_linux`，所以仓库根的 `plan/` 在运行时是**够不着的**（实测命中 `../../plan/`），
-  最后那条 `data/` 才是部署机上的真正落点。一个都没找到就把**每个试过的路径**列在中文提示里，
-  不静默、不崩。
+  载荷路径由 `RuntimePaths::testLoginPayloadCandidates()` 一处给出：安装态按
+  `<包根>/bin/idge` 上溯一级命中包内 `assets/test/`，构建态命中 build 目录里
+  CMake 软链出来的 `assets/test/`，直接在工作区根启动则命中工作区那份。
+  不再读 `IDGE_PLAN_DIR`，也不再找 `plan/` 与旧名 `construction_qr.json`。
+  一个都没找到就把**每个试过的路径**列在中文提示里，不静默、不崩。
 - **验证扫码只认真摄像头，测试数据只走「测试登录」**：不要把 `smartRecognition.camera` 临时指到
   一个含二维码的视频文件来"验扫码"——那是虚拟摄像头，验的是"解码器读文件"那条路，
   摄像头 + 光照 + 对焦 + 取景这一整条现场链路一步都没走到。要喂假数据就用登录页那颗
