@@ -64,7 +64,7 @@ VideoAlarmWidget::VideoAlarmWidget(QWidget *parent)
 
 // 骨架：标题 + QScrollArea + 一个装卡片的 contentWidget。
 // 布局末尾那条 addStretch() 是**必须的**：卡片少于 20 张时它把条目顶在上面，
-// 否则多出来的竖向空间会被均分成条目之间的空档（卡片是 setFixedHeight，
+// 否则多出来的竖向空间会被均分成条目之间的空档（卡片有最小高度，
 // 自己不会长大，但会在各自分到的格子里居中）。
 // refreshAlarms 的 insertWidget(i, …) 下标也默认这条 stretch 恒在末尾，删掉它就会错位。
 void VideoAlarmWidget::setupUi()
@@ -81,10 +81,10 @@ void VideoAlarmWidget::setupUi()
     mainLayout->setSpacing(0);
 
     // 标题：明确是"待办"而不是历史流水，处置完会自动从这里消失。
-    QLabel *title = new QLabel(QStringLiteral("未处理报警"));
-    title->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: bold; padding: 8px 12px; background: %3;")
+    title_ = new QLabel(QStringLiteral("未处理报警"));
+    title_->setStyleSheet(QString("color: %1; font-size:%2px; font-weight: bold; padding: 8px 12px; background: %3;")
                              .arg(theme::color(theme::TEXT)).arg(theme::FS_BODY).arg(theme::color(theme::PANEL)));
-    mainLayout->addWidget(title);
+    mainLayout->addWidget(title_);
 
     // 滚动区域
     scrollArea_ = new QScrollArea();
@@ -112,7 +112,7 @@ void VideoAlarmWidget::setupUi()
     mainLayout->addWidget(scrollArea_, 1);
 
     // 空态：无报警时盖住滚动区，给工人一个明确结论，而不是空白。
-    emptyLabel_ = new QLabel(QStringLiteral("暂无未处理报警\n设备运行正常"), this);
+    emptyLabel_ = new QLabel(QStringLiteral("暂无未处理报警"), this);
     emptyLabel_->setObjectName("alarmEmpty");
     emptyLabel_->setAlignment(Qt::AlignCenter);
     emptyLabel_->setWordWrap(true);
@@ -121,14 +121,6 @@ void VideoAlarmWidget::setupUi()
                                    .arg(theme::FS_BODY));
     emptyLabel_->hide();
     mainLayout->addWidget(emptyLabel_, 1);
-}
-
-void VideoAlarmWidget::updateEmptyState()
-{
-    if (!emptyLabel_ || !scrollArea_) return;
-    const bool empty = items_.isEmpty();
-    emptyLabel_->setVisible(empty);
-    scrollArea_->setVisible(!empty);
 }
 
 // 增量对齐（详见文件头【一条不变式】）。三步的顺序不能换：
@@ -161,9 +153,9 @@ void VideoAlarmWidget::refreshAlarms()
         wantedIds.append(alarms[i].id);
     }
 
-    // 空态/列表切换放在判重之前：首帧与“最后一条被确认/处置”这两种情况
-    // 都可能集合不变或直接走到下面的 return，漏掉这里就会一直停在上一个状态。
-    updateEmptyState();
+    title_->setText(QStringLiteral("未处理报警  %1").arg(AlarmManager::instance().unacknowledgedCount()));
+    emptyLabel_->setVisible(wantedIds.isEmpty());
+    scrollArea_->setVisible(!wantedIds.isEmpty());
 
     // 集合与顺序都没变 → 直接返回。没有新报警的刷新只剩上面那次 alarms() 拷贝
     // （1000 条内存记录，实测 1~3ms），这条路径是稳态下的绝大多数。
@@ -218,8 +210,6 @@ void VideoAlarmWidget::showEvent(QShowEvent *event)
     QWidget::showEvent(event);
     // 隐藏期间的报警不刷新，回到本页时补一次
     refreshAlarms();
-    // 补一次空态判定：refreshAlarms 在“集合未变”时会提前返回，不能指望它每次都刷。
-    updateEmptyState();
     // 隐藏期间补读定时器会直接返回（见 retryPendingThumbs），回页时重新接上
     if (!thumbRetryLeft_.isEmpty())
         scheduleThumbRetry();
@@ -251,7 +241,7 @@ void VideoAlarmWidget::retryPendingThumbs()
 
         QPixmap thumb;
         if (alarmImageExists(path))
-            thumb = loadThumbnailScaled(path, 64, 48);
+            thumb = loadThumbnailScaled(path, 88, 66);
         if (!thumb.isNull()) {
             thumbLabel->setText(QString());
             thumbLabel->setPixmap(thumb);
@@ -261,6 +251,8 @@ void VideoAlarmWidget::retryPendingThumbs()
         }
 
         if (--it.value() <= 0) {
+            thumbLabel->setText("无图");
+            itemImagePath_.remove(id);
             it = thumbRetryLeft_.erase(it);
         } else {
             keepGoing = true;
@@ -291,7 +283,7 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     itemWidget->setObjectName("alarmItem");
     // P0 触屏批次：80→110，侧栏报警卡整卡就是入口，戴手套时 80px 偏窄。
     // 侧栏列宽仍被 .ui 锁 280px；竖向让给命中区，宁可一屏少看几条。
-    itemWidget->setFixedHeight(110);
+    itemWidget->setMinimumHeight(110);
     // 整张卡片就是入口：光标 + 悬停变色。:hover 对普通 QWidget 要 WA_Hover 才发事件。
     itemWidget->setCursor(Qt::PointingHandCursor);
     itemWidget->setAttribute(Qt::WA_Hover, true);
@@ -306,7 +298,7 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     // 不要在这里用 QPixmap(path) 整幅解码 1280x720（见 loadThumbnailScaled 注释）
     QLabel *imageLabel = new QLabel();
     imageLabel->setObjectName("alarmThumb");
-    imageLabel->setFixedSize(64, 48);
+    imageLabel->setFixedSize(88, 66);
     imageLabel->setAlignment(Qt::AlignCenter);
 
     // 判"有图"必须**整幅或 sidecar 任一存在**：容量裁剪只删整幅、保住 64x48 的
@@ -317,7 +309,7 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     if (hasSource) {
         QElapsedTimer thumbProbe;
         thumbProbe.start();
-        QPixmap thumb = loadThumbnailScaled(alarm.imagePath, 64, 48);
+        QPixmap thumb = loadThumbnailScaled(alarm.imagePath, 88, 66);
         const qint64 thumbMs = thumbProbe.elapsed();
         if (perfProbe() && thumbMs > 3) {
             qWarning() << "[PROBE] thumbnail" << thumbMs << "ms" << alarm.imagePath;
@@ -336,6 +328,7 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     // 或被 SnapWriter 的队列延后）。只要给了路径就登记有限次补读，读到就替换掉"无图"。
     if (!alarm.imagePath.isEmpty() && !thumbShown) {
         itemImagePath_.insert(alarm.id, alarm.imagePath);
+        imageLabel->setText("加载中");
         thumbRetryLeft_.insert(alarm.id, kThumbRetryAttempts);
         scheduleThumbRetry();
     }
@@ -349,14 +342,16 @@ QWidget *VideoAlarmWidget::createAlarmItem(const AlarmRecord &alarm)
     QVBoxLayout *infoLayout = new QVBoxLayout();
     infoLayout->setSpacing(2);
 
-    QLabel *classLabel = new QLabel(QString("%1 %2%")
-        .arg(alarm_labels::classNameZh(alarm.className))
-        .arg(alarm.confidence * 100, 0, 'f', 0));
+    const QString event = alarm.isFenceAlarm
+        ? (alarm.alarmType == "fence_out" ? QStringLiteral("人员离岗") : QStringLiteral("闯入禁区"))
+        : alarm_labels::classNameZh(alarm.className);
+    auto *classLabel = new QLabel(event);
+    classLabel->setWordWrap(true);
     classLabel->setObjectName("alarmClass");
     infoLayout->addWidget(classLabel);
 
     QDateTime dt = QDateTime::fromString(alarm.alarmTime, Qt::ISODate);
-    QLabel *metaLabel = new QLabel(QString("%1 · 摄像头%2")
+    QLabel *metaLabel = new QLabel(QString("%1\n摄像头%2")
                                        .arg(dt.toString("HH:mm:ss"))
                                        .arg(alarm.channel + 1));
     metaLabel->setObjectName("alarmChannel");   // 与原来同一档字号/颜色，不新增样式

@@ -96,8 +96,6 @@ private:
     Gb28181Manager *gb28181_ = nullptr;
     OnvifService *onvifService_ = nullptr;
     QThread *onvifThread_ = nullptr;
-    QPushButton *scanButton_ = nullptr;
-    QLabel *sourceLabel_ = nullptr;
     int maxSelect_ = 4;
     QVector<SelectedCamera> selection_;
     bool annotated_ = true;
@@ -113,6 +111,7 @@ private slots:
     void initForm();
     /** @brief 处理播放器按钮点击事件 */
     void btnClicked(const QString &objName);
+public slots:
     /** @brief 打开 ONVIF 搜索弹窗并应用选择 */
     void startScanDialog();
 };

@@ -2,17 +2,12 @@
 // alarm_detail_dialog.cpp - 单条报警详情框实现
 // ============================================================================
 //
-// 【所属模块】src/ui/widgets。这个框存在的唯一理由是"判是不是误报"，
-//   所以版面把绝大部分高度让给抓拍预览（setStretch 3:1），信息网格只占一小条。
-// 【渲染口径的两处外部依赖】
-//   - 施工信息按 construction_info 的键**逐行**渲染，标签/顺序来自
-//     ConstructionInfo::fieldsFromJson()，与 ConstructionDetailDialog 同一份口径
-//     ⇒ 协议加字段时这里不用改。
-//   - 配色/字阶一律走 theme::，不写死色值（见 src/ui/core/theme.h 的第一条约定）。
-// 【只读不改】状态变化一律 emit 信号给调用方，本框自己不写库。唯一的例外是
-//   文件末尾那个 ui::commitAlarmDisposal()：它是"提交处置"的落库收口，放在这个
-//   文件里只为让两个调用点不必各抄一遍八字段的 disposeAlarmById 调用。
-// ============================================================================
+// 抓拍与回放共享一行，底部操作固定，长表单可独立触摸滚动。
+#include "ConfigManager.h"
+#include "alarm_dao.h"
+#include <QTimer>
+#include <QPainter>
+#include <QDateTime>
 #include "alarm_detail_dialog.h"
 #include "alarm_labels.h"
 #include "capture_dialog.h"
@@ -46,6 +41,37 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+
+// 只读进度条。报警位置由文件内的实际偏移决定，老文件不猜时间。
+class ClipTimeline final : public QWidget
+{
+public:
+    ClipTimeline() { setFixedHeight(42); }
+    void setTimes(qint64 position, qint64 duration, qint64 alarm) {
+        position_ = position;
+        duration_ = duration;
+        alarm_ = alarm;
+        update();
+    }
+    void finish() { position_ = duration_; update(); }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        if (duration_ <= 0) return;
+        QPainter p(this);
+        const QString time = QString("%1 / %2 秒").arg(position_ / 1000.0, 0, 'f', 1)
+                                                 .arg(duration_ / 1000.0, 0, 'f', 1);
+        const int length = qMax(1, width() - p.fontMetrics().horizontalAdvance(time) - 24);
+        const auto x = [=](qint64 t) { return int(qBound<qint64>(0, t, duration_) * length / duration_); };
+        p.fillRect(3, 17, length, 8, QColor(theme::color(theme::BORDER)));
+        p.fillRect(3, 17, x(position_), 8, QColor(theme::color(theme::ACCENT)));
+        if (alarm_ >= 0)
+            p.fillRect(x(alarm_), 4, 6, 34, QColor(theme::color(theme::DANGER)));
+        p.setPen(QColor(theme::color(theme::TEXT)));
+        p.drawText(rect(), Qt::AlignRight | Qt::AlignVCenter, time);
+    }
+private:
+    qint64 position_ = 0, duration_ = 0, alarm_ = -1;
+};
 
 namespace {
 
@@ -86,13 +112,19 @@ int disposePhotoCountFromJson(const QString &stored)
 
 }  // namespace
 
-// 构造：记录按值存进 alarm_（之后外部再改这份记录不会影响已打开的框），
-// 然后建 UI、读一次盘上的抓拍。全程 GUI 线程，耗时点只有那次图片解码。
 AlarmDetailDialog::AlarmDetailDialog(const AlarmRecord &alarm, QWidget *parent)
     : QDialog(parent), alarm_(alarm)
 {
     setupUi();
     loadScreenshot();
+    if (snapshot_.isNull() && !alarm_.imagePath.isEmpty()) {
+        auto *retry = new QTimer(this);
+        connect(retry, &QTimer::timeout, this, [this, retry, remaining = 10]() mutable {
+            loadScreenshot();
+            if (!snapshot_.isNull() || --remaining == 0) retry->stop();
+        });
+        retry->start(300);
+    }
 }
 
 // 播放线程必须在这里停：~QDialog 的函数体跑完才轮到对象树析构子控件，
@@ -106,25 +138,17 @@ AlarmDetailDialog::~AlarmDetailDialog()
 
 // 版面装配。几处不能照字面"简化"的写法：
 //   · 尺寸按父窗所在屏取（见下面注释），不用 primaryScreen；
-//   · 行序固定为 通道/类别/报警级别/置信度/状态/视频，时间和 uuid 两行已按要求撤下；
-//   · 底部三颗钮是手搭的 QHBoxLayout，所以"确认在左、取消在右"这条口径
-//     要靠 addWidget 的先后自己保证（Qt 只对标准框按 ButtonRole 重排）。
 void AlarmDetailDialog::setupUi()
 {
     setWindowTitle("报警详情");
-    setStyleSheet(QString("background: %1; color: %2;").arg(theme::color(theme::PANEL), theme::color(theme::TEXT)));
-
-    // 尺寸按"父窗所在那块屏"取，不按 primaryScreen：调试机上 primary 是外接屏，
-    // 而岗位用的 DSI 触摸屏才是这块对话框真正要填满的那块。
-    // 480x520 是鼠标时代的值 —— 10 寸 226PPI 屏上约等于 5.4cm x 5.8cm，
-    // 里面那张 440x280 的抓拍预览实际只有 2x1.2cm，判不了"这是不是误报"，
-    // 而判是不是误报正是这个对话框唯一存在的理由。
-    QScreen *scr = parentWidget() ? QGuiApplication::screenAt(parentWidget()->frameGeometry().center())
-                                  : nullptr;
-    if (!scr) scr = QGuiApplication::primaryScreen();
-    const QRect avail = scr ? scr->availableGeometry() : QRect(0, 0, 1920, 1080);
-    setMinimumSize(900, 720);
-    resize(qMin(1280, avail.width() - 80), qMin(980, avail.height() - 60));
+    setStyleSheet(QString("QDialog {background:%1; color:%2;}").arg(
+        theme::color(theme::PANEL), theme::color(theme::TEXT)));
+    // 与所属主窗同屏，放大时仅切换同一窗口中的可见列，保留 GL 上下文。
+    setProperty("idgeTouchDialogCompact", true);
+    const auto *host = parentWidget() ? parentWidget()->window() : nullptr;
+    const QRect area = host ? host->geometry() : QGuiApplication::primaryScreen()->geometry();
+    setGeometry(area);
+    if (host && host->isFullScreen()) setWindowState(Qt::WindowFullScreen);
 
     QVBoxLayout *mainLay = new QVBoxLayout(this);
     mainLay->setContentsMargins(16, 16, 16, 12);
@@ -137,22 +161,33 @@ void AlarmDetailDialog::setupUi()
     QHBoxLayout *contentRow = new QHBoxLayout();
     contentRow->setSpacing(16);
 
-    QVBoxLayout *mediaCol = new QVBoxLayout();
-    mediaCol->setSpacing(10);
-
+    photoColumn_ = new QWidget;
+    movieColumn_ = new QWidget;
+    contentRow->addWidget(photoColumn_, 1);
+    contentRow->addWidget(movieColumn_, 1);
+    auto *photo = new QVBoxLayout(photoColumn_);
+    auto *movie = new QVBoxLayout(movieColumn_);
+    photo->setContentsMargins(0, 0, 0, 0);
+    movie->setContentsMargins(0, 0, 0, 0);
+    photo->addWidget(new QLabel("报警抓拍"));
+    movie->addWidget(new QLabel("报警视频"));
     imageLabel_ = new QLabel();
     imageLabel_->setMinimumSize(360, 220);
-    imageLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     imageLabel_->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 4px;")
                                    .arg(theme::color(theme::BG), theme::color(theme::BORDER)));
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setText("无截图");
-    mediaCol->addWidget(imageLabel_, 3);
+    imageLabel_->installEventFilter(this);
+    photo->addWidget(imageLabel_, 1);
+    zoomPhoto_ = new QPushButton("放大查看");
+    zoomPhoto_->setEnabled(false);
+    zoomPhoto_->setStyleSheet(theme::mainButton(theme::FIELD));
+    connect(zoomPhoto_, &QPushButton::clicked, this, [this] { focusMedia(photoColumn_); });
+    photo->addWidget(zoomPhoto_);
+    setupVideoPane(movie);
+    mainLay->addLayout(contentRow, 3);
 
-    setupVideoPane(mediaCol);
-    contentRow->addLayout(mediaCol, 3);
-
-    // 右列：基础信息 + 施工信息 + 处置表单 + 操作按钮，全部在一列里。
     QWidget *infoPanel = new QWidget(this);
     infoPanel->setObjectName(QStringLiteral("alarmInfoPanel"));
     infoPanel->setMinimumWidth(420);
@@ -164,39 +199,6 @@ void AlarmDetailDialog::setupUi()
     // 全量摊开（construction_info 最多近 20 行）会把截图挤没；只留三项又不够判误报。
     // 单列 QFormLayout：标签固定、值列占满剩余宽度并自动换行。
     // 旧版两列 QGridLayout 在窄窗口下把值列压到几十像素，只能截断。
-    auto makeForm = []() {
-        auto *form = new QFormLayout();
-        form->setHorizontalSpacing(10);
-        form->setVerticalSpacing(6);
-        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
-        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        // 标签过长（如"施工计划(taskId)"）且列宽不够时，标签换到值上方，不挤压值列。
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        return form;
-    };
-    auto addRow = [](QFormLayout *form, const QString &label, const QString &value,
-                     const char *color, bool bold) {
-        auto *lbl = new QLabel(label + QStringLiteral("："));
-        lbl->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-        auto *val = new QLabel(value);
-        val->setStyleSheet(theme::text(color, theme::FS_BODY, bold));
-        val->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        val->setWordWrap(true);
-        val->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        form->addRow(lbl, val);
-        return val;
-    };
-
-    QString levelText;
-    const char *levelColor = theme::TEXT;
-    switch (alarm_.alarmLevel) {
-    case 1: levelText = QString::fromUtf8("紧急"); levelColor = theme::DANGER; break;
-    case 2: levelText = QString::fromUtf8("重要"); levelColor = theme::WARNING; break;
-    case 3: levelText = QString::fromUtf8("一般"); break;
-    case 4: levelText = QString::fromUtf8("提示"); break;
-    default: levelText = QString::fromUtf8("未知（%1）").arg(alarm_.alarmLevel); break;
-    }
-
     QString statusText;
     const char *statusColor = theme::WARNING;   // 未确认
     if (alarm_.status == QLatin1String("rectified")) {
@@ -212,21 +214,23 @@ void AlarmDetailDialog::setupUi()
         statusText = QString::fromUtf8("未确认");
     }
 
-    QFormLayout *infoForm = makeForm();
-    addRow(infoForm, "摄像头", QStringLiteral("摄像头 %1").arg(alarm_.channel + 1),
-           theme::TEXT, false);
-    addRow(infoForm, "类别", alarm_labels::classNameZh(alarm_.className), theme::TEXT, false);
-    addRow(infoForm, "报警级别", levelText, levelColor, true);
-    addRow(infoForm, "置信度",
-           QStringLiteral("%1%").arg(alarm_.confidence * 100, 0, 'f', 1),
-           theme::TEXT, false);
-    statusLabel_ = addRow(infoForm, "状态", statusText, statusColor, true);
-    infoPanelLay->addLayout(infoForm);
+    auto *summary = new QHBoxLayout;
+    const auto event = alarm_.isFenceAlarm
+        ? (alarm_.alarmType == "fence_out" ? QStringLiteral("人员离岗") : QStringLiteral("闯入禁区"))
+        : alarm_labels::classNameZh(alarm_.className);
+    auto *caption = new QLabel(QString("%1      摄像头 %2      %3")
+        .arg(event).arg(alarm_.channel + 1).arg(QDateTime::fromString(alarm_.alarmTime, Qt::ISODate)
+            .toString("yyyy-MM-dd HH:mm:ss")));
+    caption->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
+    summary->addWidget(caption);
+    statusLabel_ = new QLabel(statusText);
+    statusLabel_->setStyleSheet(theme::text(statusColor, theme::FS_BODY, true));
+    summary->addSpacing(24);
+    summary->addWidget(statusLabel_);
+    summary->addStretch();
+    infoPanelLay->addLayout(summary);
+    setupDisposeArea(infoPanelLay);
 
-    // 施工信息：只留现场判断误报最常用的 5 项，其余（角色/施工计划/线路/人数等）
-    // 去「施工详情」看。视频、模型版本、围栏版本不再进信息区：
-    // 视频有左侧片段格，版本是技术溯源，现场不看。
-    // 旧版把"负责人/施工id/施工内容"的历史重复键也铺出来，行数翻倍且没有新信息，已去掉。
     const QVector<session::ConstructionField> construction =
         session::ConstructionInfo::fieldsFromJson(alarm_.constructionJson);
     static const QStringList kKeepFields = {
@@ -244,85 +248,40 @@ void AlarmDetailDialog::setupUi()
             kept.append(field);
         }
     }
-    if (kept.isEmpty()) {
-        QLabel *none = new QLabel(QStringLiteral("施工信息：该报警产生时未登录"));
-        none->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
-        infoPanelLay->addWidget(none);
-    } else {
-        QLabel *section = new QLabel(QStringLiteral("施工信息"));
-        section->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-        infoPanelLay->addWidget(section);
-        QFormLayout *constructionForm = makeForm();
-        for (const session::ConstructionField &field : kept)
-            addRow(constructionForm, field.label, field.value, theme::TEXT, false);
-        infoPanelLay->addLayout(constructionForm);
+    if (!kept.isEmpty()) {
+        QStringList lines;
+        for (const auto &field : kept) lines << field.label + "  " + field.value;
+        auto *context = new QLabel(lines.join("       "));
+        context->setTextFormat(Qt::PlainText);
+        context->setWordWrap(true);
+        context->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+        infoPanelLay->addWidget(context);
     }
-
-    // 处置区（2026-11-06 加）：终态行只回显，非终态行才铺可填表单。
-    setupDisposeArea(infoPanelLay);
-
-    // 按钮紧跟信息列底部，不再横跨整个弹窗；左侧证据区保持通高。
-
-    // 按钮区域：确认误报 | 不是误报 | 取消
-    QHBoxLayout *btnLay = new QHBoxLayout();
-    btnLay->setSpacing(8);
-
-    // 三颗动作钮共用一个非终态判据（disposeForm_ 非空 = 还能改状态）：
-    //   - 「提交处置」：库里 disposed/false_alarm 的 UPDATE 带终态守卫，铺出来
-    //     按下去必然"没反应"，那比不铺更坏；
-    //   - 「不是误报」走的 acknowledgeAlarmById → AlarmDAO::updateStatus **没有**
-    //     终态守卫，铺出来按下去会把 disposed/false_alarm 直接改回 rectified，
-    //     等于在界面上给终态回退开后门（审计 P1-2）；「确认误报」同样不该出现在终态行。
-    // 终态行只剩「取消」，回显由上方处置记录区承担。
-    if (disposeForm_) {
-        QPushButton *btnFalse = new QPushButton("确认误报");
-        btnFalse->setMinimumHeight(56);   // 工人戴手套点按，按钮不低于 56px
-        btnFalse->setStyleSheet(
-            QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
-                    "QPushButton:hover { background: %2; }")
-                .arg(theme::color(theme::TEXT), theme::color(theme::DANGER))
-                .arg(theme::FS_BODY));
-        connect(btnFalse, &QPushButton::clicked, this, &AlarmDetailDialog::onMarkFalsePositive);
-        btnLay->addWidget(btnFalse);
-
-        QPushButton *btnNormal = new QPushButton("不是误报");
-        btnNormal->setMinimumHeight(56);
-        btnNormal->setStyleSheet(
-            QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
-                    "QPushButton:hover { background: %2; }")
-                .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
-                .arg(theme::FS_BODY));
-        connect(btnNormal, &QPushButton::clicked, this, &AlarmDetailDialog::onMarkNormal);
-        btnLay->addWidget(btnNormal);
-
-        QPushButton *btnDispose = new QPushButton("提交处置");
-        btnDispose->setMinimumHeight(56);
-        btnDispose->setStyleSheet(
-            QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
-                    "QPushButton:hover { background: %2; }")
-                .arg(theme::color(theme::TEXT), theme::color(theme::INFO))
-                .arg(theme::FS_BODY));
-        connect(btnDispose, &QPushButton::clicked, this, &AlarmDetailDialog::onSubmitDispose);
-        btnLay->addWidget(btnDispose);
-    }
-
-    btnLay->addStretch();
-
-    QPushButton *btnCancel = new QPushButton("取消");
-    btnCancel->setMinimumHeight(56);
-    btnCancel->setStyleSheet(
-        QString("QPushButton { color: %1; background: %2; border-radius: 4px; padding: 8px 12px; font-size:%3px; }"
-                "QPushButton:hover { background: %2; }")
-            .arg(theme::color(theme::TEXT), theme::color(theme::HOVER))
-            .arg(theme::FS_BODY));
-    connect(btnCancel, &QPushButton::clicked, this, &QDialog::reject);
-    btnLay->addWidget(btnCancel);
-
-    // 信息少时按钮沉到右列底部；信息多时也不至于跟着内容飘到一半。
     infoPanelLay->addStretch();
-    infoPanelLay->addLayout(btnLay);
-
-    // 右列进滚动区：滚动条按需出现；enableTouchScroll 挂 QScroller，触屏可拖。
+    actions_ = new QWidget;
+    auto *buttons = new QHBoxLayout(actions_);
+    buttons->setContentsMargins(0, 0, 0, 0);
+    buttons->setSpacing(20);
+    auto action = [this, buttons](QString text, const char *color, auto slot) {
+        auto *button = new QPushButton(text);
+        button->setMinimumWidth(180);
+        button->setStyleSheet(theme::mainButton(color));
+        connect(button, &QPushButton::clicked, this, slot);
+        buttons->addWidget(button);
+        return button;
+    };
+    if (disposeForm_) {
+        auto *mark = action("标记误报", theme::FIELD, &AlarmDetailDialog::onMarkFalsePositive);
+        mark->setStyleSheet(mark->styleSheet() + QString("QPushButton {border:2px solid %1; color:%1;}")
+            .arg(theme::color(theme::DANGER)));
+    }
+    buttons->addStretch();
+    action("关闭", theme::FIELD, &AlarmDetailDialog::reject);
+    if (disposeForm_) {
+        if (alarm_.status != "rectified")
+            action("确认报警", theme::BTN_SECONDARY, &AlarmDetailDialog::onMarkNormal);
+        action("提交处置", theme::ACCENT, &AlarmDetailDialog::onSubmitDispose);
+    }
     QScrollArea *infoScroll = new QScrollArea(this);
     infoScroll->setWidgetResizable(true);
     infoScroll->setFrameShape(QFrame::NoFrame);
@@ -330,8 +289,10 @@ void AlarmDetailDialog::setupUi()
     infoScroll->setStyleSheet(QStringLiteral("QScrollArea, QWidget#alarmInfoPanel { background: transparent; }"));
     infoScroll->setWidget(infoPanel);
     QtHelper::enableTouchScroll(infoScroll);
-    contentRow->addWidget(infoScroll, 2);
-    mainLay->addLayout(contentRow, 1);
+    details_ = infoScroll;
+    mainLay->addWidget(details_, 2);
+    mainLay->addWidget(actions_);
+    for (auto *button : findChildren<QPushButton *>()) button->setAutoDefault(false);
 }
 
 // 读盘上的抓拍图。两个失败分支都只改文案、不打扰用户：
@@ -375,6 +336,9 @@ void AlarmDetailDialog::loadScreenshot()
     // 所以缩略图兜底只在窗口标题里说清，避免"这是原图"的误会。
     setWindowTitle(thumbnailOnly ? QString::fromUtf8("报警详情（截图已被容量清理，显示缩略图）")
                                  : QString::fromUtf8("报警详情"));
+    zoomPhoto_->setEnabled(true);
+    zoomPhoto_->setProperty("thumbnailOnly", thumbnailOnly);
+    zoomPhoto_->setText(thumbnailOnly ? "放大缩略图" : "放大查看");
     rescaleScreenshot();
 }
 
@@ -414,7 +378,7 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
 
     clipPosterImage_ = new QLabel(videoPoster_);
     clipPosterImage_->setMinimumSize(320, 180);
-    clipPosterImage_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    clipPosterImage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     clipPosterImage_->setAlignment(Qt::AlignCenter);
     posterLay->addWidget(clipPosterImage_, 1);
 
@@ -431,89 +395,159 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
     videoStack_->setCurrentIndex(0);
     mediaCol->addWidget(videoPane_, 2);
 
-    if (playableClipPath().isEmpty()) {
-        // 没得播就别装成"点我"：光标与文案都要说清是没生成还是已被清理——
-        // 这两种在现场是不同的事（前者是还没写完，后者是媒体按容量清掉了）。
-        clipHint_->setText(alarm_.videoPath.isEmpty()
-                               ? QString::fromUtf8("视频未生成（报警后约 2 秒才写）")
-                               : QString::fromUtf8("视频已清理"));
-    } else {
-        clipHint_->setText(QString::fromUtf8("▶ 点击播放片段"));
-        videoPoster_->setCursor(Qt::PointingHandCursor);
-        videoPoster_->installEventFilter(this);
+    timeline_ = new ClipTimeline;
+    mediaCol->addWidget(timeline_);
+    auto *controls = new QHBoxLayout;
+    controls->setSpacing(16);
+    play_ = new QPushButton("播放");
+    replay_ = new QPushButton("重新播放");
+    zoomClip_ = new QPushButton("视频全屏");
+    for (auto *button : {play_, replay_, zoomClip_}) {
+        button->setStyleSheet(theme::mainButton(button == play_ ? theme::BTN_SECONDARY : theme::FIELD));
+        controls->addWidget(button);
     }
-    rescaleScreenshot();
+    mediaCol->addLayout(controls);
+    connect(play_, &QPushButton::clicked, this, [this] {
+        if (!clipDecoder_ || videoStack_->currentIndex() == 0) {
+            startClipPlayback();
+            return;
+        }
+        paused_ = !paused_;
+        clipDecoder_->pauseClip(paused_);
+        play_->setText(paused_ ? "继续" : "暂停");
+    });
+    connect(replay_, &QPushButton::clicked, this, &AlarmDetailDialog::startClipPlayback);
+    connect(zoomClip_, &QPushButton::clicked, this, [this] { focusMedia(movieColumn_); });
+    videoPoster_->installEventFilter(this);
+    for (auto *label : {clipPosterImage_, clipHint_})
+        label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto &manager = AlarmManager::instance();
+    connect(&manager, &AlarmManager::videoClipAttached, this,
+            [this](const QStringList &ids, const QString &path, const QString &web) {
+        if (!ids.contains(alarm_.id)) return;
+        alarm_.videoPath = path;
+        refreshClip();
+        if (web.isEmpty()) clipHint_->setText("视频生成失败");
+    });
+    connect(&manager, &AlarmManager::videoClipSkipped, this,
+            [this](const QStringList &ids, const QString &) {
+        if (ids.contains(alarm_.id)) clipHint_->setText("视频生成失败");
+    });
+    // 列表的快照可能早于视频写完，先订阅再补查，消除窗口期。
+    if (alarm_.videoPath.isEmpty() && !alarm_.id.isEmpty())
+        alarm_.videoPath = AlarmDAO().queryById(alarm_.id).videoPath;
+    refreshClip();
+}
+
+void AlarmDetailDialog::refreshClip()
+{
+    const bool ready = !playableClipPath().isEmpty();
+    play_->setEnabled(ready);
+    replay_->setEnabled(ready);
+    zoomClip_->setEnabled(ready || (details_ && details_->isHidden()));
+    if (ready) {
+        clipHint_->setText("点击播放");
+        return;
+    }
+    if (!alarm_.videoPath.isEmpty()) {
+        clipHint_->setText("视频已清理或不可用");
+        return;
+    }
+    const auto &cfg = ConfigManager::instance();
+    const auto time = QDateTime::fromString(alarm_.alarmTime, Qt::ISODate);
+    const qint64 age = time.msecsTo(QDateTime::currentDateTime());
+    const int remaining = (cfg.clipWindow().post + 6) * 1000 - int(qBound<qint64>(0, age, 60000));
+    if (!time.isValid() || remaining <= 0 || !cfg.recordingEnabled()) {
+        clipHint_->setText("暂无录像");
+        return;
+    }
+    clipHint_->setText("录像生成中");
+    QTimer::singleShot(remaining, this, [this] {
+        if (clipHint_->text() == "录像生成中") clipHint_->setText("暂无录像");
+    });
+}
+
+void AlarmDetailDialog::focusMedia(QWidget *pane)
+{
+    const bool expand = !details_->isHidden();
+    details_->setVisible(!expand);
+    actions_->setVisible(!expand);
+    photoColumn_->setVisible(!expand || pane == photoColumn_);
+    movieColumn_->setVisible(!expand || pane == movieColumn_);
+    zoomPhoto_->setText(expand ? "返回详情" :
+        (zoomPhoto_->property("thumbnailOnly").toBool() ? "放大缩略图" : "放大查看"));
+    zoomClip_->setText(expand ? "返回详情" : "视频全屏");
+    if (!expand) zoomClip_->setEnabled(play_->isEnabled());
+    if (expand && pane == photoColumn_ && clipDecoder_ && !paused_ && videoStack_->currentIndex() == 1)
+        play_->click();
+    QTimer::singleShot(0, this, [this] { rescaleScreenshot(); });
 }
 
 void AlarmDetailDialog::startClipPlayback()
 {
     const QString mp4 = playableClipPath();
-    if (mp4.isEmpty())
+    stopClipPlayback();
+    if (mp4.isEmpty()) {
+        refreshClip();
         return;
-
-    if (!clipDecoder_) {
-        // PreviewOnly：不建 PpeTask、不分配 640 缓冲池、不碰 NPU（见该枚举的注释）。
-        // **parent 必须是 nullptr**：FFmpegVideoDecoder::start() 里要 moveToThread(thread_)
-        // 把自己搬到解码线程，而带 parent 的对象 Qt 拒绝移动（实测打
-        // "QObject::moveToThread: Cannot move objects with a parent"）——移动失败就是
-        // decodeLoop 挂在 GUI 线程上跑，点一下封面整个界面卡住到片段放完。
-        // 与 qr_scan_dialog / 智能识别页同一口径：无 parent，收尾自己 stop() + delete。
-        clipDecoder_ = new FFmpegVideoDecoder(nullptr,
-                                              FFmpegVideoDecoder::InferenceMode::PreviewOnly);
-        connect(clipDecoder_, &FFmpegVideoDecoder::frameReady,
-                clipView_, &GLVideoWidget::onFrameReady, Qt::DirectConnection);
-        connect(clipDecoder_, &FFmpegVideoDecoder::error, this, [this](const QString &msg) {
-            qWarning().noquote() << "[AlarmDetail] 片段播放失败:" << msg;
-            // 这里**不能**调 stopClipPlayback()（它会 delete 发信号的那个对象）：
-            // start() 里"上一次解码线程还没退干净"那条拒绝分支是**在 GUI 线程同步**
-            // emit error 的，本槽于是直连、在 emit 的调用栈里把 sender 删掉，
-            // start() 返回时继续摸自己的成员就是 use-after-free。
-            // 退回封面让用户再点一次即可，真正的收尾交给析构或下一次点击。
-            videoStack_->setCurrentIndex(0);
-            clipHint_->setText(QString::fromUtf8("▶ 播放失败：%1").arg(msg));
-        });
-        // 文件源放完就是 PassEnd::StreamEnded（没开 loop，也不会重连），finished 是唯一
-        // 的"放完了"通知。回到封面而不是停在最后一帧：冻住的那帧容易被当成还在播。
-        connect(clipDecoder_, &FFmpegVideoDecoder::finished, this, [this]() {
-            if (videoStack_->currentIndex() == 1) {
-                videoStack_->setCurrentIndex(0);
-                clipHint_->setText(QString::fromUtf8("▶ 再点一次可重播"));
-            }
-        });
     }
+    // 重新播放使用新解码器，忽略上一轮排队中的进度与结束信号。
+    const int id = playbackId_;
+    clipDecoder_ = new FFmpegVideoDecoder(nullptr, FFmpegVideoDecoder::InferenceMode::PreviewOnly);
+    clipDecoder_->enableClipTimeline();
+    connect(clipDecoder_, &FFmpegVideoDecoder::frameReady,
+            clipView_, &GLVideoWidget::onFrameReady, Qt::DirectConnection);
+    connect(clipDecoder_, &FFmpegVideoDecoder::clipProgress, this,
+            [this, id](qint64 pos, qint64 duration, qint64 offset) {
+        if (playbackId_ == id) timeline_->setTimes(pos, duration, offset);
+    });
+    connect(clipDecoder_, &FFmpegVideoDecoder::error, this, [this, id](const QString &msg) {
+        if (playbackId_ != id) return;
+        qWarning() << "[AlarmDetail] 播放失败" << msg;
+        videoStack_->setCurrentIndex(0);
+        play_->setText("播放");
+        clipHint_->setText("播放失败，请重试");
+    });
+    connect(clipDecoder_, &FFmpegVideoDecoder::finished, this, [this, id] {
+        if (playbackId_ != id || videoStack_->currentIndex() != 1) return;
+        timeline_->finish();
+        videoStack_->setCurrentIndex(0);
+        play_->setText("播放");
+        clipHint_->setText("播放结束");
+    });
+    paused_ = false;
+    timeline_->setTimes(0, 0, -1);
+    play_->setText("暂停");
     videoStack_->setCurrentIndex(1);
     clipDecoder_->start(mp4);
 }
 
 void AlarmDetailDialog::stopClipPlayback()
 {
+    ++playbackId_;
     if (clipDecoder_) {
-        // stop() 已经把解码线程 join 掉（frameReady 不可能再发），所以这里可以直接 delete；
-        // 无 parent 的对象放到 deleteLater 反而要等事件循环，关框路径不一定还转。
         clipDecoder_->stop();
         delete clipDecoder_;
         clipDecoder_ = nullptr;
     }
-    if (videoStack_)
-        videoStack_->setCurrentIndex(0);
+    if (videoStack_) videoStack_->setCurrentIndex(0);
 }
 
 bool AlarmDetailDialog::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == videoPoster_ && event->type() == QEvent::MouseButtonRelease) {
-        startClipPlayback();
-        return true;
+    if (event->type() == QEvent::MouseButtonRelease) {
+        if (watched == videoPoster_ && play_->isEnabled()) {
+            startClipPlayback();
+            return true;
+        }
+        if (watched == imageLabel_ && !snapshot_.isNull()) {
+            focusMedia(photoColumn_);
+            return true;
+        }
     }
     return QDialog::eventFilter(watched, event);
 }
 
-// ============================================================================
-// rescaleScreenshot / resizeEvent - 预览图按当前预览区重画
-// ============================================================================
-// 只在构造时缩一次的话，图就被钉在 label 的**最小**尺寸上（对话框后来长到 1240x1060，
-// 图还是那张 660x420）。原始 pixmap 存在 snapshot_ 里，缩放不重复读盘、也不会
-// 在多次 resize 之间逐次劣化画质。
-// ============================================================================
 void AlarmDetailDialog::rescaleScreenshot()
 {
     // 减 2 是那条 1px 边框：不减的话 KeepAspectRatio 算出来的图永远比可视区宽 2px，
@@ -629,7 +663,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
 
     form->addWidget(sectionLabel(QString::fromUtf8("处置（单选，必填）")));
 
-    // 2×2 网格：右列只有约 420px，四条横排会把选项文字挤到截断；两列两行更稳。
+
     QGridLayout *options = new QGridLayout();
     options->setHorizontalSpacing(14);
     options->setVerticalSpacing(6);
@@ -645,7 +679,8 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
                               .arg(theme::FS_BODY));
         rb->setProperty("optionId", one.id);
         disposeGroup_->addButton(rb, one.id);
-        options->addWidget(rb, optionIndex / 2, optionIndex % 2);
+        rb->setMinimumHeight(theme::TOUCH_MAIN_H);
+        options->addWidget(rb, optionIndex / 4, optionIndex % 4);
         ++optionIndex;
     }
     form->addLayout(options);
@@ -667,7 +702,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     form->addLayout(remarkLay);
 
     // P2：本机无虚拟键盘，备注以“点选模板”为主；自由输入只是补充，不是必经路径。
-    form->addWidget(sectionLabel(QString::fromUtf8("常用备注（点选即填入）")));
+
     auto *remarkTpl = new QGridLayout();
     remarkTpl->setHorizontalSpacing(10);
     remarkTpl->setVerticalSpacing(8);
@@ -678,35 +713,27 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     };
     for (int i = 0; i < templates.size(); ++i) {
         auto *b = new QPushButton(templates.at(i), disposeForm_);
-        b->setMinimumHeight(56);
-        b->setStyleSheet(theme::miniButton(theme::FIELD));
+        b->setMinimumHeight(theme::TOUCH_MAIN_H);
+        b->setStyleSheet(theme::mainButton(theme::FIELD));
         connect(b, &QPushButton::clicked, this, [this, text = templates.at(i)]() {
             if (disposeRemark_)
                 disposeRemark_->setText(text);
         });
-        remarkTpl->addWidget(b, i / 3, i % 3);
+        remarkTpl->addWidget(b, i / 6, i % 6);
     }
     form->addLayout(remarkTpl);
 
     QHBoxLayout *photoLay = new QHBoxLayout();
     photoLay->setSpacing(10);
     snapButton_ = new QPushButton(QString::fromUtf8("拍照"), disposeForm_);
-    snapButton_->setMinimumSize(140, 64);
-    snapButton_->setStyleSheet(
-        QString("QPushButton { color: %1; background: %2; border-radius: 4px;"
-                " padding: 8px 18px; font-size:%3px; }QPushButton:hover { background: %2; }")
-            .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY))
-            .arg(theme::FS_BODY));
+    snapButton_->setMinimumSize(160, theme::TOUCH_MAIN_H);
+    snapButton_->setStyleSheet(theme::mainButton(theme::FIELD));
     connect(snapButton_, &QPushButton::clicked, this, &AlarmDetailDialog::onTakeDisposePhoto);
     photoLay->addWidget(snapButton_);
 
     auto *clearButton = new QPushButton(QString::fromUtf8("清空照片"), disposeForm_);
-    clearButton->setMinimumSize(140, 64);
-    clearButton->setStyleSheet(
-        QString("QPushButton { color: %1; background: %2; border-radius: 4px;"
-                " padding: 8px 18px; font-size:%3px; }QPushButton:hover { background: %2; }")
-            .arg(theme::color(theme::TEXT), theme::color(theme::HOVER))
-            .arg(theme::FS_BODY));
+    clearButton->setMinimumSize(160, theme::TOUCH_MAIN_H);
+    clearButton->setStyleSheet(theme::mainButton(theme::FIELD));
     // 清掉的是"本框现拍、还没提交"的那些，所以删文件是安全的：库里这条还是 pending。
     connect(clearButton, &QPushButton::clicked, this, [this]() {
         if (disposePhotos_.isEmpty())

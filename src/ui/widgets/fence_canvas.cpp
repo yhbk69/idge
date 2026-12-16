@@ -33,10 +33,10 @@
 namespace geofence {
 namespace {
 
-// 锚点命中半径（widget 像素）。触屏命中目标按本项目口径 ≥40px 直径
+// 锚点命中半径（widget 像素）。触屏命中目标按本项目口径 ≥64px 直径
 // （审计 P2-21：12px 半径在 226PPI 屏上只有 2.7mm，戴手套点不中）。
 // 只放大命中区，视觉锚点尺寸不变。
-constexpr double kAnchorHitRadius = 20.0;
+constexpr double kAnchorHitRadius = 32.0;
 // 矩形绘制的最小尺寸（widget 像素）。防误触：轻点不该落一个零面积区域。
 constexpr double kMinRectPixels = 3.0;
 // "单击"与"拖动"的分界（widget 像素）：Edit 态空白处按下到松手位移不超过它
@@ -214,20 +214,24 @@ bool FenceCanvas::pointInPolygon(const QPointF &point, const QVector<QPointF> &p
 bool FenceCanvas::hitAnchor(const QPointF &point, int *regionIndex, int *vertexIndex) const
 {
     const QRect canvas = contentRect();
-    // 从后往前：区域是后画的在上，锚点命中优先最上层。
+    // 重叠热区优先最近的顶点，等距时优先上层。
+    double nearest = kAnchorHitRadius * kAnchorHitRadius;
+    bool found = false;
     for (int r = regions_.size() - 1; r >= 0; --r) {
         const QVector<QPointF> points = regionWidgetPoints(regions_.at(r), canvas);
         for (int v = 0; v < points.size(); ++v) {
             const double dx = point.x() - points.at(v).x();
             const double dy = point.y() - points.at(v).y();
-            if (qSqrt(dx * dx + dy * dy) <= kAnchorHitRadius) {
+            const double distance = dx * dx + dy * dy;
+            if (distance < nearest || (!found && distance == nearest)) {
+                found = true;
+                nearest = distance;
                 *regionIndex = r;
                 *vertexIndex = v;
-                return true;
             }
         }
     }
-    return false;
+    return found;
 }
 
 int FenceCanvas::hitRegionBody(const QPointF &point) const
@@ -522,6 +526,7 @@ void FenceCanvas::resizeEvent(QResizeEvent *event)
 void FenceCanvas::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    emit frameRefreshRequested();
     refreshTimer_.start();   // 可见才需要新帧，隐藏时停掉，不空转
 }
 

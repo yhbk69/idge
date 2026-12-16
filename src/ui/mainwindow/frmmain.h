@@ -252,6 +252,7 @@ private slots:
     ///   2026-10-31 板上用 config.json 的 mtime 实测过。handler 第一句还要再比一次
     ///   "值是否真的变了"（见 .cpp 各 lambda）。
     /// 末尾会把当前配置的推理任务数、各通道模型、围栏清点打成初始日志（现场核对入口）。
+    QWidget *createRecordingPage();
     void initDebugPage();
 
     // ========== 扫码登录门（frmMain 只构造一次，登录态是 stackedWidget 的一个页面）==========

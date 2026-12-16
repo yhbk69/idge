@@ -459,6 +459,9 @@ public:
 
     /** @brief 是否启用报警片段录制（默认 true） */
     bool recordingEnabled() const;
+    struct ClipWindow { int pre; int post; };
+    ClipWindow clipWindow() const;
+    bool saveRecording(bool enabled, int pre, int post);
 
     /** @brief 编码格式："hevc"（默认，hevc_rkmpp）或 "h264"（h264_rkmpp） */
     QString recordingCodec() const;
@@ -673,7 +676,7 @@ private:
      */
     ConfigManager() {}
 
-    void saveUnsafe();  ///< 内部不加锁的保存方法
+    bool saveUnsafe();  ///< 内部不加锁的保存方法
     void updateCache(); ///< 从 root_ 更新缓存值
     /**
      * @brief 旧配置一次性迁移（load 内持锁调用，勿单独使用）

@@ -44,6 +44,8 @@
 #include <QFileInfo>
 #include <QShowEvent>
 #include <QPushButton>
+#include <QMenu>
+#include "qt_image_utils.h"
 #include <QComboBox>
 #include <QAbstractItemView>
 #include <QCursor>
@@ -367,58 +369,38 @@ void AlarmListWidget::setupUi()
 
     // 刷新按钮
     QPushButton *btnRefresh = new QPushButton("刷新");
-    btnRefresh->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                  .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY)));
+    btnRefresh->setStyleSheet(theme::mainButton(theme::FIELD));
     connect(btnRefresh, &QPushButton::clicked, this, &AlarmListWidget::onRefresh);
     toolLay->addWidget(btnRefresh);
 
     // 全部确认按钮
-    QPushButton *btnAck = new QPushButton("全部确认");
-    btnAck->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                              .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS)));
+    QPushButton *btnAck = new QPushButton("确认全部报警");
+    btnAck->setStyleSheet(theme::mainButton(theme::FIELD));
     connect(btnAck, &QPushButton::clicked, this, &AlarmListWidget::onAcknowledge);
     toolLay->addWidget(btnAck);
 
-    // 清空按钮
-    QPushButton *btnClear = new QPushButton("清空");
-    btnClear->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                .arg(theme::color(theme::TEXT), theme::color(theme::DANGER)));
-    connect(btnClear, &QPushButton::clicked, this, &AlarmListWidget::onClear);
-    toolLay->addWidget(btnClear);
+    auto *more = new QPushButton("更多操作");
+    more->setStyleSheet(theme::mainButton(theme::FIELD));
+    connect(more, &QPushButton::clicked, this, [this, more] {
+        QMenu menu(this);
+        menu.setStyleSheet(QString("QMenu::item{padding:26px 38px;font-size:%1px;}").arg(theme::FS_BODY));
+        auto *open = menu.addAction("打开截图目录");
+        auto *clear = menu.addAction("清空全部报警记录");
+        auto *selected = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
+        if (selected == open) onOpenDir();
+        if (selected == clear) onClear();
+    });
 
-    // 打开截图目录按钮
-    QPushButton *btnOpenDir = new QPushButton("打开截图目录");
-    btnOpenDir->setStyleSheet(QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                                  .arg(theme::color(theme::TEXT), theme::color(theme::WARNING)));
-    connect(btnOpenDir, &QPushButton::clicked, this, &AlarmListWidget::onOpenDir);
-    toolLay->addWidget(btnOpenDir);
-
-    /*
-    ====================================================
-    截图开关按钮
-    说明：控制是否为新告警自动截图
-    ====================================================
-    */
     snapBtn_ = new QPushButton();
     snapBtn_->setCheckable(true);  // 可切换状态
     bool snapOn = AlarmManager::instance().screenshotsEnabled();  // 获取当前状态
     snapBtn_->setChecked(snapOn);
     snapBtn_->setText(snapOn ? "截图: 开" : "截图: 关");
-    snapBtn_->setStyleSheet(snapOn
-        ? QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")  // 绿色（开启）
-              .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
-        : QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")  // 灰色（关闭）
-              .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::HOVER)));
-
+    snapBtn_->setStyleSheet(theme::mainButton(theme::FIELD));
     // 截图开关切换处理
     connect(snapBtn_, &QPushButton::toggled, this, [this](bool on) {
         AlarmManager::instance().setScreenshotsEnabled(on);  // 保存设置
         snapBtn_->setText(on ? "截图: 开" : "截图: 关");
-        snapBtn_->setStyleSheet(on
-            ? QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                  .arg(theme::color(theme::TEXT), theme::color(theme::SUCCESS))
-            : QString("color: %1; background: %2; border-radius: 4px; padding: 6px 16px;")
-                  .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::HOVER)));
     });
     toolLay->addWidget(snapBtn_);
 
@@ -437,6 +419,7 @@ void AlarmListWidget::setupUi()
             rebuildCardList();
     });
     toolLay->addWidget(btnViewMode_);
+    toolLay->addWidget(more);
 
     mainLay->addLayout(toolLay);
 
@@ -621,7 +604,11 @@ QWidget *AlarmListWidget::createAlarmCard(const AlarmRecord &alarm)
                                  ? QStringLiteral("报警")
                                  : levelBadge(alarm.alarmLevel), card);
     thumb->setObjectName(QStringLiteral("alarmThumb"));
-    thumb->setFixedSize(76, 72);
+    thumb->setFixedSize(96, 72);
+    if (!alarm.imagePath.isEmpty()) {
+        const auto preview = loadThumbnailScaled(alarm.imagePath, 92, 68);
+        if (!preview.isNull()) thumb->setPixmap(preview);
+    }
     thumb->setAlignment(Qt::AlignCenter);
     lay->addWidget(thumb);
 
@@ -643,7 +630,7 @@ QWidget *AlarmListWidget::createAlarmCard(const AlarmRecord &alarm)
     textCol->addWidget(sub);
     lay->addLayout(textCol, 1);
 
-    auto *detail = new QLabel(QStringLiteral("详情 ›"), card);
+    auto *detail = new QLabel(QStringLiteral("详情"), card);
     detail->setObjectName(QStringLiteral("alarmDetail"));
     detail->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     lay->addWidget(detail);
@@ -722,13 +709,13 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
 
     comboLay->addStretch();
 
-    // 分页条：首页 · 上一页 · 第 N / M 页 ▾ · 下一页 · 末页。
+    // 分页条：首页 · 上一页 · 第 N / M 页 · 下一页 · 末页。
     // 「第 N / M 页」必须是按钮：QLabel 收不到点击，而本机没有虚拟键盘，
     // 跳页就只能靠点这个数字弹一个可点选的菜单。
     btnFirstPage_ = new QPushButton("首页");
-    btnPrevPage_ = new QPushButton("◀ 上一页");
-    btnPage_ = new QPushButton("第 1 / 1 页 ▾");
-    btnNextPage_ = new QPushButton("下一页 ▶");
+    btnPrevPage_ = new QPushButton("上一页");
+    btnPage_ = new QPushButton("第 1 / 1 页");
+    btnNextPage_ = new QPushButton("下一页");
     btnLastPage_ = new QPushButton("末页");
 
     const QString navQss =
@@ -909,9 +896,7 @@ void AlarmListWidget::updatePagingLabel()
         : QStringLiteral("命中 %1 条（%2）").arg(totalRows_).arg(statusLabel(status)));
 
     const int pages = pageCount();
-    // ▾ 是"这颗能点"的唯一提示：跳页菜单里给首页/末页、附近页码与 ±10/±100，
-    // 本轮没有虚拟键盘，所以不能给一个"输入页码"的框。
-    btnPage_->setText(QStringLiteral("第 %1 / %2 页 ▾").arg(page_ + 1).arg(pages));
+    btnPage_->setText(QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(pages));
 
     btnFirstPage_->setEnabled(page_ > 0);
     btnPrevPage_->setEnabled(page_ > 0);
@@ -966,9 +951,9 @@ void AlarmListWidget::refreshTable()
         table_->setItem(i, 3, new QTableWidgetItem(QString("摄像头 %1").arg(a.channel + 1)));
 
         // 操作列只保留“详情”，做成与视频右栏同款的卡片按钮。
-        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情 ›"));
+        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情"));
         btnDetail->setObjectName(QStringLiteral("alarmItem"));
-        btnDetail->setMinimumHeight(56);
+        btnDetail->setMinimumHeight(theme::TOUCH_FIELD_H);
         btnDetail->setStyleSheet(detailCardQss());
         connect(btnDetail, &QPushButton::clicked, this, [this, i]() {
             if (i < pageAlarms_.size()) showAlarmDetail(pageAlarms_.at(i));
@@ -1032,9 +1017,9 @@ void AlarmListWidget::refreshFenceTable()
                     : QStringLiteral("闯入禁区")));
 
         // 操作列只保留“详情”，做成与视频右栏同款的卡片按钮。
-        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情 ›"));
+        QPushButton *btnDetail = new QPushButton(QStringLiteral("详情"));
         btnDetail->setObjectName(QStringLiteral("alarmItem"));
-        btnDetail->setMinimumHeight(56);
+        btnDetail->setMinimumHeight(theme::TOUCH_FIELD_H);
         btnDetail->setStyleSheet(detailCardQss());
         connect(btnDetail, &QPushButton::clicked, this, [this, i]() {
             if (i < pageFenceAlarms_.size()) showAlarmDetail(pageFenceAlarms_.at(i));
@@ -1107,7 +1092,7 @@ void AlarmListWidget::onAcknowledge()
     // 确认框报出的数字必须是它将要影响的行数，不能是内存那 1000 条里的零头。
     const int unack = AlarmDAO().unacknowledgedCount();
     if (QtHelper::askConfirm(this, QStringLiteral("全部确认"),
-                             QStringLiteral("当前未确认 %1 条，全部标记为已确认？").arg(unack))
+                             QStringLiteral("将确认所有通道的 %1 条未确认报警，包含筛选范围外的记录。继续？").arg(unack))
         != QMessageBox::Ok) {
         return;
     }

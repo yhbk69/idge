@@ -255,7 +255,7 @@ void frmMain::initForm()
         btn->setCheckable(true);
         if (tbtn) {
             tbtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-            tbtn->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
+            tbtn->setMinimumHeight(theme::TOUCH_MAIN_H);
             QFont bf = tbtn->font();
             bf.setPixelSize(theme::FS_NAV_TOUCH);
             tbtn->setFont(bf);
@@ -271,8 +271,8 @@ void frmMain::initForm()
     //     它是 widgetTitle 的直接子件，不参与 widgetTop 的导航批量设置与文字分派。
     sessionBadge_ = new QPushButton(ui->widgetTitle);
     sessionBadge_->setCursor(Qt::PointingHandCursor);
-    sessionBadge_->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
-    sessionBadge_->setMaximumHeight(theme::TOUCH_MAIN_MIN_H);
+    sessionBadge_->setMinimumHeight(theme::TOUCH_MAIN_H);
+    sessionBadge_->setMaximumHeight(theme::TOUCH_MAIN_H);
     sessionBadge_->setStyleSheet(
         QString("QPushButton { color:%1; background:%2; border:1px solid %3; border-radius:6px;"
                 "padding:0 16px; font-size:%4px; }"

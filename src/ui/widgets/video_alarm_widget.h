@@ -87,11 +87,8 @@ private:
     QScrollArea *scrollArea_ = nullptr;
     QWidget *contentWidget_ = nullptr;
     QVBoxLayout *contentLayout_ = nullptr;
-    // 无报警时替代滚动区的空态（“暂无未处理报警 / 设备运行正常”），避免工人看到
-    // 一片空白误以为界面卡死。有报警时隐藏，不影响卡片增量刷新。
+    QLabel *title_ = nullptr;
     QLabel *emptyLabel_ = nullptr;
-    // 按当前可见卡片数切换“空态/列表”，refreshAlarms 与 showEvent 共用。
-    void updateEmptyState();
 
     // 增量刷新用：报警 id -> 已创建的条目 widget，以及当前显示顺序（新->旧）。
     // 面板每秒可能被节流定时器触发刷新好几次，全拆重建会把 GUI 线程占住几百毫秒，

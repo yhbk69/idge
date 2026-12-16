@@ -98,6 +98,8 @@ public:
      * 循环/重连/超时全关 —— 与加"视频流注册表"之前的行为逐字一致。
      */
     void start(const QString& url);
+    void enableClipTimeline() { clipTimeline_ = true; } // 在启动解码线程前调用
+    void pauseClip(bool paused) { clipPaused_.store(paused); }
 
     /**
      * @brief 按一条解析好的流开流（video.sources[] 引用出来的结果，正式路径）
@@ -189,6 +191,7 @@ public:
 
 signals:
     void frameReady(RenderFrame frame);
+    void clipProgress(qint64 positionMs, qint64 durationMs, qint64 alarmMs);
     void finished();
     void error(QString msg);
     void statusChanged(int channel, int online);
@@ -239,6 +242,8 @@ private:
     // 运行标志：true→false 时通过 FFmpeg interrupt_callback 打断阻塞的
     // av_read_frame/avcodec_receive_frame，实现解码线程快速退出；
     // 由 start() 置 true（stop() 不再复位，避免复活超时遗弃的旧循环）
+    bool clipTimeline_ = false;
+    std::atomic<bool> clipPaused_{false};
     std::atomic<bool> running_{false};
     // ===== 读帧"无包看门狗"（审计 P2-10）=====
     // 实时源连续 kReadStallMs 没有任何成功的 av_read_frame 就打断本次读取，

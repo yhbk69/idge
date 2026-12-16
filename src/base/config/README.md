@@ -111,7 +111,9 @@
 | --- | --- | --- | --- |
 | `enabled` | bool | **`true`** | 出厂即开：报警必带关联片段是需求验收项（`plan/requirements.md` §三①）。关掉会让 `alarm_uplink.send_clip` 自动降级为不发片段 |
 | `codec` | string | `hevc` | `hevc`→`hevc_rkmpp`（主用，带宽减半）/ `h264`→`h264_rkmpp`；其余值一律按 `hevc` 处理 |
-| `buffer_seconds` | int | `8` | 环形缓冲区时长（1~60 秒），决定能回溯多久。缺键与启动补齐都是 **8**：报警窗口"前3+后2"共 5 秒，但缓冲区按**包数**算（`buffer_seconds` × 流报帧率），入包节拍被 pacer 限到 ≤30fps，`gop_seconds=1` 的关键帧对齐最坏再吃掉前向 1 秒——5 秒是零余量卡边。**⚠ 当前 `config_example.json` 模板里写的是 5**，照模板装的新板会拿到 5（模板值优先于缺键默认）；代码注释认定 5 太紧，这个不一致本轮只记录不改值 |
+| pre_seconds | int | 3 | 报警前秒数，0～30 |
+| post_seconds | int | 2 | 报警后秒数，1～30 |
+| buffer_seconds | int | 8 | 配置下限为 1～60 秒。实际容量取配置和前后时长之和加一个 GOP 再加 2 秒的较大值，按帧率分配。 |
 | `bitrate` | int | `2000000` | CBR 码率 bps（20 万~1600 万） |
 | `gop_seconds` | int | `1` | 关键帧间隔（1~10 秒），越小报警片段起点对齐误差越小 |
 

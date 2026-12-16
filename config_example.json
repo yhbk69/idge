@@ -283,6 +283,8 @@
     "recording": {
         "enabled": true,
         "codec": "hevc",
+        "pre_seconds": 3,
+        "post_seconds": 2,
         "buffer_seconds": 8,
         "bitrate": 2000000,
         "gop_seconds": 1

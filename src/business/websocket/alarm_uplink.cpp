@@ -96,7 +96,7 @@ void AlarmUplink::attach()
     settings.sendSnapshot = cfg.alarmUplinkSendSnapshot();
     // 片段来自录像链路，录像关着就没有片段可发：这里直接降级成"不申报片段"，
     // 否则对端会一直等一个永远不会来的 media_id
-    settings.sendClip = cfg.alarmUplinkSendClip() && recordingOn;
+    settings.sendClip = cfg.alarmUplinkSendClip();
     settings.clipMime = cfg.recordingCodec().startsWith(QStringLiteral("hevc"))
         ? QString::fromLatin1(uplink::kMimeHevc)
         : QString::fromLatin1(uplink::kMimeAvc);
@@ -149,7 +149,7 @@ void AlarmUplink::attach()
     emit logMessage("system", QStringLiteral("报警上行已启用: transport=%1 snapshot=%2 clip=%3 chunk=%4 pending=%5")
                                   .arg(viaUrl ? QStringLiteral("url") : transport)
                                   .arg(settings.sendSnapshot ? "on" : "off")
-                                  .arg(settings.sendClip ? "on" : "off")
+                                  .arg(settings.sendClip && recordingOn ? "on" : "off")
                                   .arg(settings.chunkSize)
                                   .arg(settings.maxPending));
     if (viaUrl) {
@@ -198,6 +198,9 @@ void AlarmUplink::onAlarmGenerated(const AlarmRecord &alarm)
 {
     // 只搬运字段，判断留给引擎：channel 保持内部的 0-based，上行 JSON 里才 +1
     uplink::AlarmInfoInput input;
+    const auto &cfg = ConfigManager::instance();
+    input.recording = cfg.recordingEnabled();
+    input.clipAvailableInMs = (cfg.clipWindow().post + 3) * 1000;
     input.alarmId = alarm.id;
     input.alarmType = alarm.alarmType;
     input.alarmLevel = alarm.alarmLevel;

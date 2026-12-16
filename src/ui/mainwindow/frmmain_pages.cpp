@@ -131,6 +131,14 @@ void frmMain::initNewPages()
     // btnSmart 的标签由 .ui 提供。
     ui->btnData->setText("电子围栏");
     ui->btnData->show();
+    if (auto *nav = qobject_cast<QHBoxLayout *>(ui->widgetTop->layout())) {
+        nav->removeWidget(ui->btnData);
+        nav->insertWidget(nav->indexOf(ui->btnMain) + 1, ui->btnData);
+        nav->setSpacing(8);
+    }
+    ui->labTitle->hide();
+    ui->pageMonitor->layout()->setContentsMargins(0, 0, 0, 0);
+    ui->pageMonitor->layout()->setSpacing(4);
     ui->btnConfig->hide();
 
     // 向 stackedWidget 添加数据看板和报警记录页面

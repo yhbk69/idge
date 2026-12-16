@@ -73,7 +73,9 @@ extern "C" {
 struct RecorderConfig
 {
     bool enabled = false;       ///< 总开关：false 时不分配任何硬件资源
-    int bufferSeconds = 5;      ///< 环形缓冲区时长（秒）
+    int preSeconds = 3;
+    int postSeconds = 2;
+    int bufferSeconds = 8;      ///< 环形缓冲区时长（秒）
     int fps = 25;               ///< 名义帧率：编码器 time_base 与 pts 折算基准
     int bitRate = 2000000;      ///< 码率（bps），CBR 模式
     int gopSeconds = 1;         ///< 关键帧间隔（秒），决定片段起点对齐误差上限
@@ -129,8 +131,7 @@ public:
      * @param post_ms: 向后取多少毫秒
      * @return: true=写出了至少一个关键帧开头的完整窗口
      *
-     * @note 起点会向后对齐到窗口内第一个关键帧，所以实际时长可能比
-     *       pre_ms+post_ms 短；GOP 越小这个缩水越小（默认 1s）。
+     * @note 优先回退到起点之前的关键帧，历史不足时取最早可用关键帧。
      */
     bool dumpAnnexB(const QString &filePath, qint64 center_ms, qint64 pre_ms, qint64 post_ms);
 
@@ -146,6 +147,8 @@ public:
     bool isInitialized() const { return initialized_; }
 
     int bufferedFrameCount() const;
+    int preSeconds() const { return cfg_.preSeconds; }
+    int postSeconds() const { return cfg_.postSeconds; }
     int bufferSeconds() const { return cfg_.bufferSeconds; }
 
     /** @brief 累计因池耗尽/编码失败丢掉的帧数（用于判断负载是否吃紧） */

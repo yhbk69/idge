@@ -79,7 +79,7 @@ PlayerWidget::PlayerWidget(QWidget* parent)
     // 同一个 (0,0) 单元里的第 3 层：压在视频上、但在围栏层**之前**加入布局，
     // 于是存量的围栏线框仍然看得见 —— 没接上视频时最想干的活恰恰是"照着画面
     // 之外的位置把围栏挪一挪/删掉重画"，把它盖严实就成了死区。
-    // 鼠标穿透：⊕ 与围栏绘制都不该被一块提示挡住。
+    // 鼠标穿透：放大 与围栏绘制都不该被一块提示挡住。
     placeholder_ = new QLabel(this);
     placeholder_->setAlignment(Qt::AlignCenter);
     placeholder_->setTextFormat(Qt::PlainText);   // 解码器报错串可能含尖括号，绝不能吃成富文本
@@ -187,16 +187,13 @@ void PlayerWidget::setupExpandButton()
     expandBtn_ = new QPushButton(this);
     expandBtn_->setObjectName("expandBtn");
     // 触屏档 T4：P0 批次 64x64 ≈ 7.2mm（原 48x48 戴手套仍偏小）
-    expandBtn_->setFixedSize(theme::TOUCH_ICON_BTN, theme::TOUCH_ICON_BTN);
+    expandBtn_->setFixedSize(96, theme::TOUCH_MAIN_H);
     expandBtn_->setCursor(Qt::PointingHandCursor);
     
-    // 初始状态：放大图标
-    expandBtn_->setText("⊕");
+    // 文字按钮
+    expandBtn_->setText("放大");
     
     // 半透明悬浮样式
-    // padding 必须显式清 0：全局 .QPushButton 是触屏档 padding-left/right:14px，
-    // 固定尺寸图标钮被它吃掉后会截字；命中区已经由 TOUCH_ICON_BTN 抬到 64x64，
-    // 不需要 padding 补宽。
     expandBtn_->setStyleSheet(
         "QPushButton {"
         "   background-color: rgba(0, 0, 0, 120);"
@@ -212,7 +209,7 @@ void PlayerWidget::setupExpandButton()
     );
     
     // 按钮位置：右上角，留10px边距（尺寸由 resizeEvent 按 width() 跟随）
-    expandBtn_->setGeometry(0, 0, theme::TOUCH_ICON_BTN, theme::TOUCH_ICON_BTN);
+    expandBtn_->setGeometry(0, 0, 96, theme::TOUCH_MAIN_H);
     expandBtn_->raise();  // 显示在最上层
     
     connect(expandBtn_, &QPushButton::clicked, this, &PlayerWidget::onExpandClicked);
@@ -240,9 +237,9 @@ void PlayerWidget::setExpanded(bool expanded)
 {
     expanded_ = expanded;
     if (expanded) {
-        expandBtn_->setText("⊖");
+        expandBtn_->setText("还原");
     } else {
-        expandBtn_->setText("⊕");
+        expandBtn_->setText("放大");
     }
 }
 
@@ -285,7 +282,11 @@ void PlayerWidget::open(const VideoSourceCfg &source, int channel)
     // 运行期改配置不会重建编码器，所以这里不做热更新。
     ConfigManager &cfg = ConfigManager::instance();
     RecorderConfig recording;
-    recording.enabled = cfg.recordingEnabled();
+    // Pad 直播共享编码器，关闭报警存档时仍可继续直播。
+    recording.enabled = cfg.recordingEnabled() || cfg.padRtspEnabled();
+    const auto window = cfg.clipWindow();
+    recording.preSeconds = window.pre;
+    recording.postSeconds = window.post;
     recording.codec = cfg.recordingCodec();
     recording.bufferSeconds = cfg.recordingBufferSeconds();
     recording.bitRate = cfg.recordingBitRate();
@@ -413,7 +414,7 @@ void PlayerWidget::updatePlaceholder()
             pollTimer_->stop();
         }
     }
-    // ⊕ 必须一直在最上面：占位块是整格的，鼠标虽然穿透，但视觉上被压住
+    // 放大 必须一直在最上面：占位块是整格的，鼠标虽然穿透，但视觉上被压住
     // 就等于这一路没法放大（触屏上尤其像"按钮没了"）。
     if (expandBtn_) expandBtn_->raise();
 }

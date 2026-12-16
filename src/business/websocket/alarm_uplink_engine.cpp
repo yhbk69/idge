@@ -493,7 +493,7 @@ SubmitResult AlarmUplinkEngine::submit(const AlarmInfoInput &alarm)
             result.snapshotFirst = fresh;
         }
     }
-    if (settings_.sendClip && urlUsable) {
+    if (settings_.sendClip && alarm.recording && urlUsable) {
         const MediaSlot slot = touchSlot(QLatin1String(kKindClip), batchKey, alarm.alarmId);
         clip.mediaId = slot.mediaId;
         // 片段路径要等 ClipWriter 到点 dump（报警后 2 秒+），这一刻只有 media_id，
@@ -513,7 +513,7 @@ SubmitResult AlarmUplinkEngine::submit(const AlarmInfoInput &alarm)
         // url 模式下 name/mime 整个不给：片段文件名由 submitAlarmClip 用它自己的
         // 时间戳拼出来，报警侧拿不到，猜出来只会在对端变成脏数据；
         // 容器同理（编码器会从 hevc 退档到 h264），一切以 media_begin 为准
-        clip.availableInMs = kClipAvailableInMs;
+        clip.availableInMs = alarm.clipAvailableInMs;
         clipPtr = &clip;
         if (siblings.isEmpty()) {
             siblings = slot.alarmIds;   // 截图那一路没启用时，合批关系由片段 slot 提供

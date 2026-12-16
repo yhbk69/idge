@@ -355,9 +355,6 @@ QWidget* SmartRecognitionWidget::createLargeButton(const QString& title, const Q
 
     auto* titleRow = new QHBoxLayout;
     titleRow->setSpacing(16);
-    auto* marker = new QLabel(QStringLiteral("●"), btn);
-    marker->setStyleSheet(theme::text(enabled ? accent : theme::TEXT_MUTED, theme::FS_PAGE));
-    titleRow->addWidget(marker, 0, Qt::AlignVCenter);
     titleRow->addWidget(textLabel(title, theme::FS_PAGE,
                                   enabled ? theme::TEXT : theme::TEXT_MUTED, btn, true),
                         1, Qt::AlignVCenter);

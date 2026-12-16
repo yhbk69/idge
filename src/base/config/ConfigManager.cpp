@@ -757,7 +757,7 @@ static void fsyncParentDir(const QString &filePath)
  * @note 原子写：tmp + fsync + rename(2) + fsync(目录)。
  *       崩溃只会留下 .tmp 残片，正式文件恒为某一次完整写入；失败时打 qWarning。
  */
-void ConfigManager::saveUnsafe()
+bool ConfigManager::saveUnsafe()
 {
     // 原子写（审计 P1-9 + 2026-12-08 审查 §1 补强）：先写 <config>.tmp，
     // 成功落盘后 rename(2) 覆盖目标。
@@ -769,14 +769,14 @@ void ConfigManager::saveUnsafe()
     QFile file(tmpPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         qWarning() << "[ConfigManager] 打开临时文件失败:" << tmpPath << file.errorString();
-        return;
+        return false;
     }
     const QByteArray payload = QJsonDocument(root_).toJson(QJsonDocument::Indented);
     if (file.write(payload) != payload.size() || !file.flush()) {
         qWarning() << "[ConfigManager] 配置写临时文件失败:" << file.errorString();
         file.close();
         QFile::remove(tmpPath);
-        return;
+        return false;
     }
 #ifdef Q_OS_UNIX
     // 两处 fsync 失败都只告警、不放弃改名：数据已经写完，此时不替换反而把配置
@@ -792,9 +792,10 @@ void ConfigManager::saveUnsafe()
         qWarning() << "[ConfigManager] 配置原子替换失败:" << configPath_
                    << strerror(errno);
         QFile::remove(tmpPath);
-        return;
+        return false;
     }
     fsyncParentDir(configPath_);
+    return true;
 }
 
 // ============================================================================

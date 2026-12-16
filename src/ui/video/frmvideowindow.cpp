@@ -40,7 +40,7 @@ frmVideoWindow::frmVideoWindow(QWidget *parent) : QWidget(parent), ui(new Ui::fr
 {
     ui->setupUi(this);       // 加载 Qt Designer 设计的界面布局
     ui->gridLayout->setContentsMargins(0, 0, 0, 0);  // 去除 gridLayout 默认边距，消除左侧空白
-    ui->gridLayout->setSpacing(0);                     // 去除视频窗口之间的间距
+    ui->gridLayout->setSpacing(3);
     // 显式声明"两列两行等分"，不依赖 QGridLayout 的隐含均分行为。
     ui->gridLayout->setColumnStretch(0, 1);
     ui->gridLayout->setColumnStretch(1, 1);
@@ -90,23 +90,7 @@ void frmVideoWindow::initForm()
     connect(ui->videoWindow3, SIGNAL(btnClicked(QString)), this, SLOT(btnClicked(QString)));
     connect(ui->videoWindow4, SIGNAL(btnClicked(QString)), this, SLOT(btnClicked(QString)));
 
-    // ONVIF 搜索入口：不改动四路 PlayerWidget 的既有装配，仅在网格下方加一条状态栏。
-    auto *bar = new QWidget(this);
-    auto *barLayout = new QHBoxLayout(bar);
-    barLayout->setContentsMargins(0, 4, 0, 0);
-    barLayout->setSpacing(16);
-    scanButton_ = new QPushButton(QStringLiteral("开始搜索"), bar);
-    sourceLabel_ = new QLabel(QStringLiteral("视频源：配置文件"), bar);
-    QFont scanFont = scanButton_->font();
-    scanFont.setPixelSize(28);
-    scanButton_->setFont(scanFont);
-    // 走 theme::mainButton 而不是写死灰蓝：强光配色升级时这里不会漏改，
-    // 顺带拿到 T1 82px 命中区（原来写死 padding 4px，只有 36px≈4mm）。
-    scanButton_->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
-    barLayout->addWidget(scanButton_);
-    barLayout->addWidget(sourceLabel_, 1);
-    ui->gridLayout->addWidget(bar, 2, 0, 1, 2);
-    connect(scanButton_, &QPushButton::clicked, this, &frmVideoWindow::startScanDialog);
+
 }
 
 // ============================================================================
@@ -335,8 +319,5 @@ void frmVideoWindow::applySelectedCameras(const QVector<SelectedCamera> &cameras
     if (gb28181_) gb28181_->applyBindings(bindings);
     selection_ = cameras.mid(0, count);
     annotated_ = annotated;
-    if (sourceLabel_)
-        sourceLabel_->setText(QStringLiteral("视频源：已接入 %1 路网络摄像机（国标推流：%2）")
-                                  .arg(selection_.size())
-                                  .arg(annotated ? QStringLiteral("识别流") : QStringLiteral("原始流")));
+
 }

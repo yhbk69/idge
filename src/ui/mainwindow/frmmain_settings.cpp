@@ -265,6 +265,7 @@ void frmMain::initDebugPage()
             // 它必须经布局管理，否则只是 pageSettings 下的一个游离子件——不参与布局、
             // 停在左上角、只按 sizeHint 大小摆着，整页内容就全堆在那（2026-11-16 板端实测）。
             pageSettingsLayout->addWidget(settingsTabs_);
+            settingsTabs_->addTab(createRecordingPage(), QStringLiteral("报警录像"));
         }
     }
 
@@ -467,7 +468,12 @@ void frmMain::initDebugPage()
         streamMgrBtn->setMinimumWidth(140);
         streamMgrBtn->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
         connect(streamMgrBtn, &QPushButton::clicked, this, [this]() { openStreamManager(); });
-        gl->addWidget(streamMgrBtn, gl->rowCount(), 0, 1, 2);
+        const int toolsRow = gl->rowCount();
+        gl->addWidget(streamMgrBtn, toolsRow, 0, 1, 2);
+        auto *scan = new QPushButton("搜索摄像机");
+        scan->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+        connect(scan, &QPushButton::clicked, ui->lab1, &frmVideoWindow::startScanDialog);
+        gl->addWidget(scan, toolsRow, 2, 1, 2);
 
         // 灌数据放在四颗下拉都建好之后：refresh 会按当前 config 把每路选中项摆对，
         // 期间全程屏蔽信号，不会在这里就触发一次重开流。
@@ -527,7 +533,7 @@ void frmMain::initDebugPage()
         QLabel *labWsStatus = new QLabel("连接状态:");
         glWs->addWidget(labWsStatus, 1, 0);
 
-        wsStatusLabel_ = new QLabel("○ 未连接");
+        wsStatusLabel_ = new QLabel("未连接");
         wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
         glWs->addWidget(wsStatusLabel_, 1, 1);
 
@@ -554,7 +560,7 @@ void frmMain::initDebugPage()
         connect(wsConnectBtn_, &QPushButton::clicked, this, [this]() {
             if (WsClient::instance().isConnected()) {
                 WsClient::instance().stop();
-                wsStatusLabel_->setText("○ 未连接");
+                wsStatusLabel_->setText("未连接");
                 wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
                 wsConnectBtn_->setText("连接");
                 log("system", "WebSocket: 手动断开连接");
@@ -573,12 +579,12 @@ void frmMain::initDebugPage()
 
         // WebSocket 信号 -> 更新状态
         connect(&WsClient::instance(), &WsClient::connected, this, [this]() {
-            wsStatusLabel_->setText("● 已连接");
+            wsStatusLabel_->setText("已连接");
             wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             wsConnectBtn_->setText("断开连接");
         });
         connect(&WsClient::instance(), &WsClient::disconnected, this, [this]() {
-            wsStatusLabel_->setText("○ 未连接");
+            wsStatusLabel_->setText("未连接");
             wsStatusLabel_->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             wsConnectBtn_->setText("连接");
         });
@@ -677,14 +683,14 @@ void frmMain::initDebugPage()
         auto refreshStatus = [labStatus, chkEnabled]() {
             const bool running = pad::PadWsServer::instance().running();
             if (!chkEnabled->isChecked()) {
-                labStatus->setText("○ 已停用");
+                labStatus->setText("已停用");
                 labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             } else if (running) {
-                labStatus->setText(QString("● 监听中 0.0.0.0:%1")
+                labStatus->setText(QString("监听中 0.0.0.0:%1")
                                        .arg(ConfigManager::instance().padServerPort()));
                 labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             } else {
-                labStatus->setText("✕ 未监听");
+                labStatus->setText("未监听");
                 labStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             }
         };
@@ -787,16 +793,16 @@ void frmMain::initDebugPage()
         auto refreshHttpStatus = [labHttpStatus, chkHttpEnabled]() {
             const bool running = pad::PadHttpServer::instance().running();
             if (!chkHttpEnabled->isChecked()) {
-                labHttpStatus->setText("○ 已停用");
+                labHttpStatus->setText("已停用");
                 labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             } else if (running) {
-                labHttpStatus->setText(QString("● 监听中 0.0.0.0:%1（%2 条路由，已连 %3）")
+                labHttpStatus->setText(QString("监听中 0.0.0.0:%1（%2 条路由，已连 %3）")
                                            .arg(ConfigManager::instance().padHttpPort())
                                            .arg(pad::PadHttpServer::instance().routeCount())
                                            .arg(pad::PadHttpServer::instance().clientCount()));
                 labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::SUCCESS)));
             } else {
-                labHttpStatus->setText("✕ 未监听");
+                labHttpStatus->setText("未监听");
                 labHttpStatus->setStyleSheet(QString("color:%1;").arg(theme::color(theme::DANGER)));
             }
         };
@@ -909,4 +915,122 @@ void frmMain::on_spinBoxNmsThresh_valueChanged(double value)
     cfg.save();
     log("system", QString("NMS阈值已更新: %1").arg(cfg.nmsThreshold(), 0, 'f', 2));
     applyGlobalThresholdNow();
+}
+
+// 独立保存，只在配置发生变化时重开已启用的通道。
+QWidget *frmMain::createRecordingPage()
+{
+    auto *page = new QWidget;
+    auto *root = new QVBoxLayout(page);
+    auto *panel = new QGroupBox("报警录像");
+    panel->setMaximumWidth(1060);
+    root->addStretch(1);
+    root->addWidget(panel, 0, Qt::AlignHCenter);
+    root->addStretch(2);
+    auto *column = new QVBoxLayout(panel);
+    column->setContentsMargins(48, 46, 48, 36);
+    column->setSpacing(26);
+    auto *toggle = new QHBoxLayout;
+    auto *enabled = new QPushButton("开启");
+    auto *disabled = new QPushButton("关闭");
+    auto *group = new QButtonGroup(panel);
+    for (auto *button : {enabled, disabled}) {
+        button->setCheckable(true);
+        button->setMinimumWidth(360);
+        group->addButton(button);
+        toggle->addWidget(button);
+    }
+    (ConfigManager::instance().recordingEnabled() ? enabled : disabled)->setChecked(true);
+    column->addLayout(toggle);
+    auto *grid = new QGridLayout;
+    grid->setSpacing(16);
+    column->addLayout(grid);
+    auto addSeconds = [=](int row, const QString &label, int minimum, int value) {
+        auto *seconds = new QSpinBox;
+        seconds->setRange(minimum, 30);
+        seconds->setValue(value);
+        seconds->setReadOnly(true);
+        seconds->setFocusPolicy(Qt::NoFocus);
+        seconds->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        seconds->setSuffix(" 秒");
+        seconds->setAlignment(Qt::AlignCenter);
+        seconds->setMinimumWidth(200);
+        seconds->setMinimumHeight(theme::TOUCH_MAIN_H);
+        grid->addWidget(new QLabel(label), row, 0);
+        grid->addWidget(seconds, row, 2);
+        for (int delta : {-1, 1}) {
+            auto *button = new QPushButton(delta < 0 ? "减一秒" : "加一秒");
+            button->setObjectName(QString("clipStep_%1_%2").arg(row).arg(delta));
+            button->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+            button->setMinimumWidth(164);
+            button->setAutoRepeat(true);
+            button->setAutoRepeatDelay(550);
+            button->setAutoRepeatInterval(160);
+            connect(button, &QPushButton::clicked, seconds, [=] {
+                seconds->setValue(seconds->value() + delta);
+            });
+            grid->addWidget(button, row, 2 + delta);
+        }
+        return seconds;
+    };
+    const auto window = ConfigManager::instance().clipWindow();
+    auto *pre = addSeconds(0, "报警前时长", 0, window.pre);
+    auto *post = addSeconds(1, "报警后时长", 1, window.post);
+    grid->setColumnStretch(2, 1);
+    auto *summary = new QLabel;
+    column->addWidget(summary);
+    auto *actions = new QHBoxLayout;
+    auto *reset = new QPushButton("恢复默认");
+    auto *save = new QPushButton("保存录像设置");
+    reset->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    save->setStyleSheet(theme::mainButton(theme::ACCENT));
+    actions->addWidget(reset, 1);
+    actions->addSpacing(24);
+    actions->addWidget(save, 2);
+    column->addLayout(actions);
+    column->addStretch();
+    auto refresh = [=] {
+        const bool on = enabled->isChecked();
+        enabled->setStyleSheet(theme::mainButton(on ? theme::ACCENT : theme::FIELD));
+        disabled->setStyleSheet(theme::mainButton(on ? theme::FIELD : theme::ACCENT));
+        summary->setText(on ? QString("录像总时长 %1 秒").arg(pre->value() + post->value())
+                            : QStringLiteral("关闭后不保存新的报警录像"));
+        for (int i : {0, 1}) {
+            auto *box = i ? post : pre;
+            box->setEnabled(enabled->isChecked());
+            grid->itemAtPosition(i, 1)->widget()->setEnabled(enabled->isChecked() && box->value() > box->minimum());
+            grid->itemAtPosition(i, 3)->widget()->setEnabled(enabled->isChecked() && box->value() < box->maximum());
+        }
+    };
+    for (auto *box : {pre, post})
+        connect(box, QOverload<int>::of(&QSpinBox::valueChanged), page, refresh);
+    connect(enabled, &QPushButton::toggled, page, refresh);
+    refresh();
+    connect(reset, &QPushButton::clicked, page, [=] {
+        enabled->setChecked(true);
+        pre->setValue(3);
+        post->setValue(2);
+        refresh();
+    });
+    connect(save, &QPushButton::clicked, page, [=] {
+        auto &config = ConfigManager::instance();
+        const auto old = config.clipWindow();
+        if (old.pre == pre->value() && old.post == post->value()
+            && enabled->isChecked() == config.recordingEnabled()) {
+            refresh();
+            return;
+        }
+        if (QtHelper::askConfirm(this, "保存录像设置", "保存后将重新连接视频，监控会短暂中断。继续？") != QMessageBox::Ok)
+            return;
+        if (!config.saveRecording(enabled->isChecked(), pre->value(), post->value())) {
+            summary->setText("保存失败，请检查存储空间");
+            return;
+        }
+        for (int i = 0; i < 4; ++i)
+            if (config.channelEnabled(i)) applyChannelConfigNow(i);
+        summary->setText(enabled->isChecked()
+            ? QString("已保存，录像总时长 %1 秒").arg(pre->value() + post->value())
+            : QStringLiteral("已保存，报警录像已关闭"));
+    });
+    return page;
 }

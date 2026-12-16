@@ -38,6 +38,9 @@ VideoRecorder::VideoRecorder(const RecorderConfig &cfg)
     if (cfg_.gopSeconds <= 0) {
         cfg_.gopSeconds = 1;
     }
+    // 预留一个 GOP 供关键帧对齐，另留两秒给编码和异步写盘。
+    cfg_.bufferSeconds = qMax(cfg_.bufferSeconds,
+                              cfg_.preSeconds + cfg_.postSeconds + cfg_.gopSeconds + 2);
     maxPackets_ = cfg_.bufferSeconds * cfg_.fps;
     ringBuffer_.reserve(maxPackets_);
 }
@@ -362,7 +365,7 @@ void VideoRecorder::encodeFrame(int rgba_fd, int w, int h, int rgba_wstride_px, 
 }
 
 // ============================================================================
-// collectWindow: 取 [center-pre, center+post] 窗口，起点向后对齐关键帧
+// collectWindow: 取 [center-pre, center+post] 窗口，起点对齐到前一个关键帧
 // ============================================================================
 bool VideoRecorder::collectWindow(qint64 center_ms, qint64 pre_ms, qint64 post_ms,
                                   std::vector<BufferedPacket> &out) const
@@ -378,13 +381,14 @@ bool VideoRecorder::collectWindow(qint64 center_ms, qint64 pre_ms, qint64 post_m
     const qint64 endMs = center_ms + post_ms;
 
     // 起点必须落在关键帧：从半路 slice 开始的裸流/MP4 必然花屏。
-    // 在 [beginMs, endMs] 内找第一个关键帧，允许窗口前向缩水（最多一个 GOP）。
+    // 优先使用起点之前最近的关键帧。刚开流尚无足够历史时使用首个可解码帧。
     int startIdx = -1;
     for (int i = 0; i < static_cast<int>(ringBuffer_.size()); ++i) {
-        if (ringBuffer_[i].wall_ms >= beginMs && ringBuffer_[i].isKeyFrame) {
-            startIdx = i;
-            break;
-        }
+        const auto &packet = ringBuffer_[i];
+        if (packet.wall_ms > endMs) break;
+        if (!packet.isKeyFrame) continue;
+        if (packet.wall_ms > beginMs && startIdx >= 0) break;
+        startIdx = i;
     }
     if (startIdx < 0) {
         return false;
@@ -500,6 +504,10 @@ bool VideoRecorder::dumpMp4(const QString &filePath, qint64 center_ms,
             }
         }
 
+        // 把实际关键帧偏移写入文件，历史回放不依赖当前设置。
+        const QByteArray marker = QByteArray("idge-alarm-ms=")
+            + QByteArray::number(qMax<qint64>(0, center_ms - window.front().wall_ms));
+        av_dict_set(&fmtCtx->metadata, "comment", marker.constData(), 0);
         ret = avformat_write_header(fmtCtx, nullptr);
         if (ret < 0) {
             char errBuf[128];

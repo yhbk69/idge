@@ -579,9 +579,7 @@ private:
 // 丢掉它反而给后面的新任务腾出位置。
 // ============================================================
 
-// 片段窗口：D4 决策"前 3 秒 + 后 2 秒"，与 recording.buffer_seconds 之和等量
-static constexpr qint64 kClipPreMs = 3000;
-static constexpr qint64 kClipPostMs = 2000;
+
 
 // 围栏"进入沿触发"阈值（见 FFmpegVideoDecoder::FenceInsideTrack）：
 //   IoU 0.3 比 BoxSmoother 绘图用的 0.2 严——这里误匹配会把两次独立入侵并成一个事件，
@@ -602,7 +600,8 @@ struct ClipJob {
     QString rawPath;                           // Annex-B 裸流（上传服务器用）
     QString mp4Path;                           // 同名 MP4 副本（网页/播放器用）
     qint64 centerMs = 0;                       // 窗口中心 = 报警时刻（本机毫秒墙钟）
-    qint64 dueMs = 0;                          // 到点才 dump：centerMs + kClipPostMs
+    qint64 preMs = 0, postMs = 0;
+    qint64 dueMs = 0;
 };
 
 class ClipWriter {
@@ -620,10 +619,14 @@ public:
         {
             std::lock_guard<std::mutex> lk(mtx_);
             if (static_cast<int>(q_.size()) >= kMaxPending) {
-                evictedIds = q_.front().alarmIds;   // 满了丢最旧
-                q_.pop_front();
+                auto oldest = std::min_element(q_.begin(), q_.end(),
+                    [](const ClipJob &a, const ClipJob &b) { return a.centerMs < b.centerMs; });
+                evictedIds = oldest->alarmIds;
+                q_.erase(oldest);
             }
-            q_.push_back(std::move(job));
+            auto pos = std::upper_bound(q_.begin(), q_.end(), job.dueMs,
+                [](qint64 due, const ClipJob &item) { return due < item.dueMs; });
+            q_.insert(pos, std::move(job));
             cv_.notify_one();
         }
         // 在锁外发通知：队列锁里跑别人的槽，早晚撞上交叉等待
@@ -634,7 +637,7 @@ public:
     }
 
 private:
-    static const int kMaxPending = 8;   // 报警限流 2s/次 × 4 路，8 段足够缓冲突发
+    static const int kMaxPending = 72;  // 四路各 30 秒等待窗口，另留突发余量
 
     ClipWriter() { th_ = std::thread([this] { run(); }); }
     ~ClipWriter()
@@ -659,8 +662,7 @@ private:
                         const qint64 now = QDateTime::currentMSecsSinceEpoch();
                         // 队首到了 dump 时刻（或正在退出）就取走，否则睡到点
                         if (stop_ || now >= q_.front().dueMs) break;
-                        cv_.wait_for(lk, std::chrono::milliseconds(q_.front().dueMs - now),
-                                     [this] { return stop_; });
+                        cv_.wait_for(lk, std::chrono::milliseconds(q_.front().dueMs - now));
                         continue;
                     }
                     cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
@@ -680,7 +682,7 @@ private:
                 job.alarmIds, QStringLiteral("录像器未就绪，片段没取窗口"));
             return;
         }
-        if (!job.recorder->dumpAnnexB(job.rawPath, job.centerMs, kClipPreMs, kClipPostMs)) {
+        if (!job.recorder->dumpAnnexB(job.rawPath, job.centerMs, job.preMs, job.postMs)) {
             // dumpAnnexB 内部已 qWarning，且不留残档；这里只补"上行那侧要知道没这东西"
             AlarmManager::instance().reportVideoClipSkipped(
                 job.alarmIds, QStringLiteral("取窗口写裸流失败"));
@@ -688,7 +690,7 @@ private:
         }
         // MP4 是网页可播的副本：ws_binary 那档用不上它（发的是裸流字节），
         // url 那档发的就是它 —— 副本没写成，上行就没有视频可报，得说清
-        const bool mp4Ok = job.recorder->dumpMp4(job.mp4Path, job.centerMs, kClipPreMs, kClipPostMs);
+        const bool mp4Ok = job.recorder->dumpMp4(job.mp4Path, job.centerMs, job.preMs, job.postMs);
 
         // 两次 collectWindow 取到的是同一批包：本任务到点时墙钟已达
         // center+post，之后入环的包 wall_ms 必然 > 窗口上界，不会再进窗口。
@@ -747,7 +749,9 @@ static void submitAlarmClip(const std::shared_ptr<VideoRecorder> &recorder,
     job.rawPath = stem + QStringLiteral(".") + ext;
     job.mp4Path = stem + QStringLiteral(".mp4");
     job.centerMs = centerMs;
-    job.dueMs = centerMs + kClipPostMs;
+    job.preMs = 1000LL * recorder->preSeconds();
+    job.postMs = 1000LL * recorder->postSeconds();
+    job.dueMs = centerMs + job.postMs + 200;
     ClipWriter::get().submit(std::move(job));
 }
 
@@ -855,7 +859,7 @@ static void deliverAlarms(int channel, QVector<AlarmRecord> &alarms,
 
     AlarmManager::instance().storeAndNotify(alarms);
 
-    if (recorder) {
+    if (recorder && ConfigManager::instance().recordingEnabled()) {
         QStringList alarmIds;
         alarmIds.reserve(alarms.size());
         for (const auto &a : alarms) alarmIds << a.id;
@@ -1313,6 +1317,8 @@ void FFmpegVideoDecoder::start(const VideoSourceCfg &source)
         return;
     }
 
+    // 上次解码循环已经退出。待写盘任务仍持有原缓冲，新流要按新窗口分配。
+    videoRecorder_.reset();
     source_ = source;
     url_ = source.url;
     running_ = true;
@@ -1481,12 +1487,7 @@ void FFmpegVideoDecoder::setRecordingConfig(const RecorderConfig &cfg)
     qInfo() << "Video recording config:" << (cfg.enabled ? "enabled" : "disabled")
             << "buffer" << cfg.bufferSeconds << "s codec" << cfg.codec
             << "bitrate" << cfg.bitRate << "gop" << cfg.gopSeconds << "s";
-    // 环形缓冲区必须装得下整个报警窗口，否则"前 3 秒"会被新包覆盖而截断
-    if (qint64(cfg.bufferSeconds) * 1000 < kClipPreMs + kClipPostMs) {
-        qWarning() << "recording.buffer_seconds" << cfg.bufferSeconds
-                   << "< clip window" << (kClipPreMs + kClipPostMs) / 1000
-                   << "s — 报警片段前向会被截断";
-    }
+
 }
 
 bool FFmpegVideoDecoder::getCurrentFrameInfo(int &width, int &height, int &stride) const
@@ -2146,6 +2147,17 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     // 纯累计线（offset 恒 0）是开环的——一次抖动后 expected 永远落后于 elapsed，
     // while 条件不再成立，节拍器从此形同虚设。
     qint64 pacer_drift_us = 0;
+    qint64 alarmOffset = -1;
+    const qint64 durationMs = fmt_ctx->duration > 0 ? fmt_ctx->duration / 1000 : 0;
+    if (clipTimeline_) {
+        if (const auto *tag = av_dict_get(fmt_ctx->metadata, "comment", nullptr, 0)) {
+            const QByteArray value(tag->value), prefix("idge-alarm-ms=");
+            bool valid = false;
+            const auto offset = value.mid(prefix.size()).toLongLong(&valid);
+            if (valid && value.startsWith(prefix) && offset >= 0 && offset <= durationMs)
+                alarmOffset = offset;
+        }
+    }
 
     // ===== 节拍目标帧率识别（每路开流打印一次，便于核对源帧率口径）=====
     const char *pacerState =
@@ -2193,6 +2205,12 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
             // 不按"用户停止"收场：这一路还在跑，只是缓冲/任务得按新尺寸重建。
             pass = PassEnd::Failed;
             break;
+        }
+        if (clipTimeline_ && clipPaused_.load()) {
+            const auto since = pub_clock.nsecsElapsed();
+            while (running_ && clipPaused_.load()) QThread::msleep(20);
+            pacer_drift_us += (pub_clock.nsecsElapsed() - since) / 1000;
+            if (!running_) break;
         }
         // ===== 4.1 读取一个压缩数据包 =====
         // av_read_frame() 从容器中读取下一个 packet
@@ -3301,6 +3319,15 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             QDateTime::currentMSecsSinceEpoch());
                     }
 
+                    if (clipTimeline_) {
+                        const auto pts = frame->best_effort_timestamp;
+                        const auto start = fmt_ctx->streams[vidx]->start_time;
+                        const qint64 ms = pts == AV_NOPTS_VALUE
+                            ? frame_count * publish_interval_us / 1000
+                            : av_rescale_q(pts - (start == AV_NOPTS_VALUE ? 0 : start),
+                                           liveTb, AVRational{1, 1000});
+                        emit clipProgress(qMax<qint64>(0, ms), durationMs, alarmOffset);
+                    }
                     emit frameReady(rf);
                     // 更新帧捕获槽（供智能识别 QR/OCR 按需取帧）
                     // 开销：三次 relaxed store + 一次 release store，无拷贝、无系统调用。

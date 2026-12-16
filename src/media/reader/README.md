@@ -81,24 +81,23 @@ decodeLoop 打开流后：用 dec_ctx 的实际宽高 + 流的 avg_frame_rate(�
   报警分支 storeAndNotify() 之后 submitAlarmClip(videoRecorder_, ch, cls, ids, 墙钟ms)
     → 路径 data/alarms/yyyyMMdd/ch{N}_{类别}_{HHmmss_zzz}.{h265|h264}（+ 同名 .mp4）
       扩展名跟 recorder->encoderName() 走（退档成 h264_rkmpp 时不会误标 .h265）
-    → 任务带 due = 报警时刻 + kClipPostMs(2s)，到点才取窗口：
-      "前 3 秒 + 后 2 秒"里的后 2 秒在报警那一刻还没发生
+    → 任务保存当时的前后时长，按后录结束时间再加 200ms 排队，给编码器留余量
+    → 起点回退至最近的关键帧，MP4 comment 记录 idge-alarm-ms=报警相对首帧的毫秒数
     → dumpAnnexB(上传用裸流) + dumpMp4(网页副本，同批包只加封装不重编)
       ⚠ `dumpMp4` 里帧时间戳要**rescale 到输出流的 time_base**：`avformat_write_header`
         之后 mp4 muxer 会把它改成自己的那一档（本机实测 1/15360）。2026-11-05 之前直接把
         "帧计数"当 muxer 的 tick 写，138 帧（≈5.5 秒）的片段 `ffprobe` 只有 **0.009 秒**
         ——Pad 一帧几十微秒放完，看起来就是"没有视频"。改动后复测口径：
-        `ffprobe -show_entries format=duration` 应落在 **5.0~5.6 秒**（fps=25、窗口 3+2 秒，
-        环里正好有这个跨度时）；明显小于 4 秒就是时间戳又没换算。
+        ffprobe -show_entries format=duration:format_tags=comment 可检查时长与报警标记。
     → AlarmManager::attachVideoClip(ids, 裸流路径, mp4 路径) 回填内存 + AlarmDAO::updateVideoPath
       回填之后 WS 侧只发一条 `alarm_update`（带 clipUrl），不再重发整条 `alarm`（2026-11-05 流程）。
       mp4 没写成时第三参传**空串**（只 qWarning，不发 videoClipSkipped）：裸流已在盘上，本地留档这条不变。
       撤承诺发生在上行那侧——url 档发的就是 mp4，`AlarmUplink::onVideoClipAttached` 拿到空路径
       会替它发一条 `media_failed{reason:"mp4 副本没写成"}`，对端不会静默等一段没有的视频
-  队列上限 8，积压时丢最旧（队首窗口的帧早被环覆盖，留着也是残缺）→ 同样发 reportVideoClipSkipped
+  队列上限 72，满时丢弃报警时间最早的任务→ 同样发 reportVideoClipSkipped
 ```
 
-`shared_ptr` 的所有权约定：片段是"报警后 2 秒"才做的延迟任务，ClipJob 自带一份
+`shared_ptr` 的所有权约定：片段是按配置等待后录完成的延迟任务，ClipJob 自带一份
 `shared_ptr<VideoRecorder>`，所以解码线程停止、`FFmpegVideoDecoder` 析构都不会让
 后台 dump 摸到已释放的编码器。`VideoRecorder` 因此不再是 QObject（无 parent 语义）。
 

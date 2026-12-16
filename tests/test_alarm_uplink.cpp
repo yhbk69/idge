@@ -360,6 +360,20 @@ int main() try
     check(!fData.contains("clip"), "recording 关闭时上层会把 sendClip 折算成 false");
     check(fData["alarm_ids"].toArray().size() == 1, "没有媒体 slot 时 alarm_ids 仍含自身");
 
+    AlarmUplinkEngine dynamic;
+    FakeTransport dynamicPeer;
+    dynamic.setTransport(&dynamicPeer);
+    auto off = makeAlarm("off", "/p/off.jpg");
+    off.recording = false;
+    dynamic.submit(off);
+    auto on = makeAlarm("on", "/p/on.jpg");
+    on.clipAvailableInMs = 33000;
+    dynamic.submit(on);
+    dynamic.pumpOut();
+    check(!dynamicPeer.dataAt(0).contains("clip"), "关闭录像后不承诺视频");
+    check(dynamicPeer.dataAt(1)["clip"].toObject()["available_in_ms"].toInt() == 33000,
+          "重新开启录像后预告时间跟随后录时长");
+
     // 只有片段一路（截图关了）：合批关系由片段 slot 提供
     AlarmUplinkEngine clipOnly;
     FakeTransport clipOnlyPeer;

@@ -79,6 +79,8 @@ namespace uplink {
  * 离线自检就得把整个报警子系统拖进测试目标。AlarmUplink 负责逐字段搬运。
  */
 struct AlarmInfoInput {
+    bool recording = true;
+    int clipAvailableInMs = kClipAvailableInMs;
     QString alarmId;             ///< AlarmRecord::id（32 位十六进制）
     QString alarmType;           ///< 报警类型键，如 un_helmet / fence
     int     alarmLevel = 3;      ///< 1 紧急 2 重要 3 一般 4 提示

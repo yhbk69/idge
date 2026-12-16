@@ -119,6 +119,17 @@ static void testDefaults()
     ConfigManager::instance().load(testPath(QStringLiteral("defaults")));
     ConfigManager &cfg = ConfigManager::instance();
 
+    check(cfg.clipWindow().pre == 3 && cfg.clipWindow().post == 2, "默认录像窗口");
+    check(!cfg.saveRecording(true, -1, 2) && !cfg.saveRecording(true, 31, 2)
+          && !cfg.saveRecording(true, 3, 0) && !cfg.saveRecording(true, 3, 31), "拒绝越界录像时长");
+    check(cfg.saveRecording(false, 0, 1), "保存最短窗口");
+    cfg.load(testPath(QStringLiteral("defaults")));
+    check(!cfg.recordingEnabled() && cfg.clipWindow().pre == 0 && cfg.clipWindow().post == 1,
+          "重载后仍关闭并保留窗口");
+    check(cfg.saveRecording(true, 30, 30), "保存最长窗口");
+    cfg.load(testPath(QStringLiteral("defaults")));
+    check(cfg.recordingEnabled() && cfg.clipWindow().pre == 30 && cfg.clipWindow().post == 30,
+          "最长窗口持久化");
     const QList<VideoSourceCfg> streams = cfg.videoSources();
     check(!streams.isEmpty(), "默认配置必须有至少一条视频流");
     bool demo = false;

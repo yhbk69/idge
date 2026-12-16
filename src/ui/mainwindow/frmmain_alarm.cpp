@@ -97,19 +97,16 @@ void frmMain::showAlarmToast(const AlarmRecord &alarm)
     QString head;
     if (alarm.isFenceAlarm) {
         head = alarm.alarmType == QLatin1String("fence_out")
-            ? QString("⚠ 通道%1 离岗（在岗区域外） %2").arg(alarm.channel + 1)
+            ? QString("通道%1 离岗（在岗区域外） %2").arg(alarm.channel + 1)
                   .arg(alarm_labels::classNameZh(alarm.className))
-            : QString("⚠ 通道%1 闯入禁区 %2").arg(alarm.channel + 1)
+            : QString("通道%1 闯入禁区 %2").arg(alarm.channel + 1)
                   .arg(alarm_labels::classNameZh(alarm.className));
     } else {
-        head = QString("⚠ 通道%1 检测到 %2").arg(alarm.channel + 1)
+        head = QString("通道%1 检测到 %2").arg(alarm.channel + 1)
                    .arg(alarm_labels::classNameZh(alarm.className));
     }
     // 提示内容只含事件本身。
-    alarmToast_->setText(QString("%1 (%2%)  %3")
-        .arg(head)
-        .arg(alarm.confidence * 100, 0, 'f', 1)
-        .arg(dt.toString("HH:mm:ss")));
+    alarmToast_->setText(QString("%1  %2").arg(head, dt.toString("HH:mm:ss")));
     alarmToast_->adjustSize();
     // 右下角悬浮显示
     int x = this->width() - alarmToast_->width() - 20;

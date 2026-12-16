@@ -736,3 +736,26 @@ QString ConfigManager::smartRecognitionCameraSize() const
     }
     return QStringLiteral("%1x%2").arg(alignedW).arg(alignedH);
 }
+
+ConfigManager::ClipWindow ConfigManager::clipWindow() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto r = recordingSection(root_);
+    return {qBound(0, r.value("pre_seconds").toInt(3), 30),
+            qBound(1, r.value("post_seconds").toInt(2), 30)};
+}
+
+bool ConfigManager::saveRecording(bool enabled, int pre, int post)
+{
+    if (pre < 0 || pre > 30 || post < 1 || post > 30) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto old = root_;
+    auto r = recordingSection(root_);
+    r["enabled"] = enabled;
+    r["pre_seconds"] = pre;
+    r["post_seconds"] = post;
+    root_["recording"] = r;
+    if (saveUnsafe()) return true;
+    root_ = old;
+    return false;
+}

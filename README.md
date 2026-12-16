@@ -80,7 +80,7 @@ $IDGE_WORKSPACE/
 | （无 `video.render`） | 推理间隔是编译期的 `frame_count % 3`（`ffmpeg_video_decoder.cpp` 的 4.6 节），**没有配置键**，别在 JSON 里加 `render.sampleInterval`——它只会变成一个改了不生效的假开关 |
 | `geofence` | 围栏**不属于级联**：复用该通道已有的检测结果、只做几何判定，不额外占用 NPU。`enabled` 总开关、`alarmClass` **单值触发类别**（默认 `person`，必须是该通道某个模型 `labels.txt` 里的叫法）、`throttleSeconds` 报警**节流下限**（默认 10 秒，每通道**每角色**每类别窗口内只留一条）、`channels` 每路的矩形/多边形顶点（overlay 像素坐标，随存 `overlay_w`/`overlay_h`，改窗口布局会偏移），**每个形状自带 `role`**——`forbidden` 禁区（进去就报）/ `workzone` 岗区域（待在外面就报），同一通道可混用。`mode`（`inside_alarm`/`outside_alarm`）**已退役**：唯一读者是 `FenceManager::loadFromConfig` 里给无 `role` 键的老形状补角色的迁移分支。报警语义是**进入沿**：走进禁区报 1 条、站在里面不动不再报；人在所有岗区域之外报 1 条「离岗」、回岗待 >1.5 秒再出来才算新事件（事件表在解码器 `fenceTracks_`，按角色分池，见 `src/business/geofence/README.md`） |
 | `database` | `storeDetections`（报警相关检测明细是否入 `detections` 表）与 `detectionRetentionDays`（保留天数）；写成 `null` 等于吃默认值 true/30 |
-| `recording` | 报警视频硬件编码录制（**默认 `enabled=true`**，报警必带关联片段是需求验收项）；`buffer_seconds` 需 ≥ 片段窗口 3+2 秒，缺键默认 8（`config_example.json` 模板当前写 5） |
+| `recording` | 报警录像默认开启，前 3 秒、后 2 秒。调试设置中的“报警录像”页可分开调整时长。 |
 | `smartRecognition` | 智能识别四张卡片（二维码/OCR/点名/盘点）共用的取流地址；键缺省时自动探测摄像头节点（MJPEG 优先，其次 CSI/rkisp 的 NV12、YUYV），探测不到退回 `/dev/video0`。仅 getter，设置页不编辑 |
 | `websocket` | Pad↔Aibox 客户端：`server_url`（空=整条链路不启动，设置页可改）+ 心跳/重连间隔（仅 JSON）。**本机是客户端，这条连接本身不监听端口**；它是旧协议，v1 之后由下面的 `pad_server` 取代（去留待接口方确认） |
 | `pad_server` | **Pad 接口 v1 的入站 WS 服务端**（本机是 WS 服务端，Pad 连进来收报警）。`enabled` **默认 `true`**（2026-11-04 现场定：本机就是给 Pad 连的；显式写 `false` 才关）——这是明文零鉴权的入站口，唯一的门是握手 Origin 白名单。`port` 默认 **8900**（A4 定案：8899 归 `http://<host>:8899/api/`，WS 走 `ws://<host>:8900/`；媒体出站是第三个口 `media_http_port` 8090）；`media_base_url` 空=复用内嵌文件服务的自动地址。调试设置页有「Pad 服务端（WS 入站）」分组（开关/端口/路径/设备 ID/证据地址前缀/同步上限，「保存并应用」= 写配置 + 停服再起服）；握手只放空 Origin 与 `android-app://*`（其余 403，判据 `originAllowed()` 一处）。落点 [src/business/pad/](src/business/pad/README.md)，键表见 [src/base/config/README.md](src/base/config/README.md)。**这一条只推报警，写不进来**——写面是下面那台 |
@@ -92,9 +92,10 @@ $IDGE_WORKSPACE/
 [src/base/config/README.md](src/base/config/README.md)、[src/business/sip/README.md](src/business/sip/README.md)。
 
 报警记录写入 `data/idge.db`（Qt SQL 检测库），抓拍图片保存在 `data/alarms/YYYYMMDD/` 目录。
-打开 `recording.enabled` 后（出厂即开），同一目录还会多出报警前后共 5 秒、**带检测框**的视频片段：
+打开 `recording.enabled` 后（出厂即开），同一目录还会多出默认报警前 3 秒、后 2 秒、**带检测框**的视频片段：
 `ch{N}_{类别}_{HHmmss_zzz}.h265`（Annex-B 裸流，用于上传/国标）与同名 `.mp4`（网页播放副本）。
-片段由后台线程在报警后 2 秒落盘，路径回填到 `alarms.video_path`，详情对话框的"视频"行可见。
+在“调试设置”中打开“报警录像”，用减一秒、加一秒调整报警前（0～30 秒）和报警后（1～30 秒）的时长，长按连续调节。恢复默认后仍须点“保存录像设置”。保存会重新连接启用的通道。
+报警详情左侧为抓拍，右侧为录像。录像写完后自动开放播放，支持暂停、继续、重播、全屏。新录像进度条的红线标记报警时刻，旧录像无标记。实际起点会对齐关键帧，刚开流或中途断流时可用录像可能较短。
 ⚠ 开启 `alarm_uplink` 的 `url` 档（默认档）后，**`data/alarms/` 这棵树会被内嵌 http 服务整体对外可读**
 （监听 `media_http_port`，无鉴权，只关目录索引）——该目录即暴露面，按天保留与 4GB 容量回收会删掉旧地址，
 所以发给对端的地址是 best-effort。部署前确认网络隔离范围（见 `src/media/server/README.md`）。
@@ -247,7 +248,7 @@ export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/mali:3rdparty/ffmpeg-rkmpp/lib
 - **全链路零拷贝**：从 FFmpeg 解码到 EGL 渲染，全程通过 DMA-BUF fd 传递，无 CPU 内存拷贝
 - **3 NPU 核心并行推理**：充分利用 RK3588 的 3 个 NPU 核心，实现高吞吐量检测
 - **RGA 硬件加速预处理**：色彩转换和图像缩放由 RGA 引擎完成，释放 CPU
-- **报警视频硬件编码**：带检测框的 RGBA → RGA → `hevc_rkmpp` 零拷贝硬编 + 环形缓冲，报警时切出"前 3 秒 + 后 2 秒"裸流片段 + 同名 `.mp4` 网页副本（CPU 软编 x264 已彻底移出链路）
+- **报警视频硬件编码**：带检测框的 RGBA → RGA → `hevc_rkmpp` 零拷贝硬编 + 环形缓冲，报警时按设置切出裸流片段 + 同名 `.mp4` 网页副本（CPU 软编 x264 已彻底移出链路）
 - **电子围栏**：多边形/矩形围栏绘制，**每个形状自带角色**——禁区（不能进）与岗区域（只能在里面待着）
   可在同一通道混用；围栏**独立于级联**——
   复用该通道已有模型的检测结果做几何判定，触发类别是 `geofence.alarmClass` 单值（默认 `person`）；
@@ -338,7 +339,7 @@ RGBA8888 DMA-BUF fd（带检测框的最终画面）
     ↓  hevc_rkmpp 硬编码（VPU 硬件编码，CBR / GOP 1s / bframes=0）
 Annex-B H.265（或 h264_rkmpp → H.264）AVPacket —— **同一份包两路消费，不重复编码**
     ├──→ 环形缓冲区（默认 5s，drop-front）
-    │        ↓  报警 +2s 到点后由 ClipWriter 后台线程取"前 3s + 后 2s"窗口（起点对齐 IDR）
+    │        ↓  报警后录时长到期后由 ClipWriter 后台线程取配置窗口（起点对齐 IDR）
     │    .h265 裸流（上传/国标）+ 同名 .mp4（网页副本）→ 路径回填 alarms.video_path
     └──→ 上传服务（P4，服务器 URL 预留接口）
 ```

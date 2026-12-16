@@ -203,6 +203,8 @@ static QJsonObject makeRecordingDefaults()
     return QJsonObject{
         {"enabled", true},           // 报警关联片段是需求验收项（requirements.md §三①），出厂即开
         {"codec", "hevc"},           // D2=b：主用 H.265（带宽减半）
+        {"pre_seconds", 3},
+        {"post_seconds", 2},
         {"buffer_seconds", 8},       // 环形缓冲区 8 秒：报警窗口是"前3+后2"共 5 秒，
                                      //   但缓冲区按**包数**算（buffer_seconds × 流报帧率），
                                      //   入包节拍被 pacer 限到 ≤30fps，再加 gop_seconds=1 的

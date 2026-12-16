@@ -6,7 +6,7 @@
 播放快门音效 + 白色闪屏动画
 照片保存到任务文件夹，左下角显示缩略图
 上传照片：文件选择器批量添加图片
-删除：每张卡片右上角常驻 "×" 按钮（无独立编辑模式）
+删除：每张卡片右上角常驻 "删除" 按钮（无独立编辑模式）
 照片列表：右侧滚动区纵向排列，280×210 卡片
 （历史版本为"网格每行3张360×360+编辑模式"，已由遗留文件
  photo_selection_dialog.h 承载，现版本不再使用该交互）
@@ -445,11 +445,9 @@ void PhotoSelectionDialog::addPhotoToList(const QString& path, const QImage& ima
     
     card_layout->addWidget(image_label);
     
-    // P0：删除钮 44x44 → 64x64（≈7.2mm）；删除不可撤销，二次确认走 QtHelper 统一框架。
-    // 绝对坐标按卡宽算，别写死 —— 卡宽 280，右边留 8px 内缩。
-    auto* delete_btn = new QPushButton(QStringLiteral("×"), card);
-    delete_btn->setFixedSize(64, 64);
-    delete_btn->move(280 - 64 - 8, 8);
+    auto* delete_btn = new QPushButton(QStringLiteral("删除"), card);
+    delete_btn->setFixedSize(104, theme::TOUCH_MAIN_H);
+    delete_btn->move(280 - delete_btn->width() - 8, 8);
     delete_btn->setCursor(Qt::PointingHandCursor);
     delete_btn->setStyleSheet(
         QString("QPushButton {"

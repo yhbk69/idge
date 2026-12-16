@@ -167,12 +167,13 @@ void FenceManageWidget::buildUi()
 
     // 行 1：通道 + 名称 + 状态 + 全部生命周期操作（顶栏放满，画布尽量拿高度）
     auto *row1 = new QHBoxLayout;
-    row1->addWidget(new QLabel(QStringLiteral("摄像头")));
+    row1->setSpacing(10);
     channelCombo_ = new QComboBox;
     // 显示用「摄像头N」，协议身份仍是 CHN（currentCameraId 按下标换算，不读显示文本）
     channelCombo_->addItems({QStringLiteral("摄像头1"), QStringLiteral("摄像头2"),
                              QStringLiteral("摄像头3"), QStringLiteral("摄像头4")});
-    row1->addWidget(channelCombo_);
+    theme::makeComboTouch(channelCombo_);
+    channelCombo_->setMinimumHeight(theme::TOUCH_MAIN_H);
     row1->addSpacing(12);
     row1->addWidget(new QLabel(QStringLiteral("围栏名称")));
     nameEdit_ = new QLineEdit;
@@ -185,13 +186,12 @@ void FenceManageWidget::buildUi()
     btnRefresh_ = new QPushButton(QStringLiteral("刷新"));
     btnNew_ = new QPushButton(QStringLiteral("新建围栏"));
     btnSave_ = new QPushButton(QStringLiteral("保存草稿"));
-    btnApply_ = new QPushButton(QStringLiteral("应用"));
+    btnApply_ = new QPushButton(QStringLiteral("应用围栏"));
     btnCopy_ = new QPushButton(QStringLiteral("另存为新方案"));
     btnDelete_ = new QPushButton(QStringLiteral("删除草稿"));
     btnDisable_ = new QPushButton(QStringLiteral("停用"));
-    for (QPushButton *btn : {btnRefresh_, btnNew_, btnSave_, btnApply_, btnCopy_, btnDelete_, btnDisable_}) {
+    for (auto *btn : {btnRefresh_, btnNew_, btnCopy_, btnDelete_, btnDisable_})
         row1->addWidget(btn);
-    }
     root->addLayout(row1);
 
     // 主区：左 = 编辑画布（拿全部剩余空间），右 = 版本信息 + 区域列表
@@ -244,10 +244,15 @@ void FenceManageWidget::buildUi()
 
     // 右栏：版本信息（§5.2 字段）+ 区域列表
     auto *rightPanel = new QWidget;
-    rightPanel->setFixedWidth(280);
+    rightPanel->setFixedWidth(324);
     auto *rightLay = new QVBoxLayout(rightPanel);
     rightLay->setContentsMargins(0, 0, 0, 0);
-    rightLay->setSpacing(8);
+    rightLay->setSpacing(10);
+    rightLay->addWidget(channelCombo_);
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(btnSave_);
+    actions->addWidget(btnApply_);
+    rightLay->addLayout(actions);
 
     auto *versionBox = new QGroupBox(QStringLiteral("版本信息"));
     auto *versionLay = new QVBoxLayout(versionBox);
@@ -281,20 +286,18 @@ void FenceManageWidget::buildUi()
     mainLay->addWidget(rightPanel);
     root->addLayout(mainLay, 1);
 
-    // P2：底部固定动作条——“完成绘制”把画布显式切回编辑模式，
-    // 不再要求工人双击空白取消（触屏双击不可靠）。
-    auto *drawActions = new QHBoxLayout;
-    drawActions->addStretch(1);
     btnFinishDraw_ = new QPushButton(QStringLiteral("完成绘制"));
-    btnFinishDraw_->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
-    btnFinishDraw_->setMinimumWidth(220);
-    drawActions->addWidget(btnFinishDraw_);
-    root->addLayout(drawActions);
-
-    // 底部：状态提示
+    rightLay->addWidget(btnFinishDraw_);
     statusLabel_ = new QLabel;
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel{color:%1;}").arg(theme::color(theme::TEXT_MUTED)));
-    root->addWidget(statusLabel_);
+    statusLabel_->setWordWrap(true);
+    statusLabel_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    editorLay->addWidget(statusLabel_);
+    for (auto *list : {versionList_, regionList_}) {
+        list->setStyleSheet(QStringLiteral("QListWidget::item { min-height: 72px; }"));
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    }
+    for (auto *btn : findChildren<QPushButton *>())
+        btn->setMinimumHeight(theme::TOUCH_MAIN_H);
 
     // ---- 信号连接 ----
     connect(channelCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -335,7 +338,7 @@ void FenceManageWidget::buildUi()
     connect(btnCopy_, &QPushButton::clicked, this, &FenceManageWidget::onCopyAsNew);
     connect(btnDelete_, &QPushButton::clicked, this, &FenceManageWidget::onDeleteDraft);
     connect(btnDisable_, &QPushButton::clicked, this, &FenceManageWidget::onDisable);
-    connect(nameEdit_, &QLineEdit::editingFinished, this, [this] {
+    connect(nameEdit_, &QLineEdit::textEdited, this, [this] {
         dirty_ = true;
         updateStateLabel();
     });
@@ -372,6 +375,9 @@ bool FenceManageWidget::isLoggedIn() const
 
 void FenceManageWidget::loadFenceForChannel()
 {
+    // 首次进入和切换通道时不能沿用上一通道的底图。
+    channelCombo_->setProperty("loadedIndex", currentChannelIndex());
+    grabFrameToCanvas();
     currentFence_ = PadFence();
     editingVersion_ = 0;
     dirty_ = false;
@@ -455,6 +461,8 @@ void FenceManageWidget::applyEditorState()
     btnNew_->setEnabled(logged && !hasFence);
     btnSave_->setEnabled(editable);
     btnApply_->setEnabled(editable);
+    btnApply_->setStyleSheet(theme::mainButton(editable ? theme::ACCENT : theme::FIELD));
+    btnFinishDraw_->setEnabled(editable);
     btnDelete_->setEnabled(editable);
     // 另存为新方案：只对非草稿版本开放（ACTIVE/DISABLED）——这正是用户定的
     // "应用后不可再编辑，只能另存为新方案"那条规则的按钮形态。
@@ -650,6 +658,12 @@ QJsonObject FenceManageWidget::ownerSnapshot() const
 
 void FenceManageWidget::onChannelChanged(int)
 {
+    if (dirty_ && QtHelper::askConfirm(this, "切换摄像头",
+            "当前围栏有未保存的改动，放弃改动并切换？") != QMessageBox::Ok) {
+        QSignalBlocker blocker(channelCombo_);
+        channelCombo_->setCurrentIndex(channelCombo_->property("loadedIndex").toInt());
+        return;
+    }
     loadFenceForChannel();
 }
 
