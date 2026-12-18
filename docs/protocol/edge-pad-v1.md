@@ -1,9 +1,9 @@
 # Pad ↔ 边缘设备接口交接 v1
 
 - 状态：**待边缘设备开发实现 / 联调**
-- 日期：2026-11-04
+- 日期：2026-12-17
 - 适用：施工安全 Pad（`com.dl.iwatcher`）与现场边缘设备（内部代号 AI Box）
-- 本文是 Pad 与边缘设备之间的**唯一协议标准**；`ws-v1.md`、`http-v1.md`、`update-v1.md` 为旧版分文档，全部内容以本文为准。
+- 本文是 Pad 与边缘设备之间的**唯一协议标准**；`ws-v1.md`、`http-v1.md`、`update-v1.md` 已废弃。
 
 ---
 
@@ -11,13 +11,13 @@
 
 | 能力 | 通道 | 说明 |
 |---|---|---|
-| 报警推送/更新/送达确认/断线补漏 | **WS** | 仅报警相关使用 WS |
+| 双向自动登录同步、五态状态机同步、报警推送/更新/送达确认/断线补漏 | **WS** | 打开 App 即建链，销点不断链 |
 | 报警处置、误报、已读、处置选项 | HTTP | Pad → 边缘设备 |
 | 围栏列表、详情、草稿、下发、停用、删除 | HTTP | 不再使用 WS |
 | 实时视频流列表、流状态 | HTTP | 画面由 Pad 直接播放 `liveUrl` |
 | 设备状态、健康、能力 | HTTP | 不再使用 WS `power_level` |
 | App 升级清单/下载 | HTTP | 不再使用 WS 升级消息 |
-| 人员/工器具清点、施工计划、销点 | HTTP | 已实现，见 §11 |
+| 人员/工器具清点、施工计划、销点校验 | HTTP | 见 §11；销点成功后由边缘广播 WS `CHECKED_OUT` |
 
 **硬性边界**：
 
@@ -76,7 +76,7 @@
 | 500 | 3001 | 边缘设备内部错误 |
 | 503 | 3002 | 设备/服务/流不可用 |
 | 503 | 3003 | 存储/证据不可用 |
-| 409 | 4090–4094 | 清点/销点业务冲突，见 §11 |
+| 409 | 4091–4094 | 销点业务冲突，见 §11.4 |
 
 ### 2.5 `requestId` 规则
 
@@ -110,7 +110,7 @@
 | `object` | JSON 对象 |
 | `array<T>` | JSON 数组，元素类型为 T；空数组表示空集合 |
 
-> 带有固定取值的字段在 JSON 中使用 `string`（数字级别用 `int`），具体取值写在字段说明中。
+> 带有固定取值的字段在 JSON 中使用 `string`，具体取值写在字段说明中。
 > 时间字段统一为 `string`，格式 ISO-8601（例 `2026-11-02T23:47:26+08:00`）；`requestId` 为 `string`（UUID 格式）；URL 字段为 `string`。
 
 通用规则：
@@ -120,12 +120,12 @@
 - **未知字段**：接收方必须忽略，不能因为多字段报错（便于后续扩展）。
 - **命名**：WS、围栏、视频流、清点使用 `camelCase`；`GET /device/status` 使用 `snake_case`（见 §7.1）。
 - **ID**：`alarmId`、`taskId`、`fenceId`、`cameraId`、`streamId`、`regionId` 均为字符串；`fenceId` 等由边缘设备分配且必须稳定，`regionId` 由 Pad 生成、边缘设备只透传。
-- **数组字段**：`fences`、`streams`、`versions`、`regions`、`alarms` 等必须返回数组本身；空集合返回 `[]`，**不能省略字段**。字段缺失时 Pad 会沿用本地缓存，体现不出空集合。
+- **数组字段**：`fences`、`streams`、`versions`、`regions`、`alarms` 等必须返回数组本身；空集合返回 `[]`，**不能省略字段**。Pad 收到缺失字段时会保留本地缓存而不是清空。
 - **时间**：除清点的 `updatedAtMs` 外，所有时间字段都是 `timestamp`；`updatedAtMs` 是 Unix 毫秒。
 
 ---
 
-## 3. WebSocket：连接、心跳与报警
+## 3. WebSocket：连接、登录同步、状态机与报警
 
 > 本节消息字段的类型/必填/含义见 §13.1–§13.2。
 
@@ -133,9 +133,13 @@
 
 ```
 Pad                                    边缘设备
- |  WS 建链                              |
+ |  WS 建链（打开 App 即连，不依赖登录）   |
  |-------------------------------------->|
- |  sync_request {lastAlarmId,...}       |
+ |  session_sync {taskId?}               |
+ |-------------------------------------->|
+ |  session_state {loggedIn,qr,stage...} |
+ |<--------------------------------------|
+ |  [若已登录] sync_request {lastEventTime}|
  |-------------------------------------->|
  |  sync_result {alarms[],cursor}        |
  |<--------------------------------------|
@@ -145,13 +149,14 @@ Pad                                    边缘设备
  |<--------------------------------------|
 ```
 
-- Pad 启动前台服务后连接硬编码地址。
-- **建链后直接发送 `sync_request`**（即使本地没有任何报警也要发）；没有 `hello`/`hello_ack`，不做版本或能力协商。
+- Pad 在冷启动权限门禁通过后立即启动前台服务并连接硬编码地址（未登录在登录页即可建链）；**销点返回登录页后不断链**。
+- **建链/重连后首先发送 `session_sync`**（不做 `hello`/`hello_ack` 版本或能力协商），先完成会话与阶段对齐：
+  - 若对齐后处于已登录态（如边缘已登录、或 Pad 断连期间已本地扫码），再发送报警 `sync_request` 并补传待同步已读；
+  - 若双方均未登录，保持在登录页并维持心跳，等待任一端扫码。
 - 心跳：Pad 每 30s 发 `ping`，边缘设备回 `pong`；连续 1 次未收到 `pong`，Pad 主动关闭并重连。
 - 重连退避：2s → 4s → 8s → 16s → 30s，之后固定 30s（可加 ±20% jitter）。
 - 网络切换（Wi-Fi/热点/网线）立即触发重连；前台服务保活。
-- 重连成功后重新发送 `sync_request`。
-- Pad 主动退出登录/停止服务时发 close（1000），不再重连。
+- 仅在停止前台服务时发 close（1000）。
 
 ### 3.2 统一信封（无 `v`、无 `requestId`）
 
@@ -184,7 +189,10 @@ Pad                                    边缘设备
 |---|---|---|
 | `ping` | 心跳 | — |
 | `pong` | 对边缘设备 ping 的响应 | — |
-| `sync_request` | 断线补漏 | `lastAlarmId`, `lastEventTime`, `taskId` |
+| `session_sync` | 建链/重连后请求会话与阶段对齐 | `taskId`（未登录为 `null`） |
+| `session_login` | Pad 扫码成功后通知边缘自动登录 | `source` (`PAD`), `stage`, `qr` |
+| `workflow_stage` | Pad 切换作业阶段（不含 `CHECKED_OUT`） | `taskId`, `stage`, `source` (`PAD`), `updatedAt` |
+| `sync_request` | 断线补漏（仅已登录态发送） | `lastAlarmId`, `lastEventTime`, `taskId` |
 | `alarm_ack` | 报警送达确认（**不是处置完成**） | `alarmId`, `receivedAt` |
 
 **`sync_request` 约束**：
@@ -205,6 +213,9 @@ Pad                                    边缘设备
 | type | 说明 |
 |---|---|
 | `pong` | 心跳响应 |
+| `session_state` | `session_sync` 的唯一响应，返回当前会话与阶段 |
+| `session_login` | 边缘扫码主动通知 Pad 自动登录（`source="EDGE"`），或回传确认 Pad 上报的 `session_login`（`source="PAD"`） |
+| `workflow_stage` | 作业阶段变更通知（`EDGE` 变更 / `CHECKED_OUT` 销点终态 / `PAD` 回显确认） |
 | `alarm` | 新报警推送 / 同步回放 |
 | `alarm_update` | 报警部分更新（已读/处置/误报；字段可缺省） |
 | `sync_result` | 补漏结果/游标，**只含报警** |
@@ -221,7 +232,6 @@ Pad                                    边缘设备
   "data": {
     "alarmId": "ALM-20261102-0087",
     "taskId": "BJ5-20261102-023",
-    "level": 1,
     "type": "HELMET",
     "typeLabel": "未戴安全帽",
     "categoryLabel": "PPE违规",
@@ -246,11 +256,11 @@ Pad                                    边缘设备
 - 报警视频可有可无：`alarm.clipUrl` 缺失/null 时 Pad 隐藏播放按钮；有视频时 Pad 只播放一遍、支持拖动和全屏。
 - **不再使用 `evidence` 对象包裹**：不下发 `evidence.snapshotUrls`。
 - **不下发检测框**；框已烧录在图片/视频里。
-- `typeLabel`、`categoryLabel`、`level` 由边缘设备下发；Pad 不做本地类型映射。缺失时显示 `—`/空。
+- `typeLabel`、`categoryLabel` 由边缘设备下发；Pad 不做本地类型映射。缺失时显示 `—`/空。
 - **不再下发** `title`、`description`、`cameraId`、`cameraName`、`zoneId`、`zoneName`、`targetId`、`suggestion`、`clipDurationSec`。
 - 围栏类报警（`INTRUSION`/`CROSS`）保留 `fenceVersion`、`regionId`，对应围栏版本 `regions[]` 中的区域；非围栏报警可省略。
 - 同一 `alarmId` 的 `alarm`/`alarm_update` 以 `updatedAt` 合并；终态不回退、已读取最早时间、处置取较新记录。
-- Pad 对 `level=1`（紧急）/`level=2`（重要）的新报警触发全屏强提醒；边缘设备只需及时推送，不控制 Pad 的声光策略。
+- Pad 对全部待处置新报警（非工前清点/已销点阶段）统一触发提示音、强震动与手电筒短闪提醒（不区分级别）；边缘设备只需及时推送，不控制 Pad 的声光策略。
 
 ### 3.6 `alarm_update`
 
@@ -279,12 +289,37 @@ Pad                                    边缘设备
 }
 ```
 
-- **部分更新**：`status` / `readAt` / `dispose` 都可缺省；缺省表示“未提供”，不能被当作 PENDING 或空值清空本地。
+- **部分更新**：`status` / `readAt` / `dispose` / `evidenceSnapshotUrl` / `clipUrl` 都可缺省；缺省表示“未提供”，不能被当作 PENDING 或空值清空本地。
 - `updatedAt` 必填，且必须反映本次变更；Pad 用它合并/排序和推进同步游标。
 - 边缘设备侧查看只发 `readAt`；边缘设备侧处置/误报发 `status + dispose`。
 - `dispose.measure` 是纯文本（选项 label），不是 code；照片只传 URL，不传二进制。
 - 终态不能回退成 PENDING；较新 `disposeAt` 胜出；已读取最早 `readAt`。
 - `syncState=UPLOADED` 表示边缘设备已把处置/证据上传服务器（由边缘设备负责）；Pad 只展示“边缘设备已接收/已上传”，不直连云端。
+
+**报警视频延迟到达（`alarm_update`）**：
+
+报警首帧的 `alarm` 通常只有图片 1 张，视频仍在录制，因此 `clipUrl` 可以为空/省略。视频录制完成后，边缘设备再发送一次 `alarm_update`：
+
+```json
+{
+  "type": "alarm_update",
+  "ts": "2026-11-02T23:47:32+08:00",
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "alarmId": "ALM-20261102-0087",
+    "taskId": "BJ5-20261102-023",
+    "clipUrl": "http://192.168.124.29:8899/evidence/ALM-20261102-0087/clip.mp4",
+    "updatedAt": "2026-11-02T23:47:32+08:00"
+  }
+}
+```
+
+- 该消息只需要 `alarmId`、`clipUrl`、`updatedAt`；不需要带 `status/readAt/dispose`。
+- 如图片 URL 也需要更新，可同时带顶层 `evidenceSnapshotUrl`。
+- 两个证据字段同样是“缺省=未提供”，不能用空字符串清空已有图片/视频。
+- Pad 合并后会更新报警详情页媒体：图片不变，播放按钮随 `clipUrl` 出现；不需要重新进入页面。
+- 视频最终不可用时，不要发送空的 `clipUrl`；保持缺省，Pad 继续只显示图片。
 
 ### 3.7 `sync_result`
 
@@ -310,26 +345,13 @@ Pad                                    边缘设备
 - Pad 按 `alarmId + updatedAt` 去重合并；保留本地已读/终态处置，不整行覆盖。
 - 重复下发同一报警是安全的；Pad 必须幂等。
 
-**同步语义（按 `updatedAt` 时间游标；2026-11-16 修订为组合游标，本节 2026-11-25 回写）**：
+**同步语义（按 `updatedAt` 时间游标）**：
 
-1. Pad 保存上次成功同步的 `cursor.lastEventTime` 与 `cursor.lastAlarmId`，重连时原样放入
-   `sync_request`；首次连接两者为 `null`。
-   **修订**：`lastAlarmId` 不再是纯展示字段——它与 `lastEventTime` 组成**元组游标**
-   `(updatedAt, id)`：服务端只返回 `(updatedAt, id) > (lastEventTime, lastAlarmId)` 的行。
-   起因是 2026-11-16 板端事故：一次批量确认把几千行盖成**同一秒**，纯 `>=` 时间游标
-   在同一秒内永远返回同一批，sync 活锁。
+1. Pad 保存上次成功同步的 `cursor.lastEventTime`，重连时原样放入 `sync_request.lastEventTime`；首次连接为 `null`。`lastAlarmId` 只是辅助/展示字段，**服务端不参与过滤**；唯一过滤依据是 `lastEventTime`。
 2. 边缘设备按 `taskId` 返回：
-   - `lastEventTime == null`：该计划下的**全量报警**（按组合游标从最小值起）；
-   - `lastEventTime != null`：所有 `(updatedAt, id)` 大于游标的报警，包括**新增报警**和
-     **旧报警的已读/处置/误报更新**；按 `(updatedAt, id)` 升序返回，单批上限 500 行。
-   - ⚠ 残留边界（接受并记录）：若某行在游标已推进到 `(T, idN)` 之后才被更新、且新
-     `updatedAt` 恰好仍落在 T 秒且 `id < idN`，这一行本批不可见；它会在下一次任意同步
-     之前被实时 `alarm_update` 推送先行送达。状态变更必须走 §3.6 即时推送，这是该
-     窗口不丢数据的唯一保证。
-3. `cursor.lastEventTime` / `cursor.lastAlarmId` 回传**本批最后一行**的 `(updatedAt, id)`
-   （页尾游标，不是全表最大值）；本批为空时原样回传请求中的值（可为 `null`）。
-   **Pad 侧义务**：收到 500 行（= 单批上限）时必须**立即用新游标续发一次 `sync_request`**
-   翻页，直到返回行数小于上限；只在整页合并完成后保存游标。
+   - `lastEventTime == null`：该计划下的**全量报警**（即使同时带了 `lastAlarmId` 也按全量处理）；
+   - `lastEventTime != null`：所有 `updatedAt >= lastEventTime` 的报警，包括**新增报警**和**旧报警的已读/处置/误报更新**；按 `updatedAt` 升序返回。使用 `>=` 是为了避免同一秒内的更新被漏掉；重复返回由 Pad 按 `alarmId + updatedAt` 幂等合并。
+3. `cursor.lastEventTime` 返回本次查询时该 `taskId` 下所有报警的最大 `updatedAt`；没有报警时回传请求中的值（可为 `null`）。Pad 在整批报警合并完成后才保存该游标。
 4. 边缘设备在报警被已读、处置、误报时必须更新该报警的 `updatedAt`；否则重连同步无法发现这次变更。
 5. 断线期间的 `alarm_update` 不要求边缘设备排队补发；由下一次 `sync_result` 的全量/增量快照覆盖。
 
@@ -351,14 +373,7 @@ Pad                                    边缘设备
 - `2001` 消息格式/类型错误、`3001` 内部错误；Pad 记录日志，不崩溃。
 - **不要**用 WS `error` 表达报警处置失败；处置失败走 HTTP 响应。
 
-### 3.9 级别与状态取值
-
-| 级别值（int） | 中文 |
-|---|---|
-| `1` | 紧急 |
-| `2` | 重要 |
-| `3` | 一般 |
-| `4` | 提示 |
+### 3.9 报警状态取值
 
 | 状态 | 含义 |
 |---|---|
@@ -367,6 +382,92 @@ Pad                                    边缘设备
 | `FALSE_ALARM` | 误报 |
 
 只接受上述三值；其他值按 `PENDING` 处理。Pad 不再识别 `ACKNOWLEDGED`/`DISPOSING`/`ARCHIVED` 等旧状态别名。
+
+### 3.10 双向自动登录同步（`session_login` / `session_sync` / `session_state`）
+
+1. **打开即连**：Pad 端在登录页即建立 WS 长连接，并在每次 `onOpen` 后立即发送 `session_sync`：
+   ```json
+   {
+     "type": "session_sync",
+     "ts": "2026-11-04T23:00:00+08:00",
+     "data": { "taskId": null }
+   }
+   ```
+   边缘设备必须回复恰好一条 `session_state`：
+   ```json
+   {
+     "type": "session_state",
+     "ts": "2026-11-04T23:00:00+08:00",
+     "code": 0,
+     "message": "ok",
+     "data": {
+       "loggedIn": true,
+       "taskId": "202601211641114927023",
+       "qr": { "issuedAt": "...", "expiresAt": "...", "person": {}, "plan": {} },
+       "stage": "MONITORING",
+       "updatedAt": "2026-11-04T23:05:00+08:00",
+       "requestedTaskStatus": "IN_PROGRESS"
+     }
+   }
+   ```
+   未登录时 `loggedIn=false`、`taskId=null`、`qr=null`、`stage=null`；若请求携带了 `taskId`，`requestedTaskStatus` 返回边缘侧该计划状态（如 `IN_PROGRESS` / `CHECKED_OUT` / `ARCHIVED` / `null`）。
+2. **任一端扫码、另一端自动登录**：
+   - 扫码端按 [`qr-login-edge-v1.md`](qr-login-edge-v1.md) 完成完整校验（含生产环境有效期与 ECDSA 验签）后，向对端发送 `session_login`：
+     ```json
+     {
+       "type": "session_login",
+       "ts": "2026-11-04T23:00:00+08:00",
+       "data": {
+         "source": "PAD",
+         "stage": "PRE_WORK",
+         "qr": { "issuedAt": "...", "expiresAt": "...", "person": {}, "plan": {} }
+       }
+     }
+     ```
+   - WS 接收端**信任局域网对端**：对 `qr` 只执行 JSON 结构与计划时间窗口推导校验（`person.id`/`person.name`、`plan.taskId`、`totalPersonCount > 0`、可推导出 `start < end`），**不做 `issuedAt`/`expiresAt` 与 ECDSA 签名校验**。
+   - 边缘设备收到 Pad 的 `session_login` 并激活会话后，向全体在线 WS 客户端广播同一 `session_login`（保留 `source: "PAD"`）作为确认，使 Pad 清除待同步缓存；边缘端本地扫码登录后同样向全体在线客户端广播 `session_login`（`source: "EDGE"`）。
+   - 严禁将完整 `qr` 载荷写入普通日志。
+
+### 3.11 五态作业状态机与视频分析启停（`workflow_stage`）
+
+状态机覆盖工前清点、作业监护、工后清点、销点核对与已销点终态：
+
+| 状态值 | 中文 | 边缘视频分析 | Pad 全屏报警提醒 | 允许变更方 |
+|---|---|---|---|---|
+| 未登录（`loggedIn=false`） | 待扫码登录 | **停止** | 禁止 | — |
+| `PRE_WORK` | 工前清点 | **停止** | 静默落库 | Pad / 边缘 |
+| `MONITORING` | 作业监护 | **开启** | 允许 | Pad / 边缘 |
+| `POST_WORK` | 工后清点 | **停止** | 允许 | Pad / 边缘 |
+| `CHECKOUT` | 销点核对 | **停止** | 允许 | Pad / 边缘 |
+| `CHECKED_OUT` | 已销点（终态） | **停止** | 禁止 | **仅边缘**（销点成功后下发） |
+
+```json
+{
+  "type": "workflow_stage",
+  "ts": "2026-11-04T23:05:00+08:00",
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "taskId": "202601211641114927023",
+    "stage": "MONITORING",
+    "source": "PAD",
+    "updatedAt": "2026-11-04T23:05:00+08:00"
+  }
+}
+```
+
+- **视频分析启停唯一准则**：边缘设备仅在 `loggedIn == true && stage == "MONITORING"` 时开启视频分析；进入 `PRE_WORK`、`POST_WORK`、`CHECKOUT`、`CHECKED_OUT` 或未登录状态时必须立即停止视频分析。
+- **双向同步**：边缘设备受理 Pad 的 `workflow_stage` 后更新状态与分析启停，并向全体 WS 客户端广播 `workflow_stage`（保留 `source: "PAD"`）；边缘设备侧主动切换阶段时广播 `source: "EDGE"`，Pad 自动跟随切页（不回发 WS）。
+- **`CHECKED_OUT` 终态**：Pad 不主动发送 `CHECKED_OUT`；Pad 确认销点仍走 HTTP `POST /api/tasks/{taskId}/checkout` 校验，边缘校验通过后（或边缘侧自行销点后）将任务置为 `CHECKED_OUT`、停止视频分析、清除活跃会话并广播 `workflow_stage (stage="CHECKED_OUT", source="EDGE")`。Pad 收到后结束本地会话返回登录页，**保持 WS 长连接不断开**。
+
+### 3.12 断线重连对齐规则
+
+Pad 与边缘设备通过 `session_sync` → `session_state` 执行确定性对齐（**边缘为准 + Pad 断连期未送达操作重连补发 + `CHECKED_OUT` 终态不可逆**）：
+
+1. 若边缘侧已就位新任务（`loggedIn=true` 且与 Pad `taskId` 不同，或 Pad 未登录）：Pad 自动登录并切换到边缘当前 `taskId` 与 `stage`。
+2. 若边缘 `requestedTaskStatus` 为 `CHECKED_OUT`/`ARCHIVED` 或 `stage=CHECKED_OUT`：终态不可逆，Pad 立即清会话回登录页。
+3. 若同任务下 Pad 存在断连期未确认的本地切阶段（`pendingStageSync=true`）且阶段不同：Pad 重连后自动补发 `workflow_stage`；否则以边缘 `stage` 为准。
+4. 若 Pad 断连期本地扫码（`pendingLoginSync=true`）且边缘未登录（且该计划未销点）：Pad 重连后自动补发 `session_login`；否则以边缘未登录态为准清会话回登录页。
 
 ---
 
@@ -973,6 +1074,7 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
   "faces": [{"personId": "P-001", "faceUrl": "http://edge/evidence/CNT-20261102-0001/face1.jpg"}],
   "capturedAt": "2026-11-02T19:30:00+08:00",
   "updatedAt": "2026-11-02T19:30:03+08:00",
+  "updatedAtMs": 1793619003000,
   "source": "PAD",
   "operatorId": "05-0101",
   "operatorName": "张伟"
@@ -981,16 +1083,81 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 
 - 人员：`count == faces.length`；`personId` 唯一、非空。
 - 工器具：`items[] = [{category, count}]`，类别唯一、数量 ≥0；`toolCloseups[]` 可选。
-- `countId`、`updatedAt` 以边缘设备为准；`updatedAtMs` 用于合并（毫秒时间戳）。
-- 同一 `requestId` 重复提交返回原记录；内容变化 → `409 / 4090`。
+- `countId`、`updatedAt`、`updatedAtMs` 以边缘设备为准；`updatedAtMs` 用于合并与增量同步 `since`（毫秒时间戳）。
+- 同一 `requestId` 重复提交直接返回首次结果（幂等规则见 §2.5，边缘设备不做内容冲突检测）。
+- 阶段约束：须先完成工前人员与工器具两项清点后才允许进入作业监护与工后清点；一旦存在工后清点记录（`AFTER`），工前记录锁定，禁止返回工前或再次提交工前清点（`BEFORE`）。
 - 缺少 `taskId/requestId/phase`、照片数量/大小/格式错误 → `400 / 4001`。
 
 ### 11.2 清点历史
 
 `GET /api/counts?taskId=...&type=PERSON|TOOL&phase=BEFORE|AFTER&since=<updatedAtMs>&limit=200`
 
-- 返回 `{items:[完整清点记录], nextCursor}`，按 `updatedAt` 倒序。
-- GET，不带 `requestId`。
+GET，不带 `requestId`。用于进入/恢复工前清点、工后清点、清点详情或销点核对页，以及 WS 建链/重连与远端阶段变更后，从边缘设备补偿拉取该施工计划下的清点记录（含 `source="EDGE"` 边缘设备主动发起的清点）。
+
+查询参数（字段类型与必填性见 §13.9.3）：
+
+- `taskId`（必填）：施工计划 ID；缺失返回 `400 / 2001`。
+- `type`、`phase`（可选）：按 `PERSON|TOOL`、`BEFORE|AFTER` 过滤；Pad 当前只传 `taskId`（及可选 `since`），一次拉取当前施工计划记录并在本地按 `(type, phase)` 分组与合并。
+- `since`（可选，Unix 毫秒）：增量游标；Pad 传入本地缓存记录的最大 `updatedAtMs`（`> 0` 时携带），边缘设备只返回 `updatedAtMs > since` 的记录（严格大于，避免边界重复拉取）。
+- `limit`（可选）：默认 `200`，建议范围 `1–500`；`since`/`limit` 非数字等格式错误返回 `400 / 4001`。
+
+响应 `data`（字段详情见 §13.9.2）：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "detail": null,
+  "data": {
+    "items": [
+      {
+        "countId": "CNT-20261102-0002",
+        "requestId": null,
+        "taskId": "BJ5-20261102-023",
+        "type": "TOOL",
+        "phase": "BEFORE",
+        "count": 22,
+        "photoUrls": ["http://192.168.124.43:8899/evidence/CNT-20261102-0002/photo1.jpg"],
+        "items": [
+          {"category": "扳手", "count": 4},
+          {"category": "安全帽", "count": 12},
+          {"category": "手电", "count": 6}
+        ],
+        "capturedAt": "2026-11-02T19:31:10+08:00",
+        "updatedAt": "2026-11-02T19:31:12+08:00",
+        "updatedAtMs": 1793619072000,
+        "source": "EDGE",
+        "operatorId": "",
+        "operatorName": "边缘设备"
+      },
+      {
+        "countId": "CNT-20261102-0001",
+        "requestId": "uuid",
+        "taskId": "BJ5-20261102-023",
+        "type": "PERSON",
+        "phase": "BEFORE",
+        "count": 14,
+        "photoUrls": ["http://192.168.124.43:8899/evidence/CNT-20261102-0001/photo1.jpg"],
+        "faces": [
+          {"personId": "P-001", "faceUrl": "http://192.168.124.43:8899/evidence/CNT-20261102-0001/face1.jpg"}
+        ],
+        "capturedAt": "2026-11-02T19:30:00+08:00",
+        "updatedAt": "2026-11-02T19:30:03+08:00",
+        "updatedAtMs": 1793619003000,
+        "source": "PAD",
+        "operatorId": "05-0101",
+        "operatorName": "张伟"
+      }
+    ],
+    "nextCursor": null
+  }
+}
+```
+
+- `items` 按 `updatedAtMs` 倒序（同毫秒按 `countId` 倒序）；无新增或无记录时必须返回 `items: []`、`nextCursor: null`，**不可省略 `items` 字段**。
+- `items[]` 中单条记录结构与 §11.1 一致，同时覆盖 `PERSON`（含 `faces[]`）与 `TOOL`（含 `items[]` 及可选 `toolCloseups[]`）；已由 HTTP 拉取，不再通过 WS `sync_result` 或 `count_update` 推送。
+- Pad 合并规则：按 `countId`（或非空 `requestId`）去重合并入库；同 `(type, phase)` 存在多次清点时以 `updatedAtMs` 较新者（同毫秒取 `countId` 较大者）作为当前有效基准，同时保留本地拍摄照片路径缓存。
+- Pad 当前按 `limit` 默认值（200）单次拉取、暂不翻页消费 `nextCursor`，边缘设备默认返回覆盖全部最新记录即可。
 
 ### 11.3 施工计划
 
@@ -1014,10 +1181,10 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 }
 ```
 
-- 成功返回 `{taskId, status:"CHECKED_OUT", checkedOutAt, countIds}`。
+- 成功返回 `{taskId, status:"CHECKED_OUT", checkedOutAt, countIds}`，同时边缘设备停止视频分析、清空当前活跃会话并广播 WS `workflow_stage {taskId, stage:"CHECKED_OUT", source:"EDGE", updatedAt}`。
 - 错误：`4091` 四类记录不完整；`4092` 人员身份不一致；`4093` 工器具类别/数量不一致；`4094` 存在待处置报警。
 - 本地条件：四类有效记录齐全、人员身份集合一致、工器具类别+数量一致、无待处置报警。
-- `capabilities.checkout=false` 或 404 时 Pad 禁用销点并提示。
+- 边缘设备未提供销点接口（404）或校验失败时，Pad 直接提示失败并保持原状态，不得伪造销点成功。
 
 ---
 
@@ -1025,13 +1192,17 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 
 ### 12.1 WS
 
-- [ ] 建链后 Pad 立即发送 `sync_request`；边缘设备不实现 `hello`/`hello_ack`，收到 `hello` 时按未知类型忽略或返回 `error 2001`。
+- [ ] 建链后（包括未登录态）Pad 立即发送 `session_sync`，边缘设备回复且只回复一个 `session_state`；不实现 `hello`/`hello_ack`。
+- [ ] 已登录态对齐后 Pad 发送 `sync_request`，每个 `sync_request` 返回且只返回一个 `sync_result`（只含 `alarms` + `cursor`）。
+- [ ] 任一端扫码登录可通过 `session_login` 透传完整 `qr` 使对端自动登录；WS 接收端仅校验结构与计划时间推导，不校验签名/有效期，且不将 `qr` 写入普通日志。
+- [ ] `workflow_stage` 支持 `PRE_WORK`/`MONITORING`/`POST_WORK`/`CHECKOUT` 双向同步，且**仅 `MONITORING` 开启视频分析**，其余阶段与未登录态均停止视频分析。
+- [ ] `POST /tasks/{id}/checkout` 成功后（或边缘端发起销点后）广播 `workflow_stage (CHECKED_OUT)`，Pad 退回登录页但保持 WS 长连接不断链。
 - [ ] 信封**没有 `v`、没有 `requestId`**。
 - [ ] `ping` 30 秒内返回 `pong`；不返回时 Pad 会断开重连。
-- [ ] 每个 `sync_request` 返回且只返回一个 `sync_result`；`sync_result` 只含 `alarms` + `cursor`。
 - [ ] 断线期间旧报警被已读/处置/误报后，重连 `sync_result` 必须包含该报警（依据 `lastEventTime` 时间游标），且 `updatedAt` 已更新。
-- [ ] `alarm` 推送顶层包含 `evidenceSnapshotUrl`（单张）与可选 `clipUrl`，不使用 `evidence` 包裹；含 `level/type/typeLabel/categoryLabel/status/updatedAt`。
+- [ ] `alarm` 推送顶层包含 `evidenceSnapshotUrl`（单张）与可选 `clipUrl`，不使用 `evidence` 包裹；含 `type/typeLabel/categoryLabel/status/updatedAt`。
 - [ ] `alarm_update` 支持部分字段；终态不回退、已读取最早、处置取较新。
+- [ ] 视频延迟到达时，`alarm_update` 只带 `clipUrl`（可选 `evidenceSnapshotUrl`）和 `updatedAt`；Pad 合并且不清空图片。
 - [ ] `alarm_ack` 不回复。
 - [ ] 未知 `type` 返回 `error 2001` 或忽略；不能崩溃。
 
@@ -1102,25 +1273,56 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 
 无 `data` 字段。收到 `ping` 回 `pong`；收到 `pong` 清零心跳计数。
 
-#### 13.1.3 `sync_request.data`
-
-> 2026-11-25 随 §3.7 修订：游标是 `(lastEventTime, lastAlarmId)` **组合元组**，
-> 两键一起参与过滤。
+#### 13.1.2a `session_sync.data`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `lastAlarmId` | string? | 否 | 组合游标的**并列键**：与 `lastEventTime` 一起构成 `(updatedAt, id)` 元组下界；首次连接为 `null` |
-| `lastEventTime` | string? | 否 | 组合游标的时间键：上次成功同步的 `cursor.lastEventTime`；首次为 `null` |
+| `taskId` | string? | 否 | Pad 本地当前施工计划 ID；未登录传 `null` |
+
+#### 13.1.2b `session_state.data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `loggedIn` | boolean | 是 | 边缘当前是否存在活跃施工登录会话 |
+| `taskId` | string? | 条件 | `loggedIn=true` 时必填，当前活跃施工计划 ID |
+| `qr` | object? | 条件 | `loggedIn=true` 时必填，完整原始二维码 JSON 对象 |
+| `stage` | string? | 条件 | `loggedIn=true` 时必填，当前阶段：`PRE_WORK`/`MONITORING`/`POST_WORK`/`CHECKOUT` |
+| `updatedAt` | string? | 否 | 最近会话/阶段变更时间 |
+| `requestedTaskStatus` | string? | 否 | 对应 `session_sync.taskId` 在边缘的状态（`IN_PROGRESS`/`CHECKED_OUT`/`ARCHIVED`/`COMPLETED`） |
+
+#### 13.1.2c `session_login.data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `source` | string | 是 | 发起端：`PAD` / `EDGE` |
+| `stage` | string? | 否 | 初始阶段，缺省 `PRE_WORK`；不允许为 `CHECKED_OUT` |
+| `qr` | object | 是 | 完整二维码 JSON 对象（接收端只做结构与时间窗口推导校验） |
+
+#### 13.1.2d `workflow_stage.data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `taskId` | string | 是 | 施工计划 ID |
+| `stage` | string | 是 | 五态：`PRE_WORK`/`MONITORING`/`POST_WORK`/`CHECKOUT`/`CHECKED_OUT` |
+| `source` | string | 是 | 发起端：`PAD` / `EDGE` |
+| `updatedAt` | string | 是 | 阶段变更时间 |
+
+#### 13.1.3 `sync_request.data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `lastAlarmId` | string? | 否 | 辅助/展示字段；首次连接为 `null`；服务端**不用于过滤** |
+| `lastEventTime` | string? | 否 | **主游标**：上次成功同步的 `cursor.lastEventTime`；首次为 `null` |
 | `taskId` | string | 是 | 当前施工计划 ID；边缘设备只返回该计划的报警 |
 
 #### 13.1.4 `sync_result.data`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `alarms` | array<Alarm> | 是 | 严格 `(updatedAt, id) > (lastEventTime, lastAlarmId)` 的新增/更新报警（§3.7）；首次同步返回全量；无数据返回 `[]`，不能省略。Pad 收到**整页**（=limit 条）时应立即用新游标续拉，不必等下个周期 |
+| `alarms` | array<Alarm> | 是 | `updatedAt >= lastEventTime` 的新增/更新报警；首次同步返回全量；无数据返回 `[]`，不能省略 |
 | `cursor` | object | 是 | 同步游标 |
-| `cursor.lastAlarmId` | string? | 否 | 本批**最后一行**的 `id`（元组游标并列键）；空批回显请求值 |
-| `cursor.lastEventTime` | string? | 是 | 本批**最后一行**的 `updatedAt`；下次 `sync_request` 与 `lastAlarmId` 成对原样带回 |
+| `cursor.lastAlarmId` | string? | 否 | 辅助/展示字段；可为最后一条报警 ID |
+| `cursor.lastEventTime` | string? | 是 | 本次查询时该任务所有报警的最大 `updatedAt`；下次 `sync_request` 原样带回 |
 
 #### 13.1.5 `alarm_ack.data`
 
@@ -1150,7 +1352,6 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 |---|---|---|---|
 | `alarmId` | string | 是 | 全局唯一报警 ID，例 `ALM-20261102-0087` |
 | `taskId` | string | 是 | 所属施工计划 ID |
-| `level` | int | 是 | 报警级别：1 紧急、2 重要、3 一般、4 提示；其他值 Pad 按 3（一般）处理 |
 | `type` | string | 是 | 报警类型 code，例 `HELMET`、`INTRUSION` |
 | `typeLabel` | string | 是 | 类型中文标签，由边缘设备下发 |
 | `categoryLabel` | string | 是 | 分类中文标签，由边缘设备下发 |
@@ -1175,9 +1376,11 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 |---|---|---|---|
 | `alarmId` | string | 是 | 要更新的报警 ID |
 | `taskId` | string? | 否 | 所属施工计划；缺省用 Pad 当前会话 |
-| `status` | string? | 条件 | 报警状态：待处置（PENDING）、已处置（DISPOSED）、误报（FALSE_ALARM）；`status`、`readAt`、`dispose` 至少提供一个 |
+| `status` | string? | 条件 | 报警状态：待处置（PENDING）、已处置（DISPOSED）、误报（FALSE_ALARM）；`status`、`readAt`、`dispose`、`evidenceSnapshotUrl`、`clipUrl` 至少提供一个 |
 | `readAt` | string? | 条件 | 已读时间；边缘设备保留最早值 |
 | `dispose` | object? | 条件 | 处置/误报记录，见 §13.2.3 |
+| `evidenceSnapshotUrl` | string? | 条件 | 报警图片 URL；首帧已下发时通常不再携带 |
+| `clipUrl` | string? | 条件 | 报警视频 URL；视频录制完成后补充下发 |
 | `updatedAt` | string | 是 | 更新时间；合并/排序依据；必须反映本次变更 |
 | `syncState` | string? | 否 | 边缘设备同步状态：`SUBMITTED`（已接收）/`UPLOADED`（已上传）/`FAILED`；`LOCAL` 仅 Pad 内部使用，边缘不返回 |
 
@@ -1642,7 +1845,6 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 
 | 字段类别 | 允许值 | 业务含义 |
 |---|---|---|
-| 报警级别 | `1` / `2` / `3` / `4` | 1 紧急、2 重要、3 一般、4 提示 |
 | 报警状态 | `PENDING` / `DISPOSED` / `FALSE_ALARM` | 待处置/已处置/误报；只接受这三个值 |
 | 围栏版本状态 | `ACTIVE` / `DRAFT` / `DISABLED` | 生效/草稿/已停用；DISABLED 为终态 |
 | 围栏形状 | `RECT` / `POLYGON` | 矩形（4 点）/多边形（3–20 点） |
@@ -1654,6 +1856,8 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 | 清点类型 | `PERSON` / `TOOL` | 人员/工器具 |
 | 清点阶段 | `BEFORE` / `AFTER` | 工前/工后 |
 | 清点来源 | `PAD` / `EDGE` | Pad 发起/边缘设备发起 |
+| 作业阶段状态机 | `PRE_WORK` / `MONITORING` / `POST_WORK` / `CHECKOUT` / `CHECKED_OUT` | 工前清点/作业监护（唯一开启视频分析）/工后清点/销点核对/已销点终态 |
+| 会话同步来源 | `PAD` / `EDGE` | Pad 发起/边缘设备发起 |
 | 升级不可用原因 | `NO_UPDATE` / `CLOUD_UNREACHABLE` / `CACHE_EMPTY` / `APK_UNAVAILABLE` | 无更新/云端不可达/缓存为空/APK 不可用 |
 
 ---
@@ -1665,3 +1869,5 @@ photos = 1..9 张（jpg/png/webp，单张 ≤5MB）
 | 2026-11-02 | 初版：WS 只保留报警；围栏/视频/设备/升级走 HTTP；HTTP Base 为 `/api/`；WS 无 `v`/`requestId`；增加字段字典。 |
 | 2026-11-04 | 删除 WS `hello`/`hello_ack`：建链后直接 `sync_request`；不做版本/鉴权/能力握手，移除 `protocolVersion` 与 `capabilities.alarm`。 |
 | 2026-11-04 | 报警证据扁平化：`alarm` 顶层直接下发 `evidenceSnapshotUrl`（单张）与可选 `clipUrl`，删除 `evidence.snapshotUrls` 包裹。 |
+| 2026-11-04 | 报警视频延迟更新：视频录制完成后，边缘设备通过 `alarm_update` 顶层补发 `clipUrl`（可选 `evidenceSnapshotUrl`）；Pad 只合并非空证据字段，详情页自动出现播放按钮。 |
+| 2026-12-17 | WS 扩展为打开 App 即建链（销点不断链），新增 `session_sync`/`session_state`/`session_login`/`workflow_stage` 支持 Pad↔边缘双向自动登录与五态状态机同步（仅 `MONITORING` 开启视频分析），HTTP checkout 成功后广播 `CHECKED_OUT`。 |

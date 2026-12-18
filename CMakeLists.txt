@@ -840,6 +840,8 @@ add_executable(test_pad_http_api
     src/business/pad/pad_http_alarms.cpp
     src/business/pad/pad_http_fences.cpp
     src/business/pad/pad_http_streams.cpp
+    src/business/database/business_db_manager.cpp
+    src/business/pad/pad_http_counts.cpp
     src/business/pad/pad_http_device.cpp
     src/business/pad/pad_request_cache.cpp
     src/business/pad/pad_wire.cpp

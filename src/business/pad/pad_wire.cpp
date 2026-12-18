@@ -283,7 +283,6 @@ QJsonObject alarmJson(const AlarmRecord &record, const QString &baseUrl, const Q
     QJsonObject data;
     data.insert(QStringLiteral("alarmId"), record.id);
     data.insert(QStringLiteral("taskId"), taskIdOf(record));
-    data.insert(QStringLiteral("level"), record.alarmLevel);
     data.insert(QStringLiteral("type"), type.code);
     data.insert(QStringLiteral("typeLabel"), type.typeLabel);
     data.insert(QStringLiteral("categoryLabel"), type.categoryLabel);

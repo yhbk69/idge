@@ -167,7 +167,7 @@ void registerDeviceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
     // 不捕获 ctx：它是 registerPadHttpRoutes 的**栈参数**，引用捕获会在注册函数
     // 返回后悬垂（audit P3：当前 lambda 没用 ctx 所以没炸，但谁往里加一行就是野引用）。
     server->addRoute(QStringLiteral("GET"), QStringLiteral("/api/health"),
-                     [](const padhttp::Request &) -> padhttp::Reply {
+                     [ctx](const padhttp::Request &) -> padhttp::Reply {
                          QJsonObject data;
                          data.insert(QStringLiteral("ok"), true);
                          data.insert(QStringLiteral("serverTime"), pad::wireNow());
@@ -198,15 +198,11 @@ void registerDeviceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                          // §6.1 明写"无 stream_start/stop"，这条规约要求恒为 false。
                          stream.insert(QStringLiteral("startStop"), false);
 
-                         // 清点/销点走的是 §11，本轮**没有装那套 HTTP 路由**（A1 未定，见
-                         // plan/口径确认单_2026-11-03.md），所以整组报 false。
-                         // ⚠ 这不表示本机没有点名与盘点功能——那两个在界面上是能用的
-                         //   （src/ui/pages/roll_call_widget.cpp、equipment_inventory_widget.cpp），
-                         //   只是还没有 HTTP 契约里的这四个入口。
                          QJsonObject count;
-                         count.insert(QStringLiteral("person"), false);
-                         count.insert(QStringLiteral("tools"), false);
-                         count.insert(QStringLiteral("faces"), false);
+                         const bool person = ctx.countReady && ctx.countReady(true);
+                         count.insert(QStringLiteral("person"), person);
+                         count.insert(QStringLiteral("faces"), person);
+                         count.insert(QStringLiteral("tools"), ctx.countReady && ctx.countReady(false));
                          count.insert(QStringLiteral("toolCloseups"), false);
 
                          QJsonObject capabilities;

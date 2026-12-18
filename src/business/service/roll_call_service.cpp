@@ -86,6 +86,7 @@ bool RollCallService::initialize(const std::string& det_model_path,
         return false;
     }
     
+    ready_ = true;
     std::cout << "RollCallService initialized successfully" << std::endl;
     return true;
 }
@@ -205,7 +206,9 @@ PhotoProcessResult RollCallService::processSinglePhoto(const std::string& photo_
     
     // 进程内检测（SCRFD 检测 + 逐脸对齐+特征提取，同一对常驻上下文完成两阶段），计时用于性能观测
     auto start = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> guard(inferenceMutex_);
     FaceDetectionResult det_result = recognizer_->detectAndExtract(photo_path);
+    if (det_result.image_path.empty()) throw std::runtime_error("人脸检测失败");
     auto end = std::chrono::steady_clock::now();
     
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
@@ -538,11 +541,7 @@ CancellationProcessResult RollCallService::matchCancellation(
     // 1. 获取登记人脸：只取 is_duplicate=0 的唯一记录（重复脸的特征与其相同，
     //    再参与匹配只会产生冗余命中）
     auto registered = db_->getUniqueFacesByTask(task_id);
-    if (registered.empty()) {
-        std::cerr << "No registered faces for task " << task_id << std::endl;
-        return result;   // 空注册库：无从匹配，返回空
-    }
-
+    // With an empty baseline each observed face is returned as unregistered.
     const int num_registered = registered.size();
     // 特征维数不在此处固定：真正的维度保护在下方 similarity lambda 里按
     // min(a,b) 截断，防止两侧维度不一致（换模型/损坏 blob）时越界
@@ -756,9 +755,9 @@ CancellationProcessResult RollCallService::matchCancellation(
 // 前置校验：任务必须存在且未被注销过（与 cancelTask 同样的幂等保护）
 bool RollCallService::confirmCancellation(
     int task_id, int cancelled_count,
-    const CancellationProcessResult& result) {
+    const CancellationProcessResult& result, bool recount) {
     Task t = db_->getTask(task_id);
-    if (t.id == 0 || t.is_cancelled) return false;
+    if (t.id == 0 || (t.is_cancelled && !recount)) return false;
 
     // 以下两个循环只是 DTO(展示结构) -> DO(库表结构) 的字段搬运，move 避免复制字符串
     std::vector<CancellationPhotoRecord> photos;

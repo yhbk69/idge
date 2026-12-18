@@ -1,3 +1,4 @@
+#include <functional>
 #ifndef PAD_WS_SERVER_H
 #define PAD_WS_SERVER_H
 
@@ -116,7 +117,13 @@ public:
     void pushAlarm(const AlarmRecord &record);
     void pushAlarmUpdate(const AlarmRecord &record);
 
+    std::function<bool(const QString &, const QString &)> stageAllowed;
+    bool changeStage(const QString &taskId, const QString &stage, const QString &source);
+    void announceLogin(const QString &source);
+
 signals:
+    void padLoggedIn();
+    void stageChanged(const QString &stage);
     // 与其它模块同一范式：category 固定 "pad"，由主窗口转接到设置页日志
     void logMessage(const QString &category, const QString &message);
 
@@ -162,6 +169,8 @@ private:
 
     QWebSocketServer *server_ = nullptr;
     QList<QWebSocket *> clients_;   ///< 裸指针，所有权在本类：断开即 deleteLater
+    QString stage_;
+    QString stageUpdatedAt_;
     ServerConfig cfg_;
     bool alarmsWired_ = false;    ///< 只连一次 AlarmManager，避免 stop/start 后重复投递
     quint64 rejectedClients_ = 0; ///< 超过 maxClients 被拒的新连接数（日志/自测）

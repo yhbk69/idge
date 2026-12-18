@@ -1,3 +1,5 @@
+#include <QUuid>
+#include <QJsonDocument>
 /**
  * @file frmmain_pages.cpp
  * @brief 主窗口动态页面装配与跨域信号连接。
@@ -205,7 +207,31 @@ void frmMain::initNewPages()
     login_ = new LoginWidget();
     // 背景与卡片样式由 LoginWidget 自行管理，此处不覆盖样式表。
     ui->stackedWidget->insertWidget(0, login_);
-    connect(login_, &LoginWidget::loginSucceeded, this, &frmMain::onLoginSucceeded);
+    connect(login_, &LoginWidget::loginSucceeded, this, [this]() {
+        onLoginSucceeded();
+        pad::PadWsServer::instance().announceLogin(QStringLiteral("EDGE"));
+    });
+    connect(&pad::PadWsServer::instance(), &pad::PadWsServer::padLoggedIn,
+            this, &frmMain::onLoginSucceeded);
+    auto &workflow = pad::PadWsServer::instance();
+    workflow.stageAllowed = [this](const QString &task, const QString &stage) {
+        return rollCallService_ && rollCallService_->getDatabase() &&
+            rollCallService_->getDatabase()->allowsStage(task.toStdString(), stage.toStdString());
+    };
+    connect(&workflow, &pad::PadWsServer::stageChanged, this, [this](const QString &stage) {
+        if (stage == "MONITORING") startAllStreams();
+        else stopAllStreams();
+    });
+    auto *stageButton = new QPushButton(tr("作业阶段"), ui->widgetTitle);
+    ui->widgetTitle->layout()->addWidget(stageButton);
+    connect(stageButton, &QPushButton::clicked, this, [this] {
+        const QStringList stages{"PRE_WORK", "MONITORING", "POST_WORK", "CHECKOUT"};
+        const QStringList labels{tr("工前清点"), tr("作业监护"), tr("工后清点"), tr("销点核对")};
+        const int index = labels.indexOf(QInputDialog::getItem(this, tr("作业阶段"), tr("切换到"), labels, 0, false));
+        if (index >= 0 && !pad::PadWsServer::instance().changeStage(
+                session::ConstructionSession::instance().snapshot().taskId, stages[index], "EDGE"))
+            QMessageBox::information(this, tr("作业阶段"), tr("当前清点记录不满足阶段切换条件"));
+    });
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
         appendLog(QString::fromUtf8("登录失败：%1").arg(reason));
     });
@@ -464,6 +490,42 @@ bool frmMain::startPadHttpFromConfig(QString *err)
         : cfg.padServerDeviceId();
 
     pad::HttpApiContext ctx;
+    ctx.countDbPath = RuntimePaths::rollCallDb(QString::fromStdString(workspace_));
+    ctx.countReady = [this](bool person) {
+        return rollCallService_ && rollCallService_->isReady() &&
+            (person || (equipmentService_ && equipmentService_->isReady()));
+    };
+    ctx.processCount = [this](const QJsonObject &meta,const QStringList &photos,int baseline) {
+        if (session::ConstructionSession::instance().snapshot().taskId != meta.value("taskId").toString())
+            return false;
+        const bool person = meta.value("type") == "PERSON";
+        const bool after = meta.value("phase") == "AFTER";
+        auto *db = rollCallService_->getDatabase();
+        std::vector<std::string> files;
+        for (const auto &file : photos) files.push_back(file.toStdString());
+        const auto metadata = QJsonDocument(meta).toJson(QJsonDocument::Compact).toStdString();
+        const auto name = ("Pad-" + QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdString();
+        int task = baseline;
+        if (!after) task = person ? rollCallService_->createRegistrationTask(name) : equipmentService_->createEquipmentTask(name);
+        if (task <= 0) return false;
+        bool saved = false;
+        if (!person) {
+            const auto result = equipmentService_->processPhotos(task, files, after ? 1 : 0);
+            saved = result.success && db->savePadCount(metadata,[&]{return equipmentService_->saveResult(result);});
+        } else if (!after) {
+            const auto result = rollCallService_->processPhotos(task,files);
+            saved = result.photos.size()==files.size() && db->savePadCount(metadata,[&]{return rollCallService_->saveTaskResult(result);});
+        } else {
+            const auto result = rollCallService_->matchCancellation(task,files);
+            int matched = 0;
+            for (const auto &match : result.matches) if (match.status==1) ++matched;
+            saved = result.photos.size()==files.size() && db->savePadCount(metadata,[&]{
+                return rollCallService_->confirmCancellation(task,matched,result,true);
+            });
+        }
+        if (!saved && !after) rollCallService_->deleteTask(task);
+        return saved;
+    };
     ctx.deviceId = httpCfg.deviceId;
     ctx.exposeStreamCredentials = cfg.padHttpExposeStreamCredentials();
     // 通道在线状态统一取 AlarmManager 的记录。

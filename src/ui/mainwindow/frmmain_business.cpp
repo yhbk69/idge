@@ -23,6 +23,7 @@
 #include "alarm_uplink.h"
 #include "http_file_service.h"   // 报警媒体的内嵌文件服务（url 模式；装配点在此）
 #include "rtsp_live_service.h"    // 带检测框视频的 RTSP 直播分发（§6.1 liveUrl 优先指它）
+#include "construction_session.h"
 #include "pad_ws_server.h"        // Pad 接口 v1 的入站 WS 服务端（本机是服务端；装配点在此）
 #include "pad_wire.h"             // defaultDeviceId()：HTTP 面的 device_id 与 WS 那条同源
 #include "pad_http_server.h"      // Pad 接口 v1 的入站 HTTP `/api/` 服务端（§4~§7；装配点在此）
@@ -210,7 +211,12 @@ bool frmMain::initRollCallService()
         ws + "/model/face/recognition/model.rknn",
         RuntimePaths::rollCallDb(QString::fromStdString(ws)).toStdString(),
         RuntimePaths::rollCallDir(QString::fromStdString(ws)).toStdString());
-    if (success) qDebug() << "RollCallService initialized successfully";
+    if (success) {
+        rollCallService_->getDatabase()->setPlanProvider([] {
+            return session::ConstructionSession::instance().snapshot().taskId.toStdString();
+        });
+        qDebug() << "RollCallService initialized successfully";
+    }
     return success;
 }
 

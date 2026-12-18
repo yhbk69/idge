@@ -5,6 +5,8 @@
 #include "pad_ws_server.h"
 
 #include "alarm_dao.h"
+#include "construction_session.h"
+#include <QDateTime>
 #include "pad_wire.h"
 
 #include <QHostAddress>
@@ -306,6 +308,48 @@ void PadWsServer::onTextMessage(const QString &text)
     // 没有 hello 握手（edge-pad-v1.md 2026-11-04 删除了 hello/hello_ack）：
     // 连上即可发 sync_request。收到 hello 落到下面的"未知 type"分支——
     // 回 error 2001 但**不关连接**，旧客户端还能继续用其余消息面（审计 P2-6）。
+    auto &session = session::ConstructionSession::instance();
+    if (type == QLatin1String("session_sync")) {
+        const auto info = session.snapshot();
+        const bool active = !info.isEmpty();
+        QJsonObject state{{"loggedIn", active}, {"taskId", QJsonValue::Null},
+                          {"qr", QJsonValue::Null}, {"stage", QJsonValue::Null},
+                          {"updatedAt", QJsonValue::Null}, {"requestedTaskStatus", QJsonValue::Null}};
+        if (active) {
+            state["qr"] = info.raw;
+            state["taskId"] = info.taskId;
+            state["stage"] = stage_;
+            state["updatedAt"] = stageUpdatedAt_;
+            if (data.value("taskId").toString() == info.taskId)
+                state["requestedTaskStatus"] = QStringLiteral("IN_PROGRESS");
+        }
+        sendText(socket, envelope(QStringLiteral("session_state"), state));
+        return;
+    }
+    if (type == QLatin1String("workflow_stage")) {
+        if (data.value("source").toString() != "PAD" ||
+            !changeStage(data.value("taskId").toString(), data.value("stage").toString(), "PAD"))
+            sendText(socket, errorEnvelope(2001, QStringLiteral("当前任务无法切换到该阶段"), QStringLiteral("stage")));
+        return;
+    }
+    if (type == QLatin1String("session_login")) {
+        session::ConstructionInfo info;
+        QString err;
+        if (data.value("source").toString() != "PAD" || data.value("stage").toString(QStringLiteral("PRE_WORK")) != "PRE_WORK"
+                || !session::ConstructionInfo::fromJson(data.value("qr").toObject(), &info, &err)
+                || (session.isLoggedIn() && session.snapshot().taskId != info.taskId)) {
+            sendText(socket, errorEnvelope(2001, QStringLiteral("无效登录请求"), QStringLiteral("qr")));
+            return;
+        }
+        if (!session.isLoggedIn()) {
+            stage_.clear();
+            session.startLogin(info);
+            emit padLoggedIn();
+        }
+        if (stage_.isEmpty() || stage_ == "PRE_WORK") announceLogin(QStringLiteral("PAD"));
+        else broadcast(envelope(QStringLiteral("session_login"), {{"source","PAD"},{"stage",stage_},{"qr",session.snapshot().raw}}));
+        return;
+    }
     if (type == QLatin1String("ping")) {
         sendText(socket, pongEnvelope());
         return;
@@ -348,6 +392,31 @@ void PadWsServer::onTextMessage(const QString &text)
  * 库没初始化（isDatabaseInitialized 为 false）时回**空数组 + 回显游标**而不是报错，
  * 对端读成"这段时间没有新报警"，比重试更合理。
  */
+bool PadWsServer::changeStage(const QString &taskId, const QString &stage, const QString &source)
+{
+    if (taskId.isEmpty() || session::ConstructionSession::instance().snapshot().taskId != taskId)
+        return false;
+    if (stage != "PRE_WORK" && stage != "MONITORING" && stage != "POST_WORK" && stage != "CHECKOUT")
+        return false;
+    if (!stageAllowed || !stageAllowed(taskId, stage)) return false;
+    stage_ = stage;
+    stageUpdatedAt_ = QDateTime::currentDateTime().toString(Qt::ISODate);
+    emit stageChanged(stage);
+    broadcast(envelope(QStringLiteral("workflow_stage"), {{"taskId",taskId},{"stage",stage},
+                       {"source",source},{"updatedAt",stageUpdatedAt_}}));
+    return true;
+}
+
+void PadWsServer::announceLogin(const QString &source)
+{
+    const auto info = session::ConstructionSession::instance().snapshot();
+    if (info.isEmpty()) return;
+    stage_ = QStringLiteral("PRE_WORK");
+    stageUpdatedAt_ = QDateTime::currentDateTime().toString(Qt::ISODate);
+    broadcast(envelope(QStringLiteral("session_login"),
+                       {{"source", source}, {"stage", stage_}, {"qr", info.raw}}));
+}
+
 void PadWsServer::handleSyncRequest(QWebSocket *socket, const QJsonObject &data)
 {
     const QString taskId = data.value(QStringLiteral("taskId")).toString().trimmed();
@@ -365,14 +434,8 @@ void PadWsServer::handleSyncRequest(QWebSocket *socket, const QJsonObject &data)
         return;
     }
 
-    // §3.8（2026-11-16 修订）：游标是 **(lastEventTime, lastAlarmId) 组合判据**。
-    // 只按 lastEventTime 的 `>=` 在同一秒行数超过 syncLimit 时会翻页活锁——
-    // 板端「全部确认」一条 UPDATE 把 6216 行盖成同一秒后，Pad 补漏永远卡在那一秒，
-    // 当天新报警同步不到且零报错（2026-11-16 现场事故，见 alarm_dao.cpp 同段注释）。
-    // lastAlarmId 为空的老 Pad 维持旧 `>=` 口径；游标认不出来时同样按全量处理
-    // （internalTimeFromWire 返回空串）。
+    // v1 §3.7: lastAlarmId is informational; return all ties at the cursor.
     const QString sinceInternal = internalTimeFromWire(cursorWire);
-    const QString cursorId = data.value(QStringLiteral("lastAlarmId")).toString().trimmed();
 
     QJsonArray alarms;
     QString lastAlarmId;
@@ -383,7 +446,7 @@ void PadWsServer::handleSyncRequest(QWebSocket *socket, const QJsonObject &data)
         // 库里几万行历史时这批全是**别的应用最早期**的报警，筛完剩 0 条 → 游标回显 null →
         // Pad 存 null → 下次还是全量，当前计划的报警永远同步不到，而且一条错误都不出。
         const QVector<AlarmRecord> rows = dao.queryUpdatedSince(
-            sinceInternal, cfg_.syncLimit <= 0 ? 500 : cfg_.syncLimit, taskId, cursorId);
+            sinceInternal, -1, taskId);
         for (const AlarmRecord &record : rows) {
             alarms.append(alarmJson(record, cfg_.mediaBaseUrl, cfg_.mediaRootDir));
         }
@@ -474,11 +537,13 @@ void PadWsServer::handleVideoClipAttached(const QStringList &alarmIds, const QSt
         if (record.id.isEmpty()) {
             continue;
         }
-        pushAlarmUpdate(record);
-        // 日志不复述"带 clipUrl"：mp4 万一没写成，这条 update 就不带那个键（宁缺勿假），
-        // 写死一句话反而让现场以为视频已经上去了。
-        emit logMessage(QStringLiteral("pad"),
-                        QStringLiteral("片段落盘，已推送 alarm_update：%1").arg(record.id));
+        const auto update = alarmUpdateJson(record, cfg_.mediaBaseUrl, cfg_.mediaRootDir);
+        if (update.contains("clipUrl")) {
+            broadcast(envelope(QStringLiteral("alarm_update"),
+                               {{"alarmId", record.id}, {"taskId", update.value("taskId")},
+                                {"clipUrl", update.value("clipUrl")},
+                                {"updatedAt", update.value("updatedAt")}}));
+        }
     }
 }
 

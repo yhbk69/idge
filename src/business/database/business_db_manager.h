@@ -1,5 +1,6 @@
 #ifndef BUSINESS_DB_MANAGER_H
 #define BUSINESS_DB_MANAGER_H
+#include <functional>
 
 // ============================================================================
 // business_db_manager.h - 人员点名 / 设备盘点业务数据库管理器
@@ -201,7 +202,12 @@ public:
     /// 两张表都删（先 detections 后 photos），且删的是**整个任务**的两个阶段，
     /// 没有按 phase 单删的接口——只撤消登记阶段请改用 replaceEquipmentData 传空列表
     bool deleteEquipmentDataByTask(int task_id);
+    bool allowsStage(const std::string &plan, const std::string &stage);
+    bool savePadCount(const std::string &metadata, const std::function<bool()> &save);
+    void setPlanProvider(std::function<std::string()> provider) { planProvider_ = std::move(provider); }
 private:
+    std::function<std::string()> planProvider_;
+    std::string uploadMetadata_;
     sqlite3* db_;            // 唯一的原生 sqlite3 连接句柄（由 mutex_ 保护）
     bool initialized_;       // open() 成功后置位；所有增删改查先检查它，未初始化即空返回
     std::recursive_mutex mutex_;  // 方法级互斥（recursive 以允许公开方法互调）

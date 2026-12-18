@@ -21,7 +21,7 @@
 //   7) typeOf：围栏按 alarmType **前缀**认三代（fence/fence_in→INTRUSION、fence_out→CROSS），
 //      检测按类别名表；表里只列违规类，合规类（helmet/vest/workWear）落兜底不带违规标签
 //   8) typeOf 兜底：认不出的类别抬成大写 code + "其他"，绝不给空标签
-//   9) alarmJson 必填键齐全，level 是数字，occurredAt/updatedAt 带偏移
+//   9) alarmJson 必填键齐全，不发送 level，occurredAt/updatedAt 带偏移
 //  10) alarmJson 的 readAt 未读时是 null（不是缺键也不是空串）
 //  11) evidence 按 §13.2.1 平铺在 alarm 顶层：evidenceSnapshotUrl（必填单字符串）+ clipUrl
 //  12) 路径越界 / 没有 baseUrl → evidenceSnapshotUrl 给空串（键必须在）、不拼越界地址
@@ -223,15 +223,15 @@ try {
     // ── 9/10：完整快照的必填项 ─────────────────────────────────────────────
     {
         const QJsonObject data = pad::alarmJson(makeRecord(), QString(), QString());
-        // §13.2.1 的必填表：alarmId/taskId/level/type/typeLabel/categoryLabel/status/
+        // §13.2.1 的必填表：alarmId/taskId/type/typeLabel/categoryLabel/status/
         // occurredAt/updatedAt/evidenceSnapshotUrl。confidence 是可选（本机总是给）。
-        static const char *kRequired[] = {"alarmId", "taskId", "level",    "type",
+        static const char *kRequired[] = {"alarmId", "taskId", "type",
                                           "typeLabel", "categoryLabel", "status",
                                           "occurredAt", "updatedAt", "evidenceSnapshotUrl"};
         for (const char *key : kRequired) {
             check(data.contains(QLatin1String(key)), "alarm 快照缺必填键");
         }
-        check(data.value(QLatin1String("level")).isDouble(), "level 必须是数字（v1 是 int 1~4）");
+        check(!data.contains(QLatin1String("level")), "alarm omits level");
         check(data.value(QLatin1String("occurredAt")).toString().endsWith(offset),
               "occurredAt 要带时区偏移");
         check(data.value(QLatin1String("updatedAt")).toString().endsWith(offset),

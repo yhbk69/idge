@@ -30,6 +30,9 @@ namespace pad {
 
 /// 一次装配的全部外部条件。空串的含义见各字段注释，**不要**在路由里再兜一层默认值。
 struct HttpApiContext {
+    QString countDbPath;
+    std::function<bool(bool person)> countReady;
+    std::function<bool(const QJsonObject &,const QStringList &,int)> processCount;
     QString deviceId;                 ///< §7.1 的 device_id。空 = 路由不申报该字段（装配处应已回落 defaultDeviceId()）
     QString mediaBaseUrl;             ///< 8090 那台文件服务的地址前缀。**空 = 所有 URL 出不了**，
                                       ///  此时证据/围栏画面一律不给地址（宁缺勿错，与 pad_wire 同一口径）
@@ -83,6 +86,7 @@ ChannelIdentity channelIdentity(int channel, bool exposeCredentials);
 bool channelUp(const HttpApiContext &ctx, int channel);
 
 /// 各章节自己的注册函数（拆开的目的是让自测能只装一节，见各 .cpp 文件头）
+void registerCountRoutes(PadHttpServer *server, const HttpApiContext &ctx);
 void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx);    ///< §4
 void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx);    ///< §5
 void registerStreamRoutes(PadHttpServer *server, const HttpApiContext &ctx);   ///< §6

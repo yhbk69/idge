@@ -253,7 +253,7 @@ void frmMain::onLoginSucceeded()
     // 复用按钮分派，含选中态归位与报警面板刷新
     ui->btnMain->click();
 
-    startAllStreams();
+    stopAllStreams();
     // 登录后切到该施工计划的围栏（DB 里按 taskId 存的那批）；
     // 未登录时内存里没有围栏，登录后才加载并驱动检测。
     geofence::FenceManager::instance().reloadForTask(

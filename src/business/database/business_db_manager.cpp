@@ -41,7 +41,12 @@ bool BusinessDBManager::open(const std::string& db_path) {
         return false;
     }
     
-    if (!createTables()) {
+    if (sqlite3_create_function_v2(db_, "pad_upload_metadata", 0, SQLITE_UTF8, this,
+            [](sqlite3_context *ctx, int, sqlite3_value **) {
+                auto *self = static_cast<BusinessDBManager *>(sqlite3_user_data(ctx));
+                if (self->uploadMetadata_.empty()) sqlite3_result_null(ctx);
+                else sqlite3_result_text(ctx,self->uploadMetadata_.c_str(),-1,SQLITE_TRANSIENT);
+            }, nullptr,nullptr,nullptr) != SQLITE_OK || !createTables()) {
         close();
         return false;
     }
@@ -158,6 +163,15 @@ bool BusinessDBManager::createTables() {
         return false;
     }
     
+    if (sqlite3_table_column_metadata(db_, nullptr, "tasks", "plan_id", nullptr, nullptr,
+                                      nullptr, nullptr, nullptr) != SQLITE_OK &&
+        sqlite3_exec(db_, "ALTER TABLE tasks ADD COLUMN plan_id TEXT", nullptr, nullptr,
+                     &err_msg) != SQLITE_OK) {
+        std::cerr << "Failed to add plan association: " << err_msg << std::endl;
+        sqlite3_free(err_msg);
+        return false;
+    }
+
     if (sqlite3_exec(db_, create_face_records_table, nullptr, nullptr, &err_msg) != SQLITE_OK) {
         std::cerr << "Failed to create face_records table: " << err_msg << std::endl;
         sqlite3_free(err_msg);
@@ -188,6 +202,51 @@ bool BusinessDBManager::createTables() {
         return false;
     }
     
+    // Snapshot each confirmed count. Later recounts replace detail rows in the local
+    // application, so joining live detail rows during Pad synchronization loses history.
+    const char *historySchema = R"SQL(
+        SAVEPOINT count_schema;
+        CREATE TABLE IF NOT EXISTS pad_count_history(
+            id INTEGER PRIMARY KEY, plan TEXT NOT NULL, type TEXT NOT NULL,
+            phase TEXT NOT NULL, updated_ms INTEGER NOT NULL, photos TEXT NOT NULL,
+            details TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS pad_counts_plan_time ON pad_count_history(plan,updated_ms,id);
+        CREATE TABLE IF NOT EXISTS pad_count_origin(
+            history_id INTEGER PRIMARY KEY, local_task INTEGER NOT NULL, metadata TEXT,
+            request_id TEXT UNIQUE);
+        DROP TRIGGER IF EXISTS record_edge_count;
+        CREATE TRIGGER record_edge_count AFTER UPDATE OF registered_count,cancelled_count ON tasks
+        WHEN NEW.plan_id IS NOT NULL AND NEW.plan_id <> '' AND NEW.type IN ('registration','equipment_registration')
+        BEGIN
+          INSERT INTO pad_count_history(plan,type,phase,updated_ms,photos,details)
+          SELECT NEW.plan_id, CASE NEW.type WHEN 'registration' THEN 'PERSON' ELSE 'TOOL' END,
+            CASE NEW.is_cancelled WHEN 1 THEN 'AFTER' ELSE 'BEFORE' END,
+            max(CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
+                COALESCE((SELECT MAX(updated_ms)+1 FROM pad_count_history),0)),
+            CASE WHEN NEW.type='equipment_registration' THEN
+                (SELECT json_group_array(original_photo_path) FROM equipment_photos WHERE task_id=NEW.id AND phase=NEW.is_cancelled)
+              WHEN NEW.is_cancelled=1 THEN
+                (SELECT json_group_array(original_photo_path) FROM cancellation_photos WHERE task_id=NEW.id)
+              ELSE (SELECT json_group_array(DISTINCT original_photo_path) FROM face_records WHERE task_id=NEW.id) END,
+            CASE WHEN NEW.type='equipment_registration' THEN
+                (SELECT json_group_array(json_object('category',label,'count',n)) FROM
+                   (SELECT d.label,count(*) AS n FROM equipment_detections d JOIN equipment_photos p ON p.id=d.photo_id
+                    WHERE p.task_id=NEW.id AND p.phase=NEW.is_cancelled GROUP BY d.label))
+              WHEN NEW.is_cancelled=1 THEN
+                (SELECT json_group_array(json_object('personId',CASE WHEN status=1 THEN 'P-'||registration_record_id
+                   ELSE 'U-'||id END,'path',cancellation_image)) FROM cancellation_matches WHERE task_id=NEW.id AND status IN (1,2))
+              ELSE (SELECT json_group_array(json_object('personId','P-'||id,'path',face_photo_path)) FROM face_records
+                    WHERE task_id=NEW.id AND is_duplicate=0) END;
+          INSERT INTO pad_count_origin(history_id,local_task,metadata,request_id)
+          VALUES(last_insert_rowid(), NEW.id, pad_upload_metadata(), json_extract(pad_upload_metadata(),'$.requestId'));
+        END;
+        RELEASE count_schema;
+    )SQL";
+    if (sqlite3_exec(db_, historySchema, nullptr, nullptr, &err_msg) != SQLITE_OK) {
+        std::cerr << "Failed to initialize count history: " << err_msg << std::endl;
+        sqlite3_free(err_msg);
+        return false;
+    }
     return true;
 }
 
@@ -206,7 +265,7 @@ int BusinessDBManager::createTask(const std::string& name, const std::string& ty
     oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
     std::string create_time = oss.str();
     
-    const char* sql = "INSERT INTO tasks (name, type, create_time, folder_path) VALUES (?, ?, ?, ?);";
+    const char* sql = "INSERT INTO tasks (name, type, create_time, folder_path, plan_id) VALUES (?, ?, ?, ?, ?);";
     sqlite3_stmt* stmt;
     
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -218,6 +277,8 @@ int BusinessDBManager::createTask(const std::string& name, const std::string& ty
     sqlite3_bind_text(stmt, 2, type.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 3, create_time.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 4, folder_path.c_str(), -1, SQLITE_TRANSIENT);
+    const std::string plan = planProvider_ ? planProvider_() : std::string();
+    if (!plan.empty()) sqlite3_bind_text(stmt, 5, plan.c_str(), -1, SQLITE_TRANSIENT);
     
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         std::cerr << "Failed to insert task: " << sqlite3_errmsg(db_) << std::endl;
@@ -1096,4 +1157,33 @@ bool BusinessDBManager::deleteEquipmentDataByTask(int task_id) {
     success = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return success;
+}
+
+bool BusinessDBManager::allowsStage(const std::string &plan, const std::string &stage)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!initialized_ || plan.empty()) return false;
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = R"(SELECT
+        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND type='PERSON' AND phase='BEFORE'),
+        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND type='TOOL' AND phase='BEFORE'),
+        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND phase='AFTER')
+    )";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
+    bool allowed = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        allowed = stage == "PRE_WORK" ? !sqlite3_column_int(stmt, 2)
+            : sqlite3_column_int(stmt, 0) && sqlite3_column_int(stmt, 1);
+    }
+    sqlite3_finalize(stmt);
+    return allowed;
+}
+
+bool BusinessDBManager::savePadCount(const std::string &metadata, const std::function<bool()> &save)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    uploadMetadata_ = metadata;
+    struct Clear { std::string &text; ~Clear() { text.clear(); } } clear{uploadMetadata_};
+    return save();
 }

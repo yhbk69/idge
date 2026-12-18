@@ -504,6 +504,11 @@ bool RequestDecoder::parseHead()
 
     const int question = target_.indexOf(QLatin1Char('?'));
     path_ = percentDecode(question < 0 ? target_ : target_.left(question));
+    // The original 26 MiB default covered five disposal photos. Count uploads
+    // allow nine 5 MiB photos plus multipart framing. Preserve custom limits.
+    const bool countUpload = method_ == "POST" && (path_ == "/api/counts/person" || path_ == "/api/counts/tools");
+    requestBodyLimit_ = countUpload && maxBodyBytes_ == 26LL*1024*1024
+        ? 46LL*1024*1024 : maxBodyBytes_;
     query_ = parseQuery(question < 0 ? QString() : target_.mid(question + 1));
 
     // 正文有没有、收多少：chunked 优先（同时给两个头时 HTTP 规定以 chunked 为准）。
@@ -515,11 +520,11 @@ bool RequestDecoder::parseHead()
         chunkRemaining_ = 0;
         return true;
     }
-    if (expectBytes_ > maxBodyBytes_) {
+    if (expectBytes_ > requestBodyLimit_) {
         // 提前拒绝，不先收 26MB 再嫌大：那种写法让一句请求就能把内存吃掉上限。
         fail(QString::fromUtf8("正文声明的 %1 字节超过上限 %2 字节")
                  .arg(expectBytes_)
-                 .arg(maxBodyBytes_));
+                 .arg(requestBodyLimit_));
         return false;
     }
     if (expectBytes_ > 0) {
@@ -542,8 +547,8 @@ bool RequestDecoder::consumeFixedBody()
     const int take = static_cast<int>(qMin(need, static_cast<qint64>(buf_.size())));
     body_.append(buf_.left(take));
     buf_.remove(0, take);
-    if (static_cast<qint64>(body_.size()) > maxBodyBytes_) {
-        fail(QString::fromUtf8("正文实际字节数超过上限 %1").arg(maxBodyBytes_));
+    if (static_cast<qint64>(body_.size()) > requestBodyLimit_) {
+        fail(QString::fromUtf8("正文实际字节数超过上限 %1").arg(requestBodyLimit_));
         return false;
     }
     if (static_cast<qint64>(body_.size()) >= expectBytes_)
@@ -595,8 +600,8 @@ bool RequestDecoder::consumeChunkedBody()
             body_.append(buf_.left(take));
             buf_.remove(0, take);
             chunkRemaining_ -= take;
-            if (static_cast<qint64>(body_.size()) > maxBodyBytes_) {
-                fail(QString::fromUtf8("正文实际字节数超过上限 %1").arg(maxBodyBytes_));
+            if (static_cast<qint64>(body_.size()) > requestBodyLimit_) {
+                fail(QString::fromUtf8("正文实际字节数超过上限 %1").arg(requestBodyLimit_));
                 return false;
             }
             if (chunkRemaining_ == 0)

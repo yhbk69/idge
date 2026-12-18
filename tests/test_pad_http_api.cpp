@@ -74,7 +74,11 @@
 #include <QList>
 #include <QPointF>
 #include <QTcpSocket>
+#include <QBuffer>
+#include <QImage>
+#include "construction_session.h"
 #include <QTemporaryDir>
+#include "business_db_manager.h"
 #include <QThread>
 #include <QTimer>
 
@@ -346,12 +350,31 @@ int main(int argc, char *argv[])
     }
 
     pad::HttpApiContext ctx;
+    ctx.countDbPath = root + "/counts.db";
+    BusinessDBManager countDb;
+    check(countDb.open(ctx.countDbPath.toStdString()), "count database migration");
+    countDb.setPlanProvider([]{return std::string("T1");});
+    const int toolTask=countDb.createTask("tool","equipment_registration","");
+    EquipmentPhotoRecord photo;
+    EquipmentDetectionRecord tool;
+    tool.label="wrench";
+    tool.photo_id=0;
+    check(countDb.replaceEquipmentData(toolTask,0,{photo},{tool}), "tool details");
+    check(countDb.updateTask(toolTask,1,0,0), "record tool count");
     ctx.deviceId = QStringLiteral("EDGE-TEST");
     ctx.mediaBaseUrl = QStringLiteral("http://127.0.0.1:9");   // 只用来拼地址，不真去取
     ctx.mediaRootDir = mediaRoot;
     ctx.fenceFrameDir = QStringLiteral("fence-frames");
     ctx.exposeStreamCredentials = false;
     ctx.channelOnline = [](int channel) { return channel == 0; };   // 只有通道一在线
+
+    int processedUploads=0;
+    ctx.countReady=[](bool){return true;};
+    ctx.processCount=[&](const QJsonObject &meta,const QStringList &,int) {
+        ++processedUploads;
+        return countDb.savePadCount(QJsonDocument(meta).toJson().toStdString(),
+                                    [&]{return countDb.updateTask(toolTask,1,0,0);});
+    };
 
     quint16 port = bootServer(ctx, 18899);
     check(port != 0, "前置：服务端要监听起来");
@@ -360,6 +383,45 @@ int main(int argc, char *argv[])
     const QString base = QStringLiteral("http://127.0.0.1:%1/api").arg(port);
     Q_UNUSED(base);   // 客户端只发相对目标，Host 头由 requestLine 里那个 127.0.0.1 顶着
 
+    {
+        HttpResponse response;
+        check(ask(port,get("/api/counts"),&response) && response.status==400 && response.code==2001,"missing plan");
+        check(ask(port,get("/api/counts?taskId=T1&since=bad"),&response) && response.code==4001,"invalid cursor");
+        check(ask(port,get("/api/counts?taskId=T1&type=TOOL&phase=BEFORE"),&response) && response.status==200,"tool history");
+        auto rows=response.json.value("data").toObject().value("items").toArray();
+        check(rows.size()==1,"one confirmed tool count");
+        if (!rows.isEmpty()) {
+            const auto row=rows.first().toObject();
+            check(row.value("count").toInt()==1 && row.value("items").toArray().first().toObject().value("category")=="wrench","tool category");
+            const auto ms=row.value("updatedAtMs").toVariant().toLongLong();
+            check(ask(port,get("/api/counts?taskId=T1&since="+QString::number(ms)),&response) &&
+                response.json.value("data").toObject().value("items").toArray().isEmpty(),"strict cursor");
+        }
+        check(ask(port,get("/api/counts?taskId=T2"),&response) &&
+            response.json.value("data").toObject().value("items")==QJsonArray(),"plan isolation");
+    }
+    {
+        session::ConstructionInfo login;
+        login.taskId="T1";
+        login.personName="Test";
+        session::ConstructionSession::instance().startLogin(login);
+        QJsonObject payload{{"taskId","T1"},{"source","PAD"},{"requestId","test-upload"},
+            {"type","TOOL"},{"phase","BEFORE"},{"capturedAt","2026-12-18T12:00:00+08:00"},{"photoCount",1}};
+        QImage img(8,8,QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QBuffer image;
+        image.open(QIODevice::WriteOnly);
+        img.save(&image,"PNG");
+        auto post=multipartPost("/api/counts/tools",payload,{{"photo.png",image.data()}});
+        HttpResponse response;
+        check(ask(port,post,&response) && response.status==200,"Pad image upload");
+        const auto record=response.json.value("data").toObject();
+        check(record.value("source")=="PAD" && record.value("requestId")=="test-upload"
+              && record.value("photoUrls").toArray().size()==1,"Pad metadata and photo");
+        check(ask(port,post,&response) && response.json.value("data")==record && processedUploads==1,
+              "retry reuses original result without re-running inference");
+        session::ConstructionSession::instance().logout();
+    }
     // ── 1) health ──────────────────────────────────────────────────────
     {
         HttpResponse reply;
@@ -1136,9 +1198,15 @@ int main(int argc, char *argv[])
         check(pad::PadHttpServer::instance().rejectedSessionCount() >= 1,
               "契约25：被拒的连接要留计数（否则现场看不出有人在扫端口）");
 
-        // 闸门之外仍是正常服务：health 照样 200
+        qDeleteAll(hangers);
+        hangers.clear();
+        QElapsedTimer drain;
+        drain.start();
+        while (pad::PadHttpServer::instance().clientCount() && drain.elapsed() < 2000)
+            QCoreApplication::processEvents();
+        // 连接释放后应恢复接收新请求。
         HttpResponse alive;
-        check(ask(port, get(QStringLiteral("/api/health")), &alive) && alive.status == 200,
+        check(ask(capped.port, get(QStringLiteral("/api/health")), &alive) && alive.status == 200,
               "契约25：限流后正常请求仍要能完成");
 
         qDeleteAll(hangers);

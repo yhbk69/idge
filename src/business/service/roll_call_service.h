@@ -90,6 +90,8 @@ public:
                    const std::string& db_path,
                    const std::string& base_storage_path);
     
+    bool isReady() const { return ready_; }
+
     // 任务管理：任务 = 数据库行（tasks 表） + 磁盘文件夹（产物图片目录），二者同生共死
     int createRegistrationTask(const std::string& task_name);  // 先建文件夹再写库，库失败则回滚删文件夹
     bool deleteTask(int task_id);
@@ -106,7 +108,7 @@ public:
         int task_id, const std::vector<std::string>& photo_paths);
     bool confirmCancellation(
         int task_id, int cancelled_count,
-        const CancellationProcessResult& result);
+        const CancellationProcessResult& result, bool recount = false);
     
     
     // 以下访问器供 UI 层复用：getDatabase 让设备盘点服务共用同一 SQLite 连接
@@ -117,6 +119,8 @@ public:
     void setSimilarityThreshold(float threshold) { similarity_threshold_ = threshold; }
     
 private:
+    bool ready_ = false;
+    std::mutex inferenceMutex_;
     std::unique_ptr<InProcessFaceRecognizer> recognizer_;  // 进程内 SCRFD+ArcFace 识别器（常驻两个 rknn 上下文）
     std::unique_ptr<BusinessDBManager> db_;               // SQLite：任务表 + 人脸注册表 + 注销记录表
     std::string base_storage_path_;                       // 任务文件夹根目录

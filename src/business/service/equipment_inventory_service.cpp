@@ -56,6 +56,7 @@ bool EquipmentInventoryService::initialize(const std::string& model_path,
 // 原子性：新配置全部构建成功才整体替换旧状态（临时容器 → swap）；任一项失败
 //   直接返回 false，成员与 ready_ 保持不动——支持"模型热更新失败仍用老模型"。
 bool EquipmentInventoryService::initialize(const std::vector<EquipmentModelConfig>& models) {
+    std::lock_guard<std::mutex> guard(inferenceMutex_);
     if (models.empty()) return false;
 
     // 全部构建进局部容器，成功前不触碰任何成员（失败即整批丢弃，旧状态无损）
@@ -327,6 +328,7 @@ std::string EquipmentInventoryService::drawAndSave(
 // UI 依据 success 决定是否放行 saveResult，避免把缺照的统计当完整盘点入库
 EquipmentTaskResult EquipmentInventoryService::processPhotos(
     int task_id, const std::vector<std::string>& photo_paths, int phase) {
+    std::lock_guard<std::mutex> guard(inferenceMutex_);
     EquipmentTaskResult result;
     result.task_id = task_id;
     result.phase = phase;   // 0=进场/登记盘点，1=退场/复查盘点，落库按阶段分区互不覆盖

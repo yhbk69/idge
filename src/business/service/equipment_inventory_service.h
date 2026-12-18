@@ -112,6 +112,7 @@ private:
     // 解码原图(带Qt兜底)->画框->写 processed_equipment_*.png；返回空串视为该照失败
     std::string drawAndSave(const EquipmentPhotoResult& result,
                             const std::string& task_folder) const;
+    std::mutex inferenceMutex_;
     std::shared_ptr<RollCallService> roll_call_service_;
     // 以下 4 个成员是 models_[0] 的便捷副本（历史单模型接口保留，逻辑以 models_ 为准）
     std::string executable_path_;   // 废弃：外部 demo 时代遗留

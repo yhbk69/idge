@@ -241,6 +241,12 @@ try {
                   && pong.value(QLatin1String("message")).toString() == QLatin1String("ok"),
               "pong 带 type/ts/code/message（§3.2 服务端消息必须带 code）");
 
+        const int stateMark = recorder.mark();
+        sendJson(socket, envelopeOf(QStringLiteral("session_sync"), {}));
+        check(recorder.waitFor(stateMark + 1) == stateMark + 1, "session_sync reply");
+        const auto state = recorder.lastOfType(QStringLiteral("session_state")).value("data").toObject();
+        check(state.value("loggedIn") == QJsonValue(false) && state.value("stage").isNull()
+              && state.value("qr").isNull(), "signed out session state");
         // sync_request：空游标 + 带 taskId（§13.1.5 必填；空 taskId 现在按 §2.6 判 2001）
         QJsonObject syncData;
         syncData.insert(QStringLiteral("lastAlarmId"), QJsonValue(QJsonValue::Null));
@@ -500,17 +506,8 @@ try {
             {QStringLiteral("ALARM-CLIP-1")},
             QStringLiteral("/tmp/idge_clip_probe/ALARM-CLIP-1.h265"),
             QStringLiteral("/tmp/idge_clip_probe/ALARM-CLIP-1.mp4"));
-        check(recorder.waitFor(markClip + 1) >= markClip + 1, "片段落盘后必须推一帧");
-        const QJsonObject neg = recorder.at(markClip);
-        check(neg.value(QLatin1String("type")).toString() == QLatin1String("alarm_update"),
-              "补视频走 alarm_update，而不是重发整条 alarm");
-        const QJsonObject negData = neg.value(QLatin1String("data")).toObject();
-        check(negData.value(QLatin1String("alarmId")).toString() == QStringLiteral("ALARM-CLIP-1"),
-              "alarm_update 的 alarmId 对得上（对端按它就地合并）");
-        check(!negData.contains(QLatin1String("clipUrl")),
-              "没有底址时 update 里不带 clipUrl（缺键≠null）");
-        check(negData.value(QLatin1String("syncState")).toString() == QLatin1String("SUBMITTED"),
-              "update 带 syncState（本机恒 SUBMITTED）");
+        check(recorder.waitFor(markClip + 1) == markClip,
+              "Unavailable clip must not produce an empty media update");
         socket->close();
         QCoreApplication::processEvents();
 
@@ -550,6 +547,7 @@ try {
         const QJsonObject posData = posFrame.value(QLatin1String("data")).toObject();
         check(posFrame.value(QLatin1String("type")).toString() == QLatin1String("alarm_update"),
               "正例也是 alarm_update");
+        check(!posData.contains("status") && !posData.contains("dispose"), "clip patch only");
         check(posData.value(QLatin1String("clipUrl")).toString()
                   == QStringLiteral("http://127.0.0.1:18090/ALARM-CLIP-2.mp4"),
               "clipUrl = 媒体底址 + root 内相对路径");

@@ -242,6 +242,7 @@ private:
     qint64 chunkRemaining_ = 0;
 
     int maxHeadBytes_ = 16384;
+    qint64 requestBodyLimit_ = 0;
     qint64 maxBodyBytes_ = 26LL * 1024 * 1024;
 };
 
