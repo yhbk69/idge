@@ -1,3 +1,11 @@
+#include "photo_selection_widget.h"
+#include "recognition_result_dialog.h"
+#include "cancellation_result_dialog.h"
+#include "equipment_recognition_dialog.h"
+#include <QScopedValueRollback>
+#include <QUuid>
+#include <QSettings>
+#include <QTabWidget>
 /**
  * @file frmmain_business.cpp
  * @brief 人员点名与设备盘点业务页面及服务的装配。
@@ -106,6 +114,39 @@ void frmMain::initBusinessPages()
     if (ws.isEmpty()) ws = QDir::currentPath();
     workspace_ = ws.toStdString();
 
+    // Only the first import reads legacy paths. Every inference uses a registry ID.
+    auto &cfg=ConfigManager::instance();
+    auto &reg=ModelRegistry::instance();
+    QSettings old(RuntimePaths::dataRoot()+"/count-models.ini",QSettings::IniFormat);
+    bool changed=false;
+    auto migrate=[&](const QString &task,const QString &key,const QString &dir,const QString &id) {
+        if (!cfg.taskModel(task).isEmpty()) return;
+        const auto source=old.value(key,ws+"/model/face/"+dir+"/model.rknn").toString();
+        QString registered,error;
+        if (reg.contains(id) && !old.contains(key)) registered=id;
+        else if (!reg.importModel(source,{},reg.contains(id)?id+"-legacy":id,error,&registered)) {
+            qWarning()<<"Face model import failed"<<task<<error;
+            return;
+        }
+        cfg.setTaskModel(task,registered);
+        changed=true;
+    };
+    migrate("count_face_detect","face/detect","detection","scrfd-face");
+    migrate("count_face_match","face/match","recognition","arcface-face");
+    if (cfg.taskModel("count_tools").isEmpty()) {
+        auto id=old.value("tools/model").toString();
+        if (id.isEmpty()) id=reg.contains("yolo11s-tools")?"yolo11s-tools":"yolo11n-tools";
+        if (reg.contains(id) && !reg.meta(id).classes.isEmpty()) {
+            cfg.setTaskModel("count_tools",id);
+            changed=true;
+        }
+    }
+    if (changed) {
+        cfg.save();
+        refreshTaskConfigTable();
+        refreshModelLibraryTable();
+    }
+
     const bool rollCallOk = initRollCallService();
     if (!rollCallOk) {
         QMessageBox::warning(this, "警告", "人员点名服务初始化失败");
@@ -172,30 +213,68 @@ void frmMain::initBusinessPages()
     ui->stackedWidget->addWidget(smartPage_);
 }
 
-// 智能识别页卡片入口：每次打开前刷新列表，保证弹窗与数据库一致
-void frmMain::showRollCallDialog()
-{
-    if (!rollCallDialog_) return;
-    if (rollCallWidget_) rollCallWidget_->refreshTaskList();
-    rollCallDialog_->show();
-    rollCallDialog_->raise();
-    rollCallDialog_->activateWindow();
-}
+// 智能识别页卡片入口：复用当前施工计划的清点流程
+void frmMain::showRollCallDialog() { runPlanCount(true); }
+void frmMain::showEquipmentDialog() { runPlanCount(false); }
 
-/**
- * @brief 弹出设备盘点任务页（窗口级模态）
- *
- * 先 refreshTaskList() 再 show()，因为任务可能被点名侧改动（两个服务共用同一张 task 表）。
- * 宿主对话框使用 show() + WindowModal，详情页是非模态顶层窗口。
- * 判空覆盖宿主对话框尚未创建或初始化失败的情形。
- */
-void frmMain::showEquipmentDialog()
+void frmMain::runPlanCount(bool person)
 {
-    if (!equipmentDialog_) return;
-    if (equipmentWidget_) equipmentWidget_->refreshTaskList();
-    equipmentDialog_->show();
-    equipmentDialog_->raise();
-    equipmentDialog_->activateWindow();
+    auto &workflow = pad::PadWsServer::instance();
+    const auto plan = session::ConstructionSession::instance().snapshot().taskId;
+    const bool after = workflow.currentStage() == "POST_WORK";
+    if (workflow.countInProgress || plan.isEmpty()) return;
+    if (!after && workflow.currentStage() != "PRE_WORK") {
+        QMessageBox::information(this, tr("清点"), tr("仅工前和工后清点阶段可以录入。"));
+        return;
+    }
+    if (!rollCallService_ || !rollCallService_->isReady() || !rollCallService_->getDatabase() ||
+        (!person && (!equipmentService_ || !equipmentService_->isReady()))) {
+        QMessageBox::warning(this, tr("清点"), tr("识别服务未就绪，请检查模型配置。"));
+        return;
+    }
+    QScopedValueRollback<bool> guard(workflow.countInProgress, true);
+    int task = rollCallService_->getDatabase()->countTask(plan.toStdString(), person, after);
+    if (task < 0) {
+        QMessageBox::information(this, tr("清点"), tr("该项已确认或缺少对应的工前记录。"));
+        return;
+    }
+    if (!after) {
+        const auto name = ((person ? tr("人员清点-") : tr("设备清点-")) +
+            QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdString();
+        task = person ? rollCallService_->createRegistrationTask(name)
+                      : equipmentService_->createEquipmentTask(name);
+        if (task <= 0) {
+            QMessageBox::warning(this, tr("清点"), tr("无法创建清点记录。"));
+            return;
+        }
+    }
+    std::vector<PreviewDetectorConfig> configs;
+    if (!person) {
+        for (const auto &model : equipmentService_->modelConfigs())
+            configs.push_back({PreviewDetectorConfig::Type::Equipment, model.model_path,
+                model.labels_path, configs.empty() ? RKNN_NPU_CORE_0 : RKNN_NPU_CORE_1});
+    }
+    PhotoSelectionDialog selection(task, rollCallService_, configs, this);
+    int result = QDialog::Rejected;
+    // 3 表示返回选照，保持同一草稿和已选照片。关闭或取消才清理。
+    while (selection.exec() == QDialog::Accepted && !selection.getSelectedPhotos().isEmpty()) {
+        const auto photos = selection.getSelectedPhotos();
+        if (!person) {
+            EquipmentRecognitionDialog dialog(task, photos, equipmentService_,
+                after ? EquipmentRecognitionDialog::Cancellation : EquipmentRecognitionDialog::Registration, this);
+            result = dialog.exec();
+        } else if (after) {
+            CancellationResultDialog dialog(task, photos, rollCallService_, this);
+            result = dialog.exec();
+        } else {
+            RecognitionResultDialog dialog(task, photos, rollCallService_, this);
+            result = dialog.exec();
+        }
+        if (result != 3) break;
+    }
+    // 只清理本次未确认的草稿。人员登记返回 2 时对话框已清理。
+    if (!after && result != QDialog::Accepted && !(person && result == 2))
+        rollCallService_->deleteTask(task);
 }
 
 // 点名服务资源约定（根目录 = 环境变量 IDGE_WORKSPACE，缺省回退当前工作目录）：
@@ -206,9 +285,12 @@ bool frmMain::initRollCallService()
 {
     rollCallService_ = std::make_shared<RollCallService>();
     const std::string ws = workspace_;
+    auto &reg=ModelRegistry::instance();
+    auto &cfg=ConfigManager::instance();
+    const auto detect=reg.modelPath(cfg.taskModel("count_face_detect"));
+    const auto match=reg.modelPath(cfg.taskModel("count_face_match"));
     const bool success = rollCallService_->initialize(
-        ws + "/model/face/detection/model.rknn",
-        ws + "/model/face/recognition/model.rknn",
+        detect.toStdString(),match.toStdString(),
         RuntimePaths::rollCallDb(QString::fromStdString(ws)).toStdString(),
         RuntimePaths::rollCallDir(QString::fromStdString(ws)).toStdString());
     if (success) {
@@ -220,57 +302,13 @@ bool frmMain::initRollCallService()
     return success;
 }
 
-// 盘点模型清单解析（启动 init 与模型库变更 reload 共用的单一口径）：
-//   - 基础槽：ppe 模型（人员/PPE 检测）；
-//   - fire 槽：库内 id 含 "fire" 的模型（导入明火 .rknn 即自动生效），未入库则跳过；
-//   - tools 槽：库内 id 含 "tools" 的模型（24 类工器具），
-//     与 fire 同款自动探测：导入即进盘点清单，未入库则跳过。
-//   同名任务有多代权重并存（yolo11n-* / yolo11s-*）时优先新代，缺新代回退旧代。
-// 核分配在服务层：首个模型绑 NPU 核0、其余核1（主检测流水线预算留核2）
+// 清点独立于视频通道，仅加载对应任务绑定的库模型。
 std::vector<EquipmentModelConfig> frmMain::equipmentModelConfigsFromLibrary()
 {
-    ModelRegistry &reg = ModelRegistry::instance();
-    std::vector<EquipmentModelConfig> models;
-
-    // ids() 按目录名升序，优先选择 yolo11s-* 代次。
-    auto prefer_newer = [](const QStringList &ids) -> QString {
-        for (const QString &id : ids)
-            if (id.startsWith(QStringLiteral("yolo11s"), Qt::CaseInsensitive))
-                return id;
-        return ids.isEmpty() ? QString() : ids.first();
-    };
-
-    QStringList base_ids;
-    for (const QString &id : {QStringLiteral("yolo11s-ppe"), QStringLiteral("yolo11n-ppe")}) {
-        if (reg.contains(id)) base_ids.append(id);
-    }
-    const QString base_id = prefer_newer(base_ids);
-    if (!base_id.isEmpty()) {
-        models.push_back({"", reg.modelPath(base_id).toStdString(),
-                          reg.labelPath(base_id).toStdString()});
-    }
-    QStringList fire_ids, tools_ids;
-    for (const QString &id : reg.ids()) {
-        if (id == base_id)
-            continue;
-        if (id.contains("fire", Qt::CaseInsensitive))
-            fire_ids.append(id);
-        else if (id.contains("tools", Qt::CaseInsensitive))
-            tools_ids.append(id);
-    }
-    const QString fire_id = prefer_newer(fire_ids);
-    const QString tools_id = prefer_newer(tools_ids);
-    if (!fire_id.isEmpty()) {
-        models.push_back({"", reg.modelPath(fire_id).toStdString(),
-                          reg.labelPath(fire_id).toStdString()});
-    } else {
-        qWarning() << "明火模型未入库，暂用 PPE 基础模型盘点";
-    }
-    if (!tools_id.isEmpty()) {
-        models.push_back({"", reg.modelPath(tools_id).toStdString(),
-                          reg.labelPath(tools_id).toStdString()});
-    }
-    return models;
+    auto &reg=ModelRegistry::instance();
+    const auto id=ConfigManager::instance().taskModel("count_tools");
+    if (!reg.contains(id) || reg.meta(id).classes.isEmpty()) return {};
+    return {{"",reg.modelPath(id).toStdString(),reg.labelPath(id).toStdString()}};
 }
 
 /**
@@ -287,7 +325,7 @@ bool frmMain::initEquipmentService()
     equipmentService_ = std::make_shared<EquipmentInventoryService>(rollCallService_);
     const std::vector<EquipmentModelConfig> models = equipmentModelConfigsFromLibrary();
     if (models.empty()) {
-        qWarning() << "设备盘点初始化失败：模型库中无可用盘点模型（ppe/明火/工器具均未入库）";
+        qWarning() << "工具清点模型未绑定或缺少标签";
         return false;
     }
     return equipmentService_->initialize(models);
@@ -308,4 +346,26 @@ void frmMain::reloadEquipmentService()
         return;
     }
     log("model", QString("盘点模型热更新成功：%1 个模型").arg(models.size()));
+}
+
+bool frmMain::applyCountBinding(const QString &task,const QString &id)
+{
+    auto &reg=ModelRegistry::instance();
+    auto &cfg=ConfigManager::instance();
+    if (!reg.contains(id) || pad::PadWsServer::instance().countInProgress) return false;
+    if (task=="count_tools") {
+        return equipmentService_ && !reg.meta(id).classes.isEmpty() &&
+            equipmentService_->initialize({{"",reg.modelPath(id).toStdString(),reg.labelPath(id).toStdString()}});
+    }
+    if (!rollCallService_) return false;
+    const auto det=reg.modelPath(task=="count_face_detect"?id:cfg.taskModel("count_face_detect")).toStdString();
+    const auto rec=reg.modelPath(task=="count_face_match"?id:cfg.taskModel("count_face_match")).toStdString();
+    if (rollCallService_->isReady()) return rollCallService_->reloadModels(det,rec);
+    const auto ws=QString::fromStdString(workspace_);
+    if (!rollCallService_->initialize(det,rec,RuntimePaths::rollCallDb(ws).toStdString(),
+                                      RuntimePaths::rollCallDir(ws).toStdString())) return false;
+    rollCallService_->getDatabase()->setPlanProvider([] {
+        return session::ConstructionSession::instance().snapshot().taskId.toStdString();
+    });
+    return true;
 }

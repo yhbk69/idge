@@ -1,3 +1,5 @@
+#include "alarm_dao.h"
+#include "construction_session.h"
 // ============================================================================
 // video_alarm_widget.cpp - 视频监控页右侧"最近报警"卡片面板实现
 // ============================================================================
@@ -123,11 +125,6 @@ void VideoAlarmWidget::setupUi()
     mainLayout->addWidget(emptyLabel_, 1);
 }
 
-// 增量对齐（详见文件头【一条不变式】）。三步的顺序不能换：
-//   算 wanted（倒着扫内存窗口，滤误报，攒够 20 就停）→ 与 shownIds_ 比，一样就 return
-//   → 删消失的、建新增的。倒着扫是因为 alarms() 是时间升序追加的，
-//   最新在末尾，所以这里从 size()-1 往前取，取出来天然就是"新→旧"。
-// 只在新报警真的到来时才付建 widget 的代价；已存在的条目一律原地不动。
 void VideoAlarmWidget::refreshAlarms()
 {
     // 面板不可见（切到别的页面、窗口被隐藏）时重建毫无意义，而这件事发生在 GUI
@@ -138,27 +135,18 @@ void VideoAlarmWidget::refreshAlarms()
     QElapsedTimer probe;
     probe.start();
 
-    // 权威集合：只取待处理（pending），最近 20 条，新→旧。
-    // 已确认/已处置/误报都不进这块面板——它是工人的待办，不是历史流水；
-    // 历史查询在「报警数据」页。
-    const QVector<AlarmRecord> alarms = AlarmManager::instance().alarms();
-    const qint64 fetchMs = probe.elapsed();
+    // 当前计划全部未闭环报警都可处置，不受内存最近 1000 条限制。
     QVector<AlarmRecord> wantedRecords;
-    wantedRecords.reserve(kMaxDisplay);
+    const auto plan = session::ConstructionSession::instance().snapshot().taskId;
+    const int total = AlarmDAO().unresolvedForTask(plan, &wantedRecords, kMaxDisplay);
+    const qint64 fetchMs = probe.elapsed();
     QStringList wantedIds;
-    wantedIds.reserve(kMaxDisplay);
-    for (int i = alarms.size() - 1; i >= 0 && wantedRecords.size() < kMaxDisplay; --i) {
-        if (alarms[i].status != "pending") continue;
-        wantedRecords.append(alarms[i]);
-        wantedIds.append(alarms[i].id);
-    }
-
-    title_->setText(QStringLiteral("未处理报警  %1").arg(AlarmManager::instance().unacknowledgedCount()));
+    for (const auto &alarm : wantedRecords) wantedIds.append(alarm.id);
+    title_->setText(total < 0 ? tr("待处置报警") : tr("待处置报警  %1").arg(total));
+    emptyLabel_->setText(total < 0 ? tr("报警记录暂不可用") : tr("无待处理报警"));
     emptyLabel_->setVisible(wantedIds.isEmpty());
     scrollArea_->setVisible(!wantedIds.isEmpty());
 
-    // 集合与顺序都没变 → 直接返回。没有新报警的刷新只剩上面那次 alarms() 拷贝
-    // （1000 条内存记录，实测 1~3ms），这条路径是稳态下的绝大多数。
     if (wantedIds == shownIds_) return;
 
     // 移除已不在集合内的项：被标误报、或被更新的报警挤出 top-20
@@ -407,18 +395,12 @@ bool VideoAlarmWidget::eventFilter(QObject *watched, QEvent *event)
 //      AlarmManager，标误报/确认都要经这里回到单例。
 void VideoAlarmWidget::onAlarmClicked(const QString &alarmId)
 {
-    QVector<AlarmRecord> alarms = AlarmManager::instance().alarms();
-
-    AlarmRecord alarm;
-    bool found = false;
-    for (const auto &a : alarms) {
-        if (a.id == alarmId) {
-            alarm = a;
-            found = true;
-            break;
-        }
+    const auto alarm = AlarmDAO().queryById(alarmId);
+    if (alarm.id.isEmpty() || alarm.taskId != session::ConstructionSession::instance().snapshot().taskId ||
+        alarm.status == "disposed" || alarm.status == "false_alarm") {
+        refreshAlarms();
+        return;
     }
-    if (!found) return;
 
     AlarmDetailDialog dlg(alarm, this);
     connect(&dlg, &AlarmDetailDialog::alarmMarkedFalsePositive, this, [](const QString &id) {

@@ -1,7 +1,8 @@
 // 文件：equipment_recognition_dialog.cpp
-// 职责：设备盘点识别结果对话框实现（caichao 分支合入），
+// 职责：工前设备清点对话框实现（caichao 分支合入），
 //       后台 QThread + Worker(moveToThread) 执行 NPU 设备检测，结果回 GUI 线程渲染
 #include "equipment_recognition_dialog.h"
+#include "count_gallery.h"
 #include "qthelper.h"
 #include "theme.h"
 
@@ -90,10 +91,10 @@ EquipmentRecognitionDialog::~EquipmentRecognitionDialog() {
 }
 
 void EquipmentRecognitionDialog::setupUi() {
-    setWindowTitle(phase_ == Registration ? QStringLiteral("设备盘点识别结果")
-                                          : QStringLiteral("设备注销识别结果"));
-    resize(1400, 900);
-    setMinimumSize(1000, 700);
+    setWindowTitle(phase_ == Registration ? QStringLiteral("工前工具清点")
+                                          : QStringLiteral("工后工具清点"));
+    setProperty("countScreen",true);
+
     setStyleSheet(QString("QDialog { background: %1; color: %2; }").arg(theme::color(theme::BG), theme::color(theme::TEXT)));
 
     auto* root = new QVBoxLayout(this);
@@ -107,7 +108,7 @@ void EquipmentRecognitionDialog::setupUi() {
                                      .arg(theme::FS_CARD));
     header->addWidget(status_label_);
     header->addSpacing(24);
-    total_label_ = new QLabel(QStringLiteral("标签总数：0"), this);
+    total_label_ = new QLabel(QString(), this);
     total_label_->setStyleSheet(theme::text(theme::SUCCESS, theme::FS_PAGE, true));
     header->addWidget(total_label_);
     progress_ = new QProgressBar(this);
@@ -120,7 +121,7 @@ void EquipmentRecognitionDialog::setupUi() {
 
     table_ = new QTableWidget(this);
     table_->setColumnCount(2);
-    table_->setHorizontalHeaderLabels({QStringLiteral("后处理图片"), QStringLiteral("标签数量")});
+    table_->setHorizontalHeaderLabels({QStringLiteral("工具照片"), QStringLiteral("清点明细")});
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
     table_->setColumnWidth(1, 280);
@@ -136,11 +137,13 @@ void EquipmentRecognitionDialog::setupUi() {
     confirm_button_ = new QPushButton(QStringLiteral("确认"), this);
     previous_button_->setEnabled(false);
     confirm_button_->setEnabled(false);
-    buttons->addWidget(previous_button_);
+    previous_button_->setText(tr("‹  返回"));
+    previous_button_->setStyleSheet(theme::miniButton(theme::FIELD));
+    header->insertWidget(0,previous_button_);
     buttons->addStretch();
-    // 口径：确认在左、取消在右（手搭的 QHBoxLayout 不会按角色重排，先后就是 addWidget 顺序）
-    buttons->addWidget(confirm_button_);
     buttons->addWidget(cancel_button_);
+    confirm_button_->setStyleSheet(theme::miniButton(theme::ACCENT));
+    buttons->addWidget(confirm_button_);
     root->addLayout(buttons);
     connect(previous_button_, &QPushButton::clicked, this, &EquipmentRecognitionDialog::onPrevious);
     connect(cancel_button_, &QPushButton::clicked, this, &EquipmentRecognitionDialog::onCancel);
@@ -205,7 +208,9 @@ void EquipmentRecognitionDialog::onRecognitionFinished(const EquipmentTaskResult
     status_label_->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
                                      .arg(theme::color(theme::SUCCESS))
                                      .arg(theme::FS_CARD));
-    total_label_->setText(QStringLiteral("标签总数\n%1").arg(countsText(result_.total_counts)));
+    int total=0;
+    for(const auto &item:result_.total_counts) total+=item.second;
+    total_label_->setText(tr("%1 类  %2 件").arg(result_.total_counts.size()).arg(total));
     progress_->setVisible(false);
     table_->setEnabled(true);
     previous_button_->setEnabled(true);
@@ -219,9 +224,6 @@ void EquipmentRecognitionDialog::onRecognitionError(const QString& message) {
     previous_button_->setEnabled(true);
 }
 
-// 结果表逐行渲染：后处理图等比缩到 760x320（与表格行高 350 匹配），
-// 第二列固定宽 280px 放"标签: 数量"多行文本；图片同步解码，
-// loadPixmapSafe 失败时显示占位文字而不是崩溃
 void EquipmentRecognitionDialog::renderResults() {
     table_->setRowCount(0);
     for (const auto& photo : result_.photos) {
@@ -230,17 +232,9 @@ void EquipmentRecognitionDialog::renderResults() {
                 << "exists=" << QFileInfo(path).exists() << "size=" << QFileInfo(path).size();
         const int row = table_->rowCount();
         table_->insertRow(row);
-        auto* image = new QLabel(table_);
-        image->setMinimumSize(0, 320);
-        image->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        image->setAlignment(Qt::AlignCenter);
-        image->setStyleSheet(QString("background:%1; border:1px solid %2;").arg(theme::color(theme::FIELD), theme::color(theme::HOVER)));
-        const QPixmap pixmap = loadPixmapSafe(path);
-        if (!pixmap.isNull())
-            image->setPixmap(pixmap.scaled(760, 320, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        else
-            image->setText(QStringLiteral("图片无法加载"));
-        table_->setCellWidget(row, 0, image);
+        auto *image=new CountGallery;
+        image->setImages({path},{});
+        table_->setCellWidget(row,0,image);
 
         auto* counts = new QLabel(countsText(photo.counts), table_);
         counts->setAlignment(Qt::AlignCenter);
@@ -249,17 +243,18 @@ void EquipmentRecognitionDialog::renderResults() {
                                   .arg(theme::FS_CARD));
         counts->setMinimumWidth(220);
         table_->setCellWidget(row, 1, counts);
-        table_->setRowHeight(row, 350);
+        counts->setWordWrap(true);
+        table_->setRowHeight(row,qMax(qMax(270,table_->viewport()->height()-2),counts->heightForWidth(254)+24));
     }
 }
 
-void EquipmentRecognitionDialog::onPrevious() { reject(); }  // Accepted 之外的标准码：调用方回到选照步骤
+void EquipmentRecognitionDialog::onPrevious() { done(3); }  // Accepted 之外的标准码：调用方回到选照步骤
 
 void EquipmentRecognitionDialog::onCancel() {
     // done(2) 为自定义结果码（既非 Accepted 也非 Rejected）：
     // 登记流程中调用方据此把任务整体删除；注销流程仅关闭窗口
     if (QtHelper::askConfirm(this, QStringLiteral("确认取消"),
-                             QStringLiteral("确定取消当前设备任务吗？"))
+                             QStringLiteral("取消本次设备清点？已确认的历史记录会保留。"))
         == QMessageBox::Ok)
         done(2);
 }

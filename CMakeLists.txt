@@ -842,6 +842,8 @@ add_executable(test_pad_http_api
     src/business/pad/pad_http_streams.cpp
     src/business/database/business_db_manager.cpp
     src/business/pad/pad_http_counts.cpp
+    src/business/pad/pad_checkout.cpp
+    src/business/pad/pad_http_tasks.cpp
     src/business/pad/pad_http_device.cpp
     src/business/pad/pad_request_cache.cpp
     src/business/pad/pad_wire.cpp
@@ -1525,3 +1527,27 @@ target_link_libraries(session_detail_shot
 )
 
 target_compile_definitions(session_detail_shot PRIVATE ZERO_COPY)
+
+# ============================================================================
+# 全局皮肤离屏出图工具（tools/theme_shot）
+# 验证 app-main 对齐批次（2026-12-18）的顶栏胶囊导航与明暗双档映射。
+# 仓库根运行：QT_QPA_PLATFORM=offscreen ./build/build_rk3588_linux/theme_shot <出图目录>
+# 注意：theme::setMode 会写 <cwd>/data/ui_theme.ini，出图请在临时目录跑。
+# ============================================================================
+qt5_add_resources(THEME_SHOT_QRC ${CMAKE_SOURCE_DIR}/res/qss.qrc)
+add_executable(theme_shot
+    tools/theme_shot/main.cpp
+    src/ui/core/theme.cpp
+    src/ui/core/qthelper.cpp
+    ${THEME_SHOT_QRC}
+)
+
+target_link_libraries(theme_shot
+    Qt5::Core
+    Qt5::Gui
+    Qt5::Widgets
+    Qt5::Network
+    pthread
+)
+
+target_compile_definitions(theme_shot PRIVATE ZERO_COPY)

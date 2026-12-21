@@ -18,6 +18,9 @@
 // ============================================================================
 #include "alarm_list_widget.h"
 #include "perf_probe.h"
+#include "database_manager.h"
+#include <QSqlQuery>
+#include <QSqlDatabase>
 #include <QElapsedTimer>
 #include <QDebug>
 #include "runtime_paths.h"
@@ -334,10 +337,6 @@ void AlarmListWidget::setupUi()
     mainLay->setSpacing(12);
 
     // 创建标题标签
-    QLabel *header = new QLabel("报警记录");
-    header->setStyleSheet(theme::text(theme::TEXT, theme::FS_PAGE, true));
-    mainLay->addWidget(header);
-
     /*
     ====================================================
     统计信息区域
@@ -354,7 +353,7 @@ void AlarmListWidget::setupUi()
     statsLay->addWidget(lblUnack_);
 
     statsLay->addStretch();  // 弹性空间
-    mainLay->addLayout(statsLay);
+
 
     setupFilterBar(mainLay);
 
@@ -365,22 +364,23 @@ void AlarmListWidget::setupUi()
     */
     QHBoxLayout *toolLay = new QHBoxLayout();
     toolLay->setSpacing(12);
+    toolLay->addLayout(statsLay);
     toolLay->addStretch();  // 弹性空间
 
     // 刷新按钮
     QPushButton *btnRefresh = new QPushButton("刷新");
-    btnRefresh->setStyleSheet(theme::mainButton(theme::FIELD));
+    btnRefresh->setStyleSheet(theme::miniButton(theme::FIELD));
     connect(btnRefresh, &QPushButton::clicked, this, &AlarmListWidget::onRefresh);
     toolLay->addWidget(btnRefresh);
 
     // 全部确认按钮
     QPushButton *btnAck = new QPushButton("确认全部报警");
-    btnAck->setStyleSheet(theme::mainButton(theme::FIELD));
+    btnAck->setStyleSheet(theme::miniButton(theme::FIELD));
     connect(btnAck, &QPushButton::clicked, this, &AlarmListWidget::onAcknowledge);
     toolLay->addWidget(btnAck);
 
     auto *more = new QPushButton("更多操作");
-    more->setStyleSheet(theme::mainButton(theme::FIELD));
+    more->setStyleSheet(theme::miniButton(theme::FIELD));
     connect(more, &QPushButton::clicked, this, [this, more] {
         QMenu menu(this);
         menu.setStyleSheet(QString("QMenu::item{padding:26px 38px;font-size:%1px;}").arg(theme::FS_BODY));
@@ -396,7 +396,7 @@ void AlarmListWidget::setupUi()
     bool snapOn = AlarmManager::instance().screenshotsEnabled();  // 获取当前状态
     snapBtn_->setChecked(snapOn);
     snapBtn_->setText(snapOn ? "截图: 开" : "截图: 关");
-    snapBtn_->setStyleSheet(theme::mainButton(theme::FIELD));
+    snapBtn_->setStyleSheet(theme::miniButton(theme::FIELD));
     // 截图开关切换处理
     connect(snapBtn_, &QPushButton::toggled, this, [this](bool on) {
         AlarmManager::instance().setScreenshotsEnabled(on);  // 保存设置
@@ -406,8 +406,8 @@ void AlarmListWidget::setupUi()
 
     // P1：卡片/表格切换。默认卡片；表格保留为查看历史时的紧凑模式。
     btnViewMode_ = new QPushButton(QStringLiteral("表格模式"));
-    btnViewMode_->setMinimumHeight(theme::TOUCH_MAIN_MIN_H);
-    btnViewMode_->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    btnViewMode_->setMinimumHeight(theme::TOUCH_ROW_MIN_H);
+    btnViewMode_->setStyleSheet(theme::miniButton(theme::ACCENT));
     connect(btnViewMode_, &QPushButton::clicked, this, [this]() {
         cardMode_ = !cardMode_;
         btnViewMode_->setText(cardMode_ ? QStringLiteral("表格模式")
@@ -421,7 +421,7 @@ void AlarmListWidget::setupUi()
     toolLay->addWidget(btnViewMode_);
     toolLay->addWidget(more);
 
-    mainLay->addLayout(toolLay);
+    mainLay->insertLayout(1,toolLay);
 
     /*
     ====================================================
@@ -451,7 +451,7 @@ void AlarmListWidget::setupUi()
     ====================================================
     */
     table_ = new EmptyStateTable(
-        QStringLiteral("暂无报警记录\n可尝试切换筛选条件或刷新"));
+        QStringLiteral("暂无报警记录"));
     // 列序按"先判性质、再看时间"排：类别与置信度在最前两列，级别/状态紧随其后。
     // 负责人列已撤（筛选也一并撤了）：现场按人检索的需求由 Pad 侧承担。
     // uuid 列同样不出现 —— 真要定位某一条，用时间+通道+类别。
@@ -485,7 +485,7 @@ void AlarmListWidget::setupUi()
     ====================================================
     */
     fenceTable_ = new EmptyStateTable(
-        QStringLiteral("暂无围栏报警\n可尝试切换筛选条件或刷新"));
+        QStringLiteral("暂无围栏报警"));
     fenceTable_->setColumnCount(6);
     fenceTable_->setHorizontalHeaderLabels({"类别", "状态", "时间", "摄像头", "围栏类型", "操作"});
     // 与类别报警表同一列序；剩余宽度给类别与时间，操作列定宽（stretchLastSection
@@ -521,7 +521,7 @@ void AlarmListWidget::setupUi()
     ====================================================
     */
     detTable_ = new EmptyStateTable(
-        QStringLiteral("暂无检测明细\n可尝试切换筛选条件或刷新"));
+        QStringLiteral("暂无检测明细"));
     detTable_->setColumnCount(5);
     detTable_->setHorizontalHeaderLabels({"时间", "摄像头", "类别", "置信度", "检测框"});
     detTable_->horizontalHeader()->setStretchLastSection(true);
@@ -536,7 +536,7 @@ void AlarmListWidget::setupUi()
     connect(tabWidget_, &QTabWidget::currentChanged, this, &AlarmListWidget::onTabChanged);
 
     setupViewMode();
-    mainLay->addWidget(viewStack_, 1);
+    mainLay->insertWidget(2,viewStack_,1);
 }
 
 // ============================================================================
@@ -653,7 +653,7 @@ void AlarmListWidget::rebuildCardList()
     }
 
     if (pageAlarms_.isEmpty()) {
-        auto *empty = new QLabel(QStringLiteral("暂无报警记录\n可尝试切换筛选条件或刷新"), cardPane_);
+        auto *empty = new QLabel(QStringLiteral("暂无报警记录"), cardPane_);
         empty->setAlignment(Qt::AlignCenter);
         empty->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         cardLay_->addWidget(empty);
@@ -708,6 +708,8 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
     comboStatus_->addItem("误报", QStringLiteral("false_alarm"));
 
     comboLay->addStretch();
+    auto *navigation=new QHBoxLayout;
+    navigation->addStretch();
 
     // 分页条：首页 · 上一页 · 第 N / M 页 · 下一页 · 末页。
     // 「第 N / M 页」必须是按钮：QLabel 收不到点击，而本机没有虚拟键盘，
@@ -735,7 +737,7 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
 
     for (QPushButton *b : {btnFirstPage_, btnPrevPage_, btnPage_, btnNextPage_, btnLastPage_}) {
         b->setStyleSheet(b == btnPage_ ? pageQss : navQss);
-        comboLay->addWidget(b);
+        navigation->addWidget(b);
     }
     connect(btnFirstPage_, &QPushButton::clicked, this, [this]() { gotoPage(0); });
     connect(btnPrevPage_, &QPushButton::clicked, this, [this]() { onPageStep(-1); });
@@ -746,11 +748,7 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
     // 清除筛选排在翻页之后：它是这一行的"复位"，和翻页不是一类动作，
     // 混在左侧那五个下拉中间会被当成第六个条件。
     btnClearFilter_ = new QPushButton("清除筛选");
-    btnClearFilter_->setStyleSheet(
-        QString("QPushButton { color: %1; background: %2; border: 1px solid %3; border-radius: 4px;"
-                "  min-height: %4px; padding: 6px 14px; }")
-            .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY), theme::color(theme::BORDER))
-            .arg(theme::TOUCH_MAIN_MIN_H));
+    btnClearFilter_->setStyleSheet(theme::miniButton(theme::FIELD));
     connect(btnClearFilter_, &QPushButton::clicked, this, [this]() {
         // 清除 = 三个下拉 + 围栏角色一起回到"全部"再回第一页。
         // 复位必须一次做完：按下之后按钮一个没动而数字变了，就是又造出一个看不见的条件。
@@ -764,6 +762,8 @@ void AlarmListWidget::setupFilterBar(QVBoxLayout *mainLay)
     comboLay->addWidget(btnClearFilter_);
 
     mainLay->addLayout(comboLay);
+    navigation->addStretch();
+    mainLay->addLayout(navigation);
 }
 
 /*
@@ -1113,7 +1113,14 @@ void AlarmListWidget::onClear()
     if (QtHelper::askConfirm(this, QStringLiteral("清空报警记录"),
                              QStringLiteral("确定要清空所有报警记录吗？"))
         == QMessageBox::Ok) {
-        AlarmManager::instance().clearAlarms();  // 清空告警
+        QSqlQuery pending(DatabaseManager::instance().database());
+        if (!pending.exec("SELECT EXISTS(SELECT 1 FROM alarms WHERE COALESCE(status,'') "
+                          "NOT IN ('disposed','false_alarm'))") || !pending.next() || pending.value(0).toBool()) {
+            QMessageBox::warning(this,tr("未清空"),tr("仍有待处理报警或状态无法核实"));
+            return;
+        }
+        pending.finish();
+        AlarmManager::instance().clearAlarms();
         rebuildFacets();                         // 候选值随之消失
         reloadCurrentTab();  // 刷新表格
     }

@@ -108,22 +108,20 @@ private:
     void setupDisposeArea(QVBoxLayout *mainLay);
     // 本次现拍但没提交的照片从盘上删掉，删完清空列表。
     void discardUnsubmittedPhotos();
-    // 右上那一格：封面（默认）/ 播放画面两层，点封面才起第二路解码。
+    // 共享媒体区：封面（默认）/ 播放画面两层，点播放按钮才起第二路解码。
     void setupVideoPane(QVBoxLayout *mediaCol);
     // 能播的那份是同名 .mp4（库里 video_path 存的是 Annex-B 裸流，浏览器和 Qt 都放不了）。
     // 不存在/没回填 → 空串，封面就显示"未生成/已清理"并且点了没反应。
     QString playableClipPath() const;
     void startClipPlayback();
     void refreshClip();
-    void focusMedia(QWidget *pane);
-    QWidget *photoColumn_ = nullptr;
-    QWidget *movieColumn_ = nullptr;
+    void focusMedia();
+    void showPlayback(bool playing);
     QWidget *details_ = nullptr;
     QWidget *actions_ = nullptr;
-    QPushButton *zoomPhoto_ = nullptr;
     QPushButton *zoomClip_ = nullptr;
     QPushButton *play_ = nullptr;
-    QPushButton *replay_ = nullptr;
+    QPushButton *backPhoto_ = nullptr;
     ClipTimeline *timeline_ = nullptr;
     bool paused_ = false;
     int playbackId_ = 0;
@@ -145,11 +143,9 @@ private:
     QStringList disposePhotosTaken_;      ///< 本次在框里现拍的（没提交就要删的那批）
     bool submitted_ = false;              ///< 走过「提交处置」才保留照片
 
-    // ===== 片段播放（右上那一格）=====
+    // ===== 片段播放（共享媒体区）=====
     QWidget *videoPane_ = nullptr;
     QStackedLayout *videoStack_ = nullptr;
-    QWidget *videoPoster_ = nullptr;      ///< 第 0 层：封面图 + "点击播放"，点了才起播
-    QLabel *clipPosterImage_ = nullptr;   ///< 封面里那张图（缩放目标，源仍是 snapshot_）
     QLabel *clipHint_ = nullptr;          ///< 封面下面那行字（可播/未生成/失败原因）
     GLVideoWidget *clipView_ = nullptr;   ///< 第 1 层：真在放的那一帧
     FFmpegVideoDecoder *clipDecoder_ = nullptr;

@@ -264,6 +264,19 @@ void frmMain::initDebugPage()
             // ⚠ 搬运循环**之后**才把 QTabWidget 挂进 pageSettings 自己的布局：
             // 它必须经布局管理，否则只是 pageSettings 下的一个游离子件——不参与布局、
             // 停在左上角、只按 sizeHint 大小摆着，整页内容就全堆在那（2026-11-16 板端实测）。
+            auto *settingsHeader = new QHBoxLayout;
+            auto *back = new QPushButton(tr("‹  返回"), ui->pageSettings);
+            back->setStyleSheet(theme::miniButton(theme::FIELD));
+            connect(back, &QPushButton::clicked, this, [this] {
+                ui->stackedWidget->setCurrentIndex(ui->pageSettings->property("returnPage").toInt());
+            });
+            auto *title = new QLabel(tr("调试设置"), ui->pageSettings);
+            title->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
+            settingsHeader->addWidget(back);
+            settingsHeader->addSpacing(16);
+            settingsHeader->addWidget(title);
+            settingsHeader->addStretch();
+            pageSettingsLayout->addLayout(settingsHeader);
             pageSettingsLayout->addWidget(settingsTabs_);
             settingsTabs_->addTab(createRecordingPage(), QStringLiteral("报警录像"));
         }

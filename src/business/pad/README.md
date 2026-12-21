@@ -8,7 +8,13 @@ Pad 接口 v1（`docs/protocol/edge-pad-v1.md`）里**本机作为服务端**的
 方向完全相反的一条链路，两者**不是新旧两档、不能并存**（见审查报告冲突 B1）。
 
 本轮落了 **WS 报警面（v1 §3）+ `/api/` HTTP 面（§4 报警处置、§5 围栏、§6 实时视频、§7 设备/健康、§9 媒体地址口径）**。
-仍然没有实现的是 §8 App 升级与 §11 清点/施工计划/销点——那两节 2026-11-03 定案**先不做**（A1 关闭）。
+已实现 §11 清点上报、历史、计划列表、详情、归档查询与销点。§8 App 升级仍未实现。
+
+### §11.3 施工计划查询
+
+- 本机与 Pad 登录均将施工计划和推导后的时间窗口写入主库 pad_plans，仅保留 plan 对象。旧数据从报警、围栏、销点和清点历史补齐计划 ID，日期与车站未知时不补造。
+- GET /api/tasks 按开始时间倒序，from/to 使用带时区的 ISO 时间，按时间窗口相交筛选（含边界），stationId 精确匹配。未指定过滤条件时返回全部计划。
+- GET /api/tasks/{taskId} 返回计划详情。GET /api/tasks/{taskId}/archive 按计划汇总两库当前留存的全部记录，包含复点及本机、Pad 围栏历史版本。施工中的 archivedAt 为空字符串，销点后取持久化的 checkedOutAt。查询不会改变计划状态，也不额外保存媒体副本。
 端口分配 A4 与 `taskId` 来源 B2 已在 2026-11-04 定案并落地（见下面第 2 条与配置段一节）。
 机制已就位的部分：出站报警 JSON 只有一个出口、游标查询只有一条 SQL、
 入站 HTTP 只有一张路由表、幂等只有一个配置段。
@@ -104,7 +110,7 @@ Pad 接口 v1（`docs/protocol/edge-pad-v1.md`）里**本机作为服务端**的
    （`pad::wireTime`）；对端进来的带偏移串先按本机时区换算回定宽（`pad::internalTimeFromWire`），
    直接截前 19 个字符在"对端不是 +08:00"时会错 8 小时。
 6. **能力表照实报**（§7.2）。没实现的一律 `false`：`stream.playback`（本机没有按时间线录的产物）、
-   `stream.startStop`（规约要求恒 false）、`count.*`/`checkout`（§11 整节没装）。
+   `stream.startStop`（规约要求恒 false）。清点按识别服务就绪状态声明，销点依赖清点库和报警库。
    报 `true` 的代价是 Pad 把按钮点下去拿 404，比 `false`（入口直接不显示）坏得多。
    `GET /device/status` 里**取不到的源不写那个键**（§7.1"只返回实际字段"），
    本机 NPU 利用率没有可读的 procfs 节点 → `npu_usage` 整条不给，不拿 CPU 顶上。
@@ -289,3 +295,12 @@ dispose（两张照片，filename 给的是 `../../etc/passwd`）/ dispose（一
 HTTP 面只有 `pad_http_server.cpp` include `QTcpSocket/QTcpServer`，`pad_http_message` 与
 `pad_http_alarms|fences|streams|device` 都不碰 socket——这就是为什么路由能拿一个裸 `Request`
 结构体离线测（`test_pad_http_api` 起真服务端只是为了验 Content-Length 与 keep-alive 那一层）。
+
+
+### 施工销点（§11.4）
+
+本机与 Pad 共用 `pad::checkoutTask`。请求路径为 `POST /api/tasks/{taskId}/checkout`。
+销点使用最新四条清点记录，人员按身份集合比对，设备按类别及数量比对。已读或已确认的报警仍需处置。
+`pad_checkouts` 与 `pad_request_cache` 在报警库的同一事务内提交。成功后清会话并推送
+`workflow_stage`，保持 WS 连接。缓存过期不删除终态，重连按 `requestedTaskStatus` 恢复。
+业务冲突后修正数据时应使用新的 requestId，网络超时重试沿用原 requestId。

@@ -85,7 +85,18 @@ PhotoSelectionDialog::PhotoSelectionDialog(int task_id, std::shared_ptr<RollCall
       service_(service),
       camera_decoder_(nullptr), detector_configs_(detector_configs) {
     setupUI();
-    startCamera();
+}
+
+// onNext stops capture before inference. The same picker is shown again on
+// return, with the original selection and just one set of decoder connections.
+void PhotoSelectionDialog::showEvent(QShowEvent *event) {
+    QDialog::showEvent(event);
+    if (!camera_decoder_) startCamera();
+    else if (property("resumeCapture").toBool()) {
+        setProperty("resumeCapture",false);
+        snap_btn_->setEnabled(true);
+        camera_decoder_->start(ConfigManager::instance().smartRecognitionCamera());
+    }
 }
 
 PhotoSelectionDialog::~PhotoSelectionDialog() {
@@ -99,13 +110,9 @@ PhotoSelectionDialog::~PhotoSelectionDialog() {
 }
 
 // 左右分栏 3:1（主布局 addWidget stretch），右列固定 320~400px 放照片列表；
-// 预览最小 960x540 保持 16:9 且给底部控制条留空间（屏高≈1080 的板端不裁按钮）；
-// 快门遮罩是预览区的子 QLabel（随 resizeEvent 同步几何）；
-// 整体 1600x900/最小 1400x800 按 RK3588 触屏 1080p 屏设计
 void PhotoSelectionDialog::setupUI() {
     setWindowTitle(QStringLiteral("照片识别"));
-    resize(1600, 900);
-    setMinimumSize(1400, 800);
+    setProperty("countScreen",true);
     setStyleSheet(QString("QWidget { background: %1; }").arg(theme::color(theme::BG)));
 
     auto* main_layout = new QHBoxLayout(this);
@@ -144,6 +151,11 @@ void PhotoSelectionDialog::setupUI() {
     upload_btn_->setMinimumSize(140, 44);
     upload_btn_->setStyleSheet(button_style);
     connect(upload_btn_, &QPushButton::clicked, this, &PhotoSelectionDialog::onUploadPhotos);
+    auto *back=new QPushButton(tr("‹  返回"),toolbar);
+    back->setStyleSheet(theme::miniButton(theme::FIELD));
+    connect(back,&QPushButton::clicked,this,&QDialog::reject);
+    toolbar_layout->addWidget(back);
+    toolbar_layout->addSpacing(12);
     toolbar_layout->addWidget(upload_btn_);
     toolbar_layout->addStretch();
 
@@ -153,7 +165,7 @@ void PhotoSelectionDialog::setupUI() {
     camera_preview_ = new GLVideoWidget(left_widget);
     // Keep the 16:9 preview, but leave enough vertical room for the controls
     // on boards whose screen is close to the dialog's minimum height.
-    camera_preview_->setMinimumSize(960, 540);
+    camera_preview_->setMinimumSize(320, 180);
     camera_preview_->setStyleSheet(
         QString("background: %1;"
         "border: 2px solid %2;"
@@ -252,25 +264,7 @@ void PhotoSelectionDialog::setupUI() {
 
     photo_list_scroll_ = new QScrollArea(right_widget);
     photo_list_scroll_->setWidgetResizable(true);
-    photo_list_scroll_->setStyleSheet(
-        QString("QScrollArea {"
-        "  background: transparent;"
-        "  border: none;"
-        "}"
-        "QScrollBar:vertical {"
-        "  background: %1;"
-        "  width: 8px;"
-        "  border-radius: 4px;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background: %2;"
-        "  border-radius: 4px;"
-        "}"
-        "QScrollBar::handle:vertical:hover {"
-        "  background: %3;"
-        "}")
-        .arg(theme::color(theme::PANEL), theme::color(theme::HOVER), theme::color(theme::ACCENT)));
-
+    photo_list_scroll_->setStyleSheet("QScrollArea{background:transparent;border:none;}");
     photo_list_container_ = new QWidget();
     photo_list_container_->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
     photo_list_layout_ = new QVBoxLayout(photo_list_container_);
@@ -531,6 +525,7 @@ void PhotoSelectionDialog::onNext() {
     // 停止相机
     if (camera_decoder_) {
         camera_decoder_->stop();
+        setProperty("resumeCapture",true);
     }
     
     emit photosConfirmed(selected_photos_);

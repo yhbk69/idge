@@ -11,6 +11,7 @@
 */
 #include "qt_image_utils.h"
 #include "recognition_result_dialog.h"
+#include "count_gallery.h"
 #include "theme.h"
 #include "qthelper.h"
 #include <QHeaderView>
@@ -85,8 +86,8 @@ RecognitionResultDialog::~RecognitionResultDialog() {
 }
 
 void RecognitionResultDialog::setupUI() {
-    setWindowTitle("识别结果");
-    resize(1400, 900);
+    setWindowTitle("工前人员清点");
+    setProperty("countScreen",true);
     setStyleSheet(QString("QDialog { background: %1; }").arg(theme::color(theme::BG)));
     
     auto* main_layout = new QVBoxLayout(this);
@@ -161,16 +162,18 @@ void RecognitionResultDialog::setupUI() {
         .arg(theme::color(theme::BORDER)));
     connect(edit_count_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onEditTotalCount);
     header_layout->addWidget(edit_count_btn_);
+    // v1 以实际身份集合为准，不能只改总数而不改人脸记录。
+    edit_count_btn_->hide();
     
     main_layout->addLayout(header_layout);
     
     // 结果表格
     result_table_ = new QTableWidget(this);
     result_table_->setColumnCount(2);
-    result_table_->setHorizontalHeaderLabels({"后处理图", "不重复人数"});
+    result_table_->setHorizontalHeaderLabels({"人员照片", "去重人数"});
     result_table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     result_table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
-    result_table_->setColumnWidth(1, 260);
+    result_table_->setColumnWidth(1, 172);
     result_table_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft);
     result_table_->verticalHeader()->setVisible(false);
     result_table_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -208,27 +211,10 @@ void RecognitionResultDialog::setupUI() {
     bottom_layout->setSpacing(12);
     bottom_layout->addStretch();
     
-    prev_btn_ = new QPushButton("上一步", this);
-    prev_btn_->setMinimumSize(120, 48);
-    prev_btn_->setStyleSheet(QString(
-        "QPushButton {"
-        "  background: %1;"
-        "  color: %2;"
-        "  border: none;"
-        "  border-radius: 999px;"
-        "  padding: 0 24px;"
-        "  font-size:%3px;"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton:hover { background: %4; }")
-        .arg(theme::color(theme::HOVER), theme::color(theme::TEXT))
-        .arg(theme::FS_CARD)
-        .arg(theme::color(theme::BORDER)));
-    connect(prev_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onPrevious);
-    bottom_layout->addWidget(prev_btn_);
-
-    // 注意这颗"取消"排到**确认之后**才 addWidget：本项目的口径是确认在左、取消在右，
-    // 而这里是手搭的 QHBoxLayout，排位就是 addWidget 的先后（标准按钮框才有按角色重排）。
+    prev_btn_=new QPushButton(tr("‹  返回"),this);
+    prev_btn_->setStyleSheet(theme::miniButton(theme::FIELD));
+    connect(prev_btn_,&QPushButton::clicked,this,&RecognitionResultDialog::onPrevious);
+    header_layout->insertWidget(0,prev_btn_);
     cancel_btn_ = new QPushButton("取消", this);
     cancel_btn_->setMinimumSize(120, 48);
     cancel_btn_->setStyleSheet(prev_btn_->styleSheet());
@@ -252,9 +238,8 @@ void RecognitionResultDialog::setupUI() {
         .arg(theme::FS_CARD)
         .arg(theme::color(theme::SUCCESS)));
     connect(confirm_btn_, &QPushButton::clicked, this, &RecognitionResultDialog::onConfirm);
+    bottom_layout->addWidget(cancel_btn_);
     bottom_layout->addWidget(confirm_btn_);
-    bottom_layout->addWidget(cancel_btn_);   // 确认在左、取消在右（见上面那条口径注释）
-    
     main_layout->addLayout(bottom_layout);
 }
 
@@ -316,11 +301,7 @@ void RecognitionResultDialog::onRecognitionError(const QString& message) {
     QMessageBox::critical(this, "识别失败", message);
 }
 
-// 逐张照片填充结果表：第一列后处理图（服务层已把人脸框画在图上，
-// UI 只做 760x350 等比缩放展示，行高 400 与之配套；解码失败退化为
-// "已识别 N 张人脸"文字占位），第二列为大号(48pt)不重复人数。
-// 注意板端 Qt JPEG 插件与图像流水线所用 libjpeg ABI 不兼容，
-// 必须走 loadPixmapSafe，不可改回 QPixmap 直接构造。
+// 每行展示带框原图、去重人脸及本张新增人数。
 void RecognitionResultDialog::displayResults() {
     qDebug() << "[rollcall-ui] displayResults begin photos=" << result_.photos.size();
     result_table_->setRowCount(0);
@@ -332,55 +313,15 @@ void RecognitionResultDialog::displayResults() {
         int row = result_table_->rowCount();
         result_table_->insertRow(row);
         
-        // 第一列：后处理图片（带人脸框
-        auto* image_widget = new QWidget();
-        auto* image_layout = new QVBoxLayout(image_widget);
-        image_layout->setContentsMargins(12, 12, 12, 12);
-        
-        // 找出重复人脸的索
-        // ⚠ 遗留：duplicate_indices 现无任何消费者（原供 drawBoxesOnImage 使用），
-        // 属死代码计算，随 UI 侧画框方案废弃而失去作用，保留仅为对齐历史逻辑
-        std::set<int> duplicate_indices;
-        for (size_t j = 0; j < photo.faces.size(); ++j) {
-            if (photo.faces[j].is_duplicate) {
-                duplicate_indices.insert(j);
-            }
-        }
-        
-        // 绘制人脸
-        auto* image_label = new QLabel(image_widget);
-        // The board's Qt JPEG plugin is ABI-incompatible with libjpeg used by
-        // the image pipeline. Avoid decoding JPEG here; recognition data is
-        // still fully available and saved below.
-        QPixmap processed_pixmap = loadPixmapSafe(QString::fromStdString(photo.processed_path));
-        if (!processed_pixmap.isNull())
-            image_label->setPixmap(processed_pixmap.scaled(760, 350, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        else
-            image_label->setText(QString("已识别%1 张人脸").arg(photo.faces.size()));
-        image_label->setAlignment(Qt::AlignCenter);
-        image_label->setStyleSheet(QString(
-            "QLabel {"
-            "  background: %1;"
-            "  border: 2px solid %2;"
-            "  border-radius: 8px;"
-            "  padding: 8px;"
-            "}")
-            .arg(theme::color(theme::PANEL), theme::color(theme::BORDER)));
-        image_layout->addWidget(image_label);
-        
-        // 文件
-        auto* filename_label = new QLabel(QFileInfo(QString::fromStdString(photo.original_path)).fileName(), image_widget);
-        filename_label->setAlignment(Qt::AlignCenter);
-        filename_label->setStyleSheet(QString(
-            "color: %1;"
-            "font-size:%2px;"
-            "margin-top: 8px;")
-            .arg(theme::color(theme::TEXT_MUTED))
-            .arg(theme::FS_BODY));
-        image_layout->addWidget(filename_label);
-        
-        result_table_->setCellWidget(row, 0, image_widget);
-        
+        auto *gallery=new CountGallery;
+        QStringList faces;
+        for (const auto &path:photo.face_image_paths)
+            if (!path.empty()) faces<<QString::fromStdString(path);
+        const auto &image=photo.processed_path.empty()?photo.original_path:photo.processed_path;
+        gallery->setImages({QString::fromStdString(image)},faces);
+        result_table_->setCellWidget(row,0,gallery);
+        result_table_->setRowHeight(row,qMax(272,result_table_->viewport()->height()-2));
+
         // 第二列：不重复人数
         auto* count_widget = new QWidget();
         auto* count_layout = new QVBoxLayout(count_widget);
@@ -495,14 +436,14 @@ void RecognitionResultDialog::onEditTotalCount() {
 }
 
 void RecognitionResultDialog::onPrevious() {
-    reject();  // 返回照片选择界面
+    done(3);  // 返回照片选择界面
 }
 
 void RecognitionResultDialog::onCancel() {
     // 取消=删任务：确认后由服务层连库带文件删除，done(2) 为自定义返回码，
     // 外层 RollCallWidget 识别到 2 只提示"任务已取消"，不再重复 deleteTask
     if (QtHelper::askConfirm(this, QStringLiteral("确认取消"),
-                             QStringLiteral("确定要取消整个任务吗？所有数据将被删除。"))
+                             QStringLiteral("取消本次人员清点？已确认的历史记录会保留。"))
         == QMessageBox::Ok) {
         // 删除任务
         if (service_->deleteTask(task_id_)) {
@@ -520,9 +461,6 @@ void RecognitionResultDialog::onConfirm() {
         QMessageBox::critical(this, "错误", "保存失败");
         return;
     }
-    
-    QMessageBox::information(this, "成功", 
-        QString("任务已保存，共登记%1 人").arg(total_unique_count_));
     
     emit taskConfirmed(task_id_);
     accept();

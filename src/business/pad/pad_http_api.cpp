@@ -128,6 +128,7 @@ void registerPadHttpRoutes(PadHttpServer *server, const HttpApiContext &ctx)
         return;
     server->clearRoutes();
     registerCountRoutes(server, ctx);
+    registerTaskRoutes(server, ctx);
     registerAlarmRoutes(server, ctx);     // §4
     registerFenceRoutes(server, ctx);     // §5
     registerStreamRoutes(server, ctx);    // §6

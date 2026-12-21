@@ -440,22 +440,28 @@ AlarmManager 信号
 
 ### 7.2 色板（dark 令牌值）
 
+> 2026-12-18 app-main 对齐批次：整套色板换成 Pad 端 `app-main` 的 MD3 明暗双色体系
+> （night 灰蓝底 + `#9FC6FF` 浅蓝强调 / light `#155EEF`），边框改用 app-main 柔 outline，
+> 不再保留 11-27 强光提亮档（用户裁决）。顶栏骨架同步：胶囊 tonal 导航 + 角标胶囊。
+
 | 语义 | 令牌 | dark 值 | 用途 |
 |---|---|---|---|
-| 页面背景 | `BG` | `#0B1220` | 深海军蓝，强光下反光更少 |
-| 面板/卡片 | `PANEL` | `#162336` | 容器底 |
-| 输入底 | `FIELD` | `#111C2E` | 叶子输入件 |
-| 边框 | `BORDER` | `#7E97B2` | 亮边框，戴手套也能看清边界 |
-| 交替/悬停 | `ALT` / `HOVER` | `#1C2B42` / `#2B4360` | 表格交替行、悬停 |
-| 强调 | `ACCENT` | `#3FE0FF` | 选中/高亮/进度 |
-| 主文字 | `TEXT` | `#FFFFFF` | 强光下纯白优先 |
-| 次文字 | `TEXT_MUTED` | `#D4DEEA` | 提示、字段标签 |
-| 危险/成功/警告/已办结 | `DANGER` / `SUCCESS` / `WARNING` / `INFO` | `#FF5C6C` / `#5FE39A` / `#FFC24A` / `#59B8FF` | 报警与状态 |
-| 次级按钮 | `BTN_SECONDARY` | `#4E9BFF` | 关闭、取消等 |
-| 交互态 | `BTN_SECONDARY_HOVER` / `SKY` / `SKY_PRESSED` / `DANGER_PRESSED` / `SUCCESS_HOVER` | `#7CC0FF` / `#22D3EE` / `#0891B2` / `#E11D48` / `#8BFFC4` | hover/pressed |
-| 彩底前景 | `ONSOLID` | dark `#0D1B2A` / light `#FBFDFF` | 实心色块上的文字 |
+| 页面背景 | `BG` | `#0B0E12` | MD3 night surface 底 |
+| 面板/卡片 | `PANEL` | `#1A2028` | 容器底（surfaceContainer） |
+| 输入底 | `FIELD` | `#151A21` | 叶子输入件（surfaceLow） |
+| 边框 | `BORDER` | `#6F7A89` | outline（亮档 `#94A3B8`，随 app-main 柔边框） |
+| 交替/悬停 | `ALT` / `HOVER` | `#222932` / `#2B333E` | 表格交替行、悬停；亮档 HOVER=`#DBEAFE` 兼作 tonal 胶囊底 |
+| 强调 | `ACCENT` | `#9FC6FF` | 选中/高亮/进度（亮档 `#155EEF`） |
+| 主文字 | `TEXT` | `#F2F5F9` | onSurface |
+| 次文字 | `TEXT_MUTED` | `#96A1B1` | 提示、字段标签 |
+| 危险/成功/警告/已办结 | `DANGER` / `SUCCESS` / `WARNING` / `INFO` | `#FF6B6B` / `#63D6A6` / `#FFB86B` / `#7DB2FF` | 报警与状态 |
+| 次级按钮 | `BTN_SECONDARY` | `#0B3B70` | 关闭、取消等（primaryContainer 深海军蓝，前景走 TEXT） |
+| 交互态 | `BTN_SECONDARY_HOVER` / `SKY` / `SKY_PRESSED` / `DANGER_PRESSED` / `SUCCESS_HOVER` | `#1E5FA8` / `#BFD9FF` / `#7FA8E8` / `#C42B34` / `#8FE0BC` | hover/pressed |
+| 彩底前景 | `ONSOLID` | dark `#00315F` / light `#FBFDFF` | 实心色块上的文字 |
 
 亮色映射见 `theme.cpp` 的 `kColors[]`；新增色值必须两套主题同时登记，不能跨主题同色不同义。
+
+圆角档（同批次）：按钮 10px、输入件/分组框/卡片 12px、缩略图 8px、导航胶囊 999px。
 
 ### 7.3 字阶
 

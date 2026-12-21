@@ -66,38 +66,38 @@ struct ColorRole
 };
 
 const ColorRole kColors[] = {
-    {"#0B1220", "#EEF3F8", "bg"},
-    {"#162336", "#F7FAFD", "panel"},
-    {"#111C2E", "#E8EFF6", "field"},
-    {"#7E97B2", "#5A6B80", "border"},
-    {"#1C2B42", "#DFE8F1", "alt"},
-    {"#2B4360", "#CBD9E8", "hover"},
-    {"#3FE0FF", "#0B6FA8", "accent"},
-    {"#FFFFFF", "#16202E", "text"},
-    {"#D4DEEA", "#4A5A6E", "muted"},
-    {"#FF5C6C", "#C62828", "danger"},
-    {"#5FE39A", "#166B40", "success"},
-    {"#FFC24A", "#8A5A00", "warning"},
-    {"#59B8FF", "#1565C0", "info"},
-    {"#4E9BFF", "#1E6FD9", "btn2"},
-    {"#7CC0FF", "#4A9BFF", "btn2hover"},
-    {"#22D3EE", "#138FA8", "sky"},
-    {"#0891B2", "#0B6E8A", "skypress"},
-    {"#E11D48", "#9B1C1C", "dangerpress"},
-    {"#8BFFC4", "#35A96A", "successhover"},
-    {"#155E75", "#BFE6F5", "selected"},
-    {"#050A12", "#C8D6E5", "pressbg"},
-    {"#03060D", "#B6C6D8", "pressbg2"},
-    {"#232330", "#C7D2DF", "inddisabled"},
-    {"#34343f", "#B8C4D2", "inddisabledborder"},
-    {"#55606e", "#9AA8B8", "inddisabledfill"},
-    {"#C3D0E0", "#6B7A8C", "disabledtext"},
-    {"#FFC2C2", "#B3261E", "exittext"},
-    {"#FFB3A8", "#8E1B16", "exithover"},
-    {"#4A2029", "#FDE8E6", "exitbg"},
-    {"#331A20", "#F9DEDA", "exitbgpress"},
-    {"#9AF0FF", "#6FC7E8", "accenthover"},
-    {"#0D1B2A", "#FBFDFF", "onsolid"},
+    {"#0B0E12", "#F1F4F8", "bg"},
+    {"#1A2028", "#FFFFFE", "panel"},
+    {"#151A21", "#ECF0F5", "field"},
+    {"#6F7A89", "#94A3B8", "border"},
+    {"#222932", "#F7F9FC", "alt"},
+    {"#2B333E", "#DBEAFE", "hover"},
+    {"#9FC6FF", "#155EEF", "accent"},
+    {"#F2F5F9", "#0F172A", "text"},
+    {"#96A1B1", "#475569", "muted"},
+    {"#FF6B6B", "#B42318", "danger"},
+    {"#63D6A6", "#087443", "success"},
+    {"#FFB86B", "#9A4A00", "warning"},
+    {"#7DB2FF", "#1565C0", "info"},
+    {"#0B3B70", "#1E6FD9", "btn2"},
+    {"#1E5FA8", "#4A9BFF", "btn2hover"},
+    {"#BFD9FF", "#138FA8", "sky"},
+    {"#7FA8E8", "#0B6E8A", "skypress"},
+    {"#C42B34", "#9B1C1C", "dangerpress"},
+    {"#8FE0BC", "#35A96A", "successhover"},
+    {"#14324A", "#BFE6F5", "selected"},
+    {"#060910", "#C8D6E5", "pressbg"},
+    {"#04060B", "#B6C6D8", "pressbg2"},
+    {"#262C36", "#C7D2DF", "inddisabled"},
+    {"#3A424E", "#B8C4D2", "inddisabledborder"},
+    {"#5C6675", "#9AA8B8", "inddisabledfill"},
+    {"#8A94A3", "#6B7A8C", "disabledtext"},
+    {"#FFB4AB", "#B3261E", "exittext"},
+    {"#FFDAD6", "#8E1B16", "exithover"},
+    {"#4A1518", "#FDE8E6", "exitbg"},
+    {"#612124", "#F9DEDA", "exitbgpress"},
+    {"#C5DAFF", "#6FC7E8", "accenthover"},
+    {"#00315F", "#FBFDFF", "onsolid"},
 };
 
 QString preferenceFile()
@@ -255,7 +255,7 @@ QString field(const char *bg)
 {
     // T2：min-height 不含 padding/border → 总高 50 + 2*6 + 2*1 = 64px ≈ 7.2mm。
     // 不写这一句，blacksoft.css 的输入件档位会被每一处内联 field() 打穿。
-    return QString("color:%1;background:%2;border:1px solid %3;border-radius:4px;"
+    return QString("color:%1;background:%2;border:1px solid %3;border-radius:12px;"
                    "min-height:%4px;padding:6px 10px;")
         .arg(color(TEXT), color(bg), color(BORDER))
         .arg(TOUCH_FIELD_MIN_H);
@@ -265,7 +265,7 @@ QString panel(const char *bg)
 {
     // 带选择器 = 只作用于分组框自身；裸声明会漏给子件，见 theme.h 的 panel() 注释。
     // margin-top 必须与皮肤层 .QGroupBox 同值：标题画在 margin 区，留不够就压边框。
-    return QString("QGroupBox { color:%1; background:%2; border:1px solid %3; border-radius:4px;"
+    return QString("QGroupBox { color:%1; background:%2; border:1px solid %3; border-radius:12px;"
                    "margin-top:%4px; }")
         .arg(color(TEXT), color(bg), color(BORDER), QString::number(GROUPBOX_TITLE_MARGIN));
 }
@@ -277,7 +277,7 @@ QString miniButton(const char *bg)
     // 导致这些按钮在触屏上点按毫无反馈；这里连同两态一起给出。
     // 全部走 color()：运行期切主题后，新构造的按钮也直接拿当前配色。
     return QString(
-               "QPushButton,QToolButton{color:%1;background:%2;border-radius:4px;"
+               "QPushButton,QToolButton{color:%1;background:%2;border-radius:10px;"
                "min-height:%3px;padding:8px 14px;border:1px solid %4;}"
                "QPushButton:hover,QToolButton:hover{border-color:%5;}"
                "QPushButton:pressed,QToolButton:pressed{background:%2;border:2px solid %5;}")
@@ -289,7 +289,7 @@ QString mainButton(const char *bg)
     // T1：64 + 2*8 + 2*1 = 82px ≈ 9.2mm。padding 与 miniButton 同值，只有 min-height 差档，
     // 这样同一批按钮换档时横向留白一致，不会出现"高度变了宽度没变"的错位。
     return QString(
-               "QPushButton,QToolButton{color:%1;background:%2;border-radius:4px;"
+               "QPushButton,QToolButton{color:%1;background:%2;border-radius:10px;"
                "min-height:%3px;padding:8px 14px;border:1px solid %4;}"
                "QPushButton:hover,QToolButton:hover{border-color:%5;}"
                "QPushButton:pressed,QToolButton:pressed{background:%2;border:2px solid %5;}")

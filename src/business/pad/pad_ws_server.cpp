@@ -1,3 +1,6 @@
+#include "database_manager.h"
+#include <QSqlQuery>
+#include <QVariant>
 // ============================================================================
 // pad_ws_server.cpp — 见 pad_ws_server.h
 // ============================================================================
@@ -323,31 +326,67 @@ void PadWsServer::onTextMessage(const QString &text)
             if (data.value("taskId").toString() == info.taskId)
                 state["requestedTaskStatus"] = QStringLiteral("IN_PROGRESS");
         }
+        const auto requested = data.value("taskId").toString();
+        if (!requested.isEmpty() && checkoutState(requested) == 1)
+            state["requestedTaskStatus"] = "CHECKED_OUT";
         sendText(socket, envelope(QStringLiteral("session_state"), state));
         return;
     }
     if (type == QLatin1String("workflow_stage")) {
         if (data.value("source").toString() != "PAD" ||
-            !changeStage(data.value("taskId").toString(), data.value("stage").toString(), "PAD"))
+            !changeStage(data.value("taskId").toString(), data.value("stage").toString(), "PAD")) {
             sendText(socket, errorEnvelope(2001, QStringLiteral("当前任务无法切换到该阶段"), QStringLiteral("stage")));
+            // Pad 先本地切页再送请求。拒绝后仅向发起端同步已确认阶段。
+            const auto task = session.snapshot().taskId;
+            if (!task.isEmpty() && !stage_.isEmpty() && data.value("taskId").toString() == task)
+                sendText(socket, envelope(QStringLiteral("workflow_stage"), {{"taskId",task},
+                    {"stage",stage_},{"source","EDGE"},{"updatedAt",stageUpdatedAt_}}));
+        }
         return;
     }
     if (type == QLatin1String("session_login")) {
         session::ConstructionInfo info;
         QString err;
-        if (data.value("source").toString() != "PAD" || data.value("stage").toString(QStringLiteral("PRE_WORK")) != "PRE_WORK"
-                || !session::ConstructionInfo::fromJson(data.value("qr").toObject(), &info, &err)
+        const auto hint = data.value("stage");
+        const auto requestedStage = hint.isNull() || hint.isUndefined() ? QStringLiteral("PRE_WORK") : hint.toString();
+        if (data.value("source").toString() != "PAD" ||
+                (requestedStage!="PRE_WORK" && requestedStage!="MONITORING" &&
+                 requestedStage!="POST_WORK" && requestedStage!="CHECKOUT")
+                || !session::ConstructionInfo::fromJson(data.value("qr").toObject(), &info, &err, session.loginPolicy())
                 || (session.isLoggedIn() && session.snapshot().taskId != info.taskId)) {
             sendText(socket, errorEnvelope(2001, QStringLiteral("无效登录请求"), QStringLiteral("qr")));
             return;
         }
+        const int closed = checkoutState(info.taskId);
+        if (closed != 0) {
+            sendText(socket, errorEnvelope(closed > 0 ? 2003 : 3003,
+                closed > 0 ? QStringLiteral("施工计划已销点") : QStringLiteral("无法核实施工计划"), "taskId"));
+            if (closed > 0) {
+                QSqlQuery q(DatabaseManager::instance().database());
+                q.prepare("SELECT checked_out_at FROM pad_checkouts WHERE task_id=?");
+                q.addBindValue(info.taskId);
+                if (q.exec() && q.next())
+                    sendText(socket,envelope("workflow_stage", {{"taskId",info.taskId},{"stage","CHECKED_OUT"},
+                        {"source","EDGE"},{"updatedAt",q.value(0).toString()}}));
+            }
+            return;
+        }
         if (!session.isLoggedIn()) {
+            if (!rememberPlan(info)) {
+                sendText(socket,errorEnvelope(3003,QStringLiteral("施工计划保存失败"),"taskId"));
+                return;
+            }
             stage_.clear();
             session.startLogin(info);
             emit padLoggedIn();
         }
-        if (stage_.isEmpty() || stage_ == "PRE_WORK") announceLogin(QStringLiteral("PAD"));
+        if (stage_.isEmpty()) announceLogin(QStringLiteral("PAD"));
         else broadcast(envelope(QStringLiteral("session_login"), {{"source","PAD"},{"stage",stage_},{"qr",session.snapshot().raw}}));
+        // Offline login replay may carry a later Pad stage. The Pad only clears its
+        // login flag on the echo, so correct divergent navigation separately.
+        if (requestedStage != stage_)
+            sendText(socket,envelope("workflow_stage",{{"taskId",info.taskId},{"stage",stage_},
+                {"source","EDGE"},{"updatedAt",stageUpdatedAt_}}));
         return;
     }
     if (type == QLatin1String("ping")) {
@@ -398,21 +437,70 @@ bool PadWsServer::changeStage(const QString &taskId, const QString &stage, const
         return false;
     if (stage != "PRE_WORK" && stage != "MONITORING" && stage != "POST_WORK" && stage != "CHECKOUT")
         return false;
+    // CHECKOUT 是差异核对页。待处置报警由正式销点事务校验，不能阻止查看。
+    if (stage == stage_) {
+        broadcast(envelope(QStringLiteral("workflow_stage"), {{"taskId",taskId},{"stage",stage},
+            {"source",source},{"updatedAt",stageUpdatedAt_}}));
+        return true;
+    }
+    const QStringList order{"PRE_WORK","MONITORING","POST_WORK","CHECKOUT"};
+    // 工后仍可回监护处置报警。仅工前入口受 AFTER 记录锁保护。
+    const bool back = (stage_ == "CHECKOUT" && stage == "POST_WORK") ||
+                      (stage_ == "MONITORING" && stage == "PRE_WORK") ||
+                      ((stage_ == "POST_WORK" || stage_ == "CHECKOUT") && stage == "MONITORING");
+    if (countInProgress || stage_.isEmpty() || (!back && order.indexOf(stage) != order.indexOf(stage_) + 1))
+        return false;
     if (!stageAllowed || !stageAllowed(taskId, stage)) return false;
+    if (persistStage && !persistStage(taskId, stage)) return false;
     stage_ = stage;
-    stageUpdatedAt_ = QDateTime::currentDateTime().toString(Qt::ISODate);
+    stageUpdatedAt_ = QDateTime::currentDateTimeUtc().toOffsetFromUtc(8*3600).toString(Qt::ISODate);
     emit stageChanged(stage);
     broadcast(envelope(QStringLiteral("workflow_stage"), {{"taskId",taskId},{"stage",stage},
                        {"source",source},{"updatedAt",stageUpdatedAt_}}));
     return true;
 }
 
+int PadWsServer::checkoutState(const QString &taskId)
+{
+    auto db = DatabaseManager::instance().database();
+    if (taskId.isEmpty() || !db.isOpen()) return -1;
+    QSqlQuery q(db);
+    q.prepare("SELECT EXISTS(SELECT 1 FROM pad_checkouts WHERE task_id=?)");
+    q.addBindValue(taskId);
+    return q.exec() && q.next() ? q.value(0).toInt() : -1;
+}
+
+void PadWsServer::finishCheckout(const QString &taskId, const QString &at)
+{
+    auto &session = session::ConstructionSession::instance();
+    if (session.snapshot().taskId != taskId || checkoutState(taskId) != 1) return;
+    stage_ = "CHECKED_OUT";
+    stageUpdatedAt_ = at;
+    session.logout();
+    emit stageChanged(stage_);
+    broadcast(envelope("workflow_stage", {{"taskId",taskId},{"stage","CHECKED_OUT"},
+        {"source","EDGE"},{"updatedAt",at}}));
+}
+
+bool PadWsServer::rememberPlan(const session::ConstructionInfo &info)
+{
+    // Keep only the plan, never the operator or the signed QR envelope.
+    QSqlQuery q(DatabaseManager::instance().database());
+    q.prepare("INSERT OR REPLACE INTO pad_plans(task_id,plan_json,start_at,end_at) VALUES(?,?,?,?)");
+    q.addBindValue(info.taskId);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(info.raw.value("plan").toObject()).toJson(QJsonDocument::Compact)));
+    q.addBindValue(info.startsAt.toString(Qt::ISODate));
+    q.addBindValue(info.endsAt.toString(Qt::ISODate));
+    return q.exec();
+}
+
 void PadWsServer::announceLogin(const QString &source)
 {
     const auto info = session::ConstructionSession::instance().snapshot();
     if (info.isEmpty()) return;
-    stage_ = QStringLiteral("PRE_WORK");
-    stageUpdatedAt_ = QDateTime::currentDateTime().toString(Qt::ISODate);
+    stage_ = restoreStage ? restoreStage(info.taskId) : QStringLiteral("PRE_WORK");
+    stageUpdatedAt_ = QDateTime::currentDateTimeUtc().toOffsetFromUtc(8*3600).toString(Qt::ISODate);
+    emit stageChanged(stage_);
     broadcast(envelope(QStringLiteral("session_login"),
                        {{"source", source}, {"stage", stage_}, {"qr", info.raw}}));
 }

@@ -1,3 +1,4 @@
+#include "construction_session.h"
 // ============================================================================
 // test_pad_ws_server.cpp — Pad 接口 v1 的 WS 服务端线上自检（loopback，单进程）
 // ----------------------------------------------------------------------------
@@ -482,6 +483,77 @@ try {
         check(AlarmManager::instance().initDatabase(dbDir.path() + QStringLiteral("/ws_clip.db")),
               "临时报警库初始化失败");
 
+        {
+            QWebSocket *socket = connectTo(kPort);
+            Recorder recorder(socket);
+            auto &server = pad::PadWsServer::instance();
+            auto &sessionState = session::ConstructionSession::instance();
+            session::ConstructionInfo info;
+            info.taskId = "ui-test";
+            info.personId = "operator";
+            info.personName = "test";
+            sessionState.startLogin(info);
+            QStringList seen;
+            auto connection = QObject::connect(&server, &pad::PadWsServer::stageChanged,
+                socket, [&](const QString &stage) { seen << stage; });
+            const int mark = recorder.mark();
+            server.announceLogin("EDGE");
+            check(recorder.waitFor(mark + 1) == mark + 1 && seen == QStringList{"PRE_WORK"},
+                  "login initializes workflow UI");
+            server.stageAllowed = [](const QString &, const QString &) { return true; };
+            check(!server.changeStage(info.taskId, "POST_WORK", "EDGE") &&
+                  !server.changeStage(info.taskId, "CHECKOUT", "PAD"), "cannot skip monitoring");
+            server.countInProgress = true;
+            check(!server.changeStage(info.taskId, "MONITORING", "PAD"), "count in progress");
+            server.countInProgress = false;
+            check(!server.changeStage("other", "MONITORING", "EDGE") &&
+                  !server.changeStage(info.taskId, "CHECKED_OUT", "PAD"), "reject invalid transitions");
+            sendJson(socket, envelopeOf("workflow_stage", {{"taskId",info.taskId},
+                {"stage","MONITORING"},{"source","PAD"},{"updatedAt",QDateTime::currentDateTime().toString(Qt::ISODate)}}));
+            check(recorder.waitFor(mark + 2) == mark + 2 &&
+                  seen == QStringList{"PRE_WORK","MONITORING"}, "Pad updates workflow UI");
+            check(server.changeStage(info.taskId, "POST_WORK", "EDGE") &&
+                  recorder.waitFor(mark + 3) == mark + 3 &&
+                  recorder.lastOfType("workflow_stage").value("data").toObject().value("source") == "EDGE",
+                  "edge broadcasts post-work");
+            check(server.changeStage(info.taskId,"MONITORING","EDGE") &&
+                  server.changeStage(info.taskId,"PRE_WORK","PAD") &&
+                  server.changeStage(info.taskId,"MONITORING","EDGE") &&
+                  server.changeStage(info.taskId,"POST_WORK","EDGE") &&
+                  recorder.waitFor(mark + 7) == mark + 7, "return to recount before first AFTER");
+            AlarmDAO dao;
+            auto fixture = makeRecord("checkout-test");
+            fixture.taskId = info.taskId;
+            check(dao.insertAlarm(fixture) == 1, "insert pending alarm");
+            server.stageAllowed = [&](const QString &, const QString &stage) {
+                return stage != "PRE_WORK";
+            };
+            check(server.changeStage(info.taskId, "CHECKOUT", "EDGE"), "pending permits review only");
+            sendJson(socket, envelopeOf("workflow_stage", {{"taskId",info.taskId},
+                {"stage","CHECKOUT"},{"source","PAD"}}));
+            check(recorder.waitFor(mark + 9) == mark + 9, "review echo to Pad");
+            const auto review = recorder.lastOfType("workflow_stage").value("data").toObject();
+            check(review.value("stage") == "CHECKOUT" && review.value("source") == "PAD"
+                  && seen.size() == 8, "pending permits Pad review without ending session");
+            check(server.changeStage(info.taskId,"MONITORING","PAD") &&
+                  !server.changeStage(info.taskId,"PRE_WORK","EDGE") &&
+                  !server.changeStage(info.taskId,"PRE_WORK","PAD"), "return for alarms, no recount");
+            fixture.status = "rectified";
+            check(dao.insertAlarms({fixture}) == 1, "acknowledge alarm");
+            check(server.changeStage(info.taskId,"POST_WORK","EDGE") &&
+                  server.changeStage(info.taskId,"CHECKOUT","PAD"), "acknowledged alarms visible in review");
+            fixture.status = "disposed";
+            check(dao.insertAlarms({fixture}) == 1, "dispose alarm");
+            check(server.changeStage(info.taskId,"CHECKOUT","PAD") &&
+                  server.changeStage(info.taskId,"MONITORING","EDGE") &&
+                  recorder.waitFor(mark + 14) == mark + 14 && seen.last() == "MONITORING",
+                  "review after disposal and return to monitor");
+            QObject::disconnect(connection);
+            server.stageAllowed = {};
+            sessionState.logout();
+            socket->close();
+            QCoreApplication::processEvents();
+        }
         QWebSocket *socket = connectTo(kPort);
         Recorder recorder(socket);
 

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QVariant>
 #include <QTemporaryDir>
 #include <QImageReader>
@@ -146,6 +147,8 @@ padhttp::Reply upload(const padhttp::Request &req,const HttpApiContext &ctx,bool
         return invalid("计划与当前会话不符");
     if (!ctx.processCount || !ctx.countReady || !ctx.countReady(person) || ctx.mediaBaseUrl.isEmpty())
         return padhttp::replyError(503,3003,"识别或媒体服务未就绪",{});
+    if (ctx.countAllowed && !ctx.countAllowed(plan,person,phase=="AFTER"))
+        return invalid("当前阶段不允许清点、正在清点或该项已确认");
     QSqlQuery stage(db);
     stage.prepare("SELECT type,phase,local_task FROM pad_count_history LEFT JOIN pad_count_origin ON history_id=id WHERE plan=? ORDER BY updated_ms DESC,id DESC");
     stage.addBindValue(plan);
@@ -199,8 +202,44 @@ padhttp::Reply upload(const padhttp::Request &req,const HttpApiContext &ctx,bool
 }
 
 }
+bool addCountPlans(const HttpApiContext &ctx,const QString &id,QMap<QString,QJsonObject> &rows)
+{
+    auto db = countDatabase(ctx);
+    if (ctx.countDbPath.isEmpty() || (!db.isOpen() && !db.open())) return false;
+    QSqlQuery q(db);
+    q.prepare(id.isEmpty() ? "SELECT DISTINCT plan FROM pad_count_history WHERE plan<>''"
+                           : "SELECT DISTINCT plan FROM pad_count_history WHERE plan=?");
+    if (!id.isEmpty()) q.addBindValue(id);
+    if (!q.exec()) return false;
+    while (q.next()) {
+        const auto task = q.value(0).toString();
+        if (!rows.contains(task)) rows.insert(task,{{"taskId",task},{"status","IN_PROGRESS"}});
+    }
+    return !q.lastError().isValid();
+}
+
+bool archiveCounts(const HttpApiContext &ctx, const QString &task, QJsonArray *records)
+{
+    auto db = countDatabase(ctx);
+    if (ctx.countDbPath.isEmpty() || (!db.isOpen() && !db.open())) return false;
+    QSqlQuery q(db);
+    q.prepare("SELECT id,type,phase,updated_ms,photos,details,metadata FROM pad_count_history "
+              "LEFT JOIN pad_count_origin ON history_id=id WHERE plan=? ORDER BY updated_ms DESC,id DESC");
+    q.addBindValue(task);
+    if (!q.exec()) return false;
+    while (q.next()) records->append(countRecord(q,ctx,task));
+    return !q.lastError().isValid();
+}
+
 void registerCountRoutes(PadHttpServer *server,const HttpApiContext &ctx)
 {
+    server->addRoute("POST", "/api/tasks/{taskId}/checkout", [ctx](const padhttp::Request &req) {
+        QJsonObject body;
+        QString error;
+        if (!req.isJsonContent() || !req.jsonBody(&body,&error))
+            return padhttp::replyBadRequest("销点请求需要 JSON 对象",error);
+        return checkoutTask(ctx.countDbPath,req.pathParam("taskId"),body);
+    });
     server->addRoute("POST","/api/counts/person",[ctx](const padhttp::Request &req){return upload(req,ctx,true);});
     server->addRoute("POST","/api/counts/tools",[ctx](const padhttp::Request &req){return upload(req,ctx,false);});
     server->addRoute("GET","/api/counts",[ctx](const padhttp::Request &req){return history(req,ctx);});

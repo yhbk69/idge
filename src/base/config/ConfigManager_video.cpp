@@ -526,6 +526,9 @@ const QStringList &ConfigManager::builtinTaskIds()
 
 QString ConfigManager::taskDisplayName(const QString &taskId)
 {
+    if (taskId=="count_face_detect") return QStringLiteral("人员清点 · 人脸检测");
+    if (taskId=="count_face_match") return QStringLiteral("人员清点 · 人脸比对");
+    if (taskId=="count_tools") return QStringLiteral("工具清点");
     if (taskId == QLatin1String("ppe")) return QStringLiteral("安全着装");
     if (taskId == QLatin1String("smoking")) return QStringLiteral("吸烟行为");
     if (taskId == QLatin1String("fire")) return QStringLiteral("明火监测");

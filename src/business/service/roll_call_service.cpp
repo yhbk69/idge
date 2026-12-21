@@ -60,6 +60,16 @@ RollCallService::RollCallService()
 
 RollCallService::~RollCallService() = default;   // recognizer_ 析构释放两个常驻 rknn 上下文
 
+bool RollCallService::reloadModels(const std::string &det,const std::string &rec) {
+    std::lock_guard<std::mutex> guard(inferenceMutex_);
+    auto candidate=std::make_unique<InProcessFaceRecognizer>();
+    if (!candidate->init(det,rec,RKNN_NPU_CORE_AUTO)) return false;
+    candidate->setThresholds(0.6f,0.4f);
+    recognizer_.swap(candidate);
+    detection_model_path_=det;
+    return true;
+}
+
 bool RollCallService::initialize(const std::string& det_model_path,
                                  const std::string& rec_model_path,
                                  const std::string& db_path,
@@ -70,16 +80,7 @@ bool RollCallService::initialize(const std::string& det_model_path,
     // 创建存储目录（0755：属主可写、他人只读，任务文件夹将建在其下）
     mkdir(base_storage_path_.c_str(), 0755);
     
-    // 常驻加载检测+识别两个 rknn 模型（替代旧"每次调用 fork 子进程重加载"）；
-    // 核绑定 AUTO：点名为低频批量操作，交给驱动调度，不抢盘点/预览的固定核
-    if (!recognizer_->init(det_model_path, rec_model_path, RKNN_NPU_CORE_AUTO)) {
-        std::cerr << "Failed to init in-process face recognizer (det=" << det_model_path
-                  << " rec=" << rec_model_path << ")" << std::endl;
-        return false;
-    }
-    // 0.6=人脸检测置信度阈值（低于此分的检测框丢弃），0.4=NMS 去重的 IoU 阈值
-    recognizer_->setThresholds(0.6f, 0.4f);  // 可配置
-    
+    if (!reloadModels(det_model_path,rec_model_path)) return false;
     // 打开数据库（SQLite 文件不存在时由 BusinessDBManager 建表初始化）
     if (!db_->open(db_path)) {
         std::cerr << "Failed to open database" << std::endl;

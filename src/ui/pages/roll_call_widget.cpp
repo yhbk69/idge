@@ -434,9 +434,13 @@ void RollCallWidget::onCancelTask(int task_id) {
         return;
     }
     PhotoSelectionDialog photos(task_id, service_, {}, this);
-    if (photos.exec() != QDialog::Accepted) return;
-    CancellationResultDialog result(task_id, photos.getSelectedPhotos(), service_, this);
-    if (result.exec() == QDialog::Accepted) refreshTaskList();
+    while (photos.exec()==QDialog::Accepted) {
+        CancellationResultDialog result(task_id, photos.getSelectedPhotos(), service_, this);
+        const auto code=result.exec();
+        if (code==3) continue;
+        if (code==QDialog::Accepted) refreshTaskList();
+        break;
+    }
 }
 
 void RollCallWidget::onRefresh() {

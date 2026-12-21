@@ -34,6 +34,7 @@ class NativeFenceStore
 {
 public:
     /// 取某 task 下所有本机围栏（每条带全部版本，版本倒序）；无围栏返回空表
+    bool loadFence(const QString &fenceId, PadFence *out) const;
     QList<PadFence> fencesForTask(const QString &taskId) const;
 
     /// 取某 (taskId, cameraId) 的 ACTIVE 围栏；没有返回 false（调用方按需新建）

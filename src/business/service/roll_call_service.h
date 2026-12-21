@@ -90,6 +90,7 @@ public:
                    const std::string& db_path,
                    const std::string& base_storage_path);
     
+    bool reloadModels(const std::string &det,const std::string &rec);
     bool isReady() const { return ready_; }
 
     // 任务管理：任务 = 数据库行（tasks 表） + 磁盘文件夹（产物图片目录），二者同生共死

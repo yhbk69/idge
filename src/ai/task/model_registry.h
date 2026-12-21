@@ -119,7 +119,7 @@ public:
      *       不留"空壳目录 + 下次重导撞 id 已存在"的残局（审计 P3-8）。
      */
     bool importModel(const QString &srcRknnPath, const QString &srcLabelPath,
-                     const QString &id, QString &errorMsg);
+                     const QString &id, QString &errorMsg, QString *registeredId = nullptr);
 
     /// id 被多少个通道的模型列表引用（删除守卫 + 表格"被引用数"列）
     int referenceCount(const QString &id) const;

@@ -31,6 +31,7 @@ namespace pad {
 /// 一次装配的全部外部条件。空串的含义见各字段注释，**不要**在路由里再兜一层默认值。
 struct HttpApiContext {
     QString countDbPath;
+    std::function<bool(const QString &,bool,bool)> countAllowed;
     std::function<bool(bool person)> countReady;
     std::function<bool(const QJsonObject &,const QStringList &,int)> processCount;
     QString deviceId;                 ///< §7.1 的 device_id。空 = 路由不申报该字段（装配处应已回落 defaultDeviceId()）
@@ -86,6 +87,10 @@ ChannelIdentity channelIdentity(int channel, bool exposeCredentials);
 bool channelUp(const HttpApiContext &ctx, int channel);
 
 /// 各章节自己的注册函数（拆开的目的是让自测能只装一节，见各 .cpp 文件头）
+padhttp::Reply checkoutTask(const QString &countDbPath, const QString &taskId, const QJsonObject &body);
+void registerTaskRoutes(PadHttpServer *server, const HttpApiContext &ctx);
+bool addCountPlans(const HttpApiContext &ctx,const QString &id,QMap<QString,QJsonObject> &rows);
+bool archiveCounts(const HttpApiContext &ctx, const QString &task, QJsonArray *records);
 void registerCountRoutes(PadHttpServer *server, const HttpApiContext &ctx);
 void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx);    ///< §4
 void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx);    ///< §5

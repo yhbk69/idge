@@ -88,9 +88,9 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
                                                      QWidget* parent)
     : QDialog(parent), taskId_(id), paths_(paths), service_(std::move(service)) {
     qRegisterMetaType<CancellationProcessResult>("CancellationProcessResult");
-    setWindowTitle(QStringLiteral("\u6ce8\u9500\u8bc6\u522b\u7ed3\u679c"));
-    resize(1400, 900);
-    setMinimumSize(1000, 700);
+    setWindowTitle(QStringLiteral("工后人员清点"));
+    setProperty("countScreen",true);
+
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 24, 24, 24);
@@ -103,9 +103,11 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
                                .arg(theme::FS_CARD));
     header->addWidget(status_);
     header->addSpacing(20);
-    header->addWidget(new QLabel(QStringLiteral("\u6ce8\u9500\u4eba\u6570:"), this));
+    header->addWidget(new QLabel(QStringLiteral("匹配人数"), this));
     count_ = new QSpinBox(this);
     count_->setRange(0, 10000);
+    count_->setReadOnly(true);
+    count_->setButtonSymbols(QAbstractSpinBox::NoButtons);
     count_->setMinimumHeight(40);
     count_->setEnabled(false);
     header->addWidget(count_);
@@ -119,7 +121,7 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
 
     table_ = new QTableWidget(this);
     table_->setColumnCount(4);
-    table_->setHorizontalHeaderLabels({QStringLiteral("\u767b\u8bb0\u4eba\u8138"), QStringLiteral("\u6ce8\u9500\u4eba\u8138"),
+    table_->setHorizontalHeaderLabels({QStringLiteral("工前人脸"), QStringLiteral("工后人脸"),
                                        QStringLiteral("\u8bf4\u660e"), QStringLiteral("\u76f8\u4f3c\u5ea6")});
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -139,11 +141,13 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
     confirm_btn_ = new QPushButton(QStringLiteral("\u786e\u8ba4"), this);
     previous_btn_->setEnabled(false);
     confirm_btn_->setEnabled(false);
-    buttons->addWidget(previous_btn_);
+    previous_btn_->setText(tr("‹  返回"));
+    previous_btn_->setStyleSheet(theme::miniButton(theme::FIELD));
+    header->insertWidget(0,previous_btn_);
     buttons->addStretch();
-    // 口径：确认在左、取消在右（手搭的 QHBoxLayout 按 addWidget 先后排位）
-    buttons->addWidget(confirm_btn_);
     buttons->addWidget(cancel_btn_);
+    confirm_btn_->setStyleSheet(theme::miniButton(theme::ACCENT));
+    buttons->addWidget(confirm_btn_);
     layout->addLayout(buttons);
     connect(previous_btn_, &QPushButton::clicked, this, &CancellationResultDialog::previous);
     connect(cancel_btn_, &QPushButton::clicked, this, &QDialog::reject);
@@ -214,8 +218,8 @@ void CancellationResultDialog::recognize() {
         table_->setCellWidget(row, 0, imageCell(match.registration_image, table_));
         table_->setCellWidget(row, 1, imageCell(match.cancellation_image, table_));
         table_->setItem(row, 2, new QTableWidgetItem(
-            match.status == 1 ? QStringLiteral("\u6ce8\u9500\u5339\u914d") :
-            match.status == 2 ? QStringLiteral("\u672a\u767b\u8bb0") : QStringLiteral("\u672a\u6ce8\u9500")));
+            match.status == 1 ? QStringLiteral("已匹配") :
+            match.status == 2 ? QStringLiteral("新增人员") : QStringLiteral("未匹配")));
         table_->setItem(row, 3, new QTableWidgetItem(
             match.status == 1 ? QString::number(match.similarity, 'f', 4) : QStringLiteral("-")));
         table_->setRowHeight(row, 210);
@@ -224,31 +228,17 @@ void CancellationResultDialog::recognize() {
     count_->setValue(matched);
 }
 
-// "上一步"在同一实例内重新选照并再次启动匹配：
-// ⚠ startRecognition() 会 new 第二条 QThread(this) 覆盖旧指针——旧线程此时
-// 已 finished，仅作为本对话框的子对象滞留到析构，不删除也不悬挂，属已知取舍。
-// 重置逻辑：清空表格、禁用结果区、恢复忙碌条后重跑匹配。
 void CancellationResultDialog::previous() {
-    PhotoSelectionDialog selection(taskId_, service_, {}, this);
-    if (selection.exec() == QDialog::Accepted) {
-        paths_ = selection.getSelectedPhotos();
-        table_->setRowCount(0);
-        table_->setEnabled(false);
-        previous_btn_->setEnabled(false);
-        confirm_btn_->setEnabled(false);
-        loading_->setVisible(true);
-        status_->setText(QStringLiteral("\u6b63\u5728\u8bc6\u522b\u4e2d..."));
-        startRecognition();
-    }
+    done(3);
 }
 
-// 确认注销：以用户可微调的 count_ 为准更新任务注销人数，并落库全部匹配记录；
+// 确认注销：按识别到的匹配人数更新任务，并落库全部匹配记录；
 // 服务层失败（DB/文件异常）时弹错并保持对话框，不静默丢数据
 void CancellationResultDialog::confirm() {
-    if (service_ && service_->confirmCancellation(taskId_, count_->value(), result_))
+    if (service_ && service_->confirmCancellation(taskId_, count_->value(), result_, true))
         accept();
     else
-        QMessageBox::critical(this, QStringLiteral("\u9519\u8bef"), QStringLiteral("\u6ce8\u9500\u786e\u8ba4\u5931\u8d25"));
+        QMessageBox::critical(this, QStringLiteral("\u9519\u8bef"), QStringLiteral("工后清点保存失败"));
 }
 
 // CancellationWorker 的 Q_OBJECT 元对象代码必须由尾部 moc include 提供，

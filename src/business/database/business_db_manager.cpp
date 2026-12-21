@@ -206,6 +206,7 @@ bool BusinessDBManager::createTables() {
     // application, so joining live detail rows during Pad synchronization loses history.
     const char *historySchema = R"SQL(
         SAVEPOINT count_schema;
+        CREATE TABLE IF NOT EXISTS plan_workflow(plan TEXT PRIMARY KEY, stage TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pad_count_history(
             id INTEGER PRIMARY KEY, plan TEXT NOT NULL, type TEXT NOT NULL,
             phase TEXT NOT NULL, updated_ms INTEGER NOT NULL, photos TEXT NOT NULL,
@@ -1159,25 +1160,79 @@ bool BusinessDBManager::deleteEquipmentDataByTask(int task_id) {
     return success;
 }
 
+int BusinessDBManager::countTask(const std::string &plan, bool person, bool after)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!initialized_ || plan.empty()) return -1;
+    sqlite3_stmt *stmt = nullptr;
+    // 工前复点保留旧快照，只有新结果确认入库才替换有效基准。
+    if (!after) return allowsStage(plan, "PRE_WORK") ? 0 : -1;
+    const char *sql = R"(SELECT h.phase,o.local_task FROM pad_count_history h
+        LEFT JOIN pad_count_origin o ON o.history_id=h.id
+        WHERE h.plan=? AND h.type=? AND h.phase='BEFORE' ORDER BY h.updated_ms DESC,h.id DESC LIMIT 1)";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return -1;
+    sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, person ? "PERSON" : "TOOL", -1, SQLITE_STATIC);
+    const int rc = sqlite3_step(stmt);
+    int task = -1;
+    if (rc == SQLITE_ROW && sqlite3_column_int(stmt,1) > 0 &&
+        std::string(reinterpret_cast<const char *>(sqlite3_column_text(stmt,0))) == "BEFORE")
+        task = sqlite3_column_int(stmt,1);
+    sqlite3_finalize(stmt);
+    return task;
+}
+
 bool BusinessDBManager::allowsStage(const std::string &plan, const std::string &stage)
 {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!initialized_ || plan.empty()) return false;
     sqlite3_stmt *stmt = nullptr;
     const char *sql = R"(SELECT
-        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND type='PERSON' AND phase='BEFORE'),
-        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND type='TOOL' AND phase='BEFORE'),
-        EXISTS(SELECT 1 FROM pad_count_history WHERE plan=?1 AND phase='AFTER')
-    )";
+        COUNT(DISTINCT CASE WHEN phase='BEFORE' THEN type END),
+        COUNT(DISTINCT CASE WHEN phase='AFTER' THEN type END)
+        FROM pad_count_history WHERE plan=? AND type IN ('PERSON','TOOL'))";
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
     bool allowed = false;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        allowed = stage == "PRE_WORK" ? !sqlite3_column_int(stmt, 2)
-            : sqlite3_column_int(stmt, 0) && sqlite3_column_int(stmt, 1);
+        const int after = sqlite3_column_int(stmt,1);
+        const bool before = sqlite3_column_int(stmt,0) == 2;
+        allowed = stage == "PRE_WORK" ? after == 0 :
+                  before && (stage == "MONITORING" ||
+                             stage == "POST_WORK" || (stage == "CHECKOUT" && after == 2));
     }
     sqlite3_finalize(stmt);
     return allowed;
+}
+
+std::string BusinessDBManager::workflowStage(const std::string &plan)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    sqlite3_stmt *stmt = nullptr;
+    std::string saved;
+    if (initialized_ && sqlite3_prepare_v2(db_, "SELECT stage FROM plan_workflow WHERE plan=?", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            saved = reinterpret_cast<const char *>(sqlite3_column_text(stmt,0));
+        sqlite3_finalize(stmt);
+    }
+    if (!saved.empty() && allowsStage(plan,saved)) return saved;
+    // 旧版未存阶段，已有工后记录的任务不能再改工前基准。
+    return !allowsStage(plan,"PRE_WORK") && allowsStage(plan,"POST_WORK") ? "POST_WORK" : "PRE_WORK";
+}
+
+bool BusinessDBManager::saveWorkflowStage(const std::string &plan, const std::string &stage)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!allowsStage(plan,stage)) return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "INSERT OR REPLACE INTO plan_workflow(plan,stage) VALUES(?,?)", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, stage.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 bool BusinessDBManager::savePadCount(const std::string &metadata, const std::function<bool()> &save)

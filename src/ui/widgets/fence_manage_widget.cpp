@@ -7,6 +7,7 @@
 // ============================================================================
 
 #include "fence_manage_widget.h"
+#include <QScrollArea>
 
 #include "fence_canvas.h"
 #include "construction_session.h"      // 当前施工会话：taskId / plan / owner 快照
@@ -108,13 +109,13 @@ QString versionStatusHint(const PadFenceVersion &version)
 {
     switch (version.status) {
     case PadVersionStatus::Draft:
-        return QStringLiteral("编辑草稿 v%1：画布改动点「保存草稿」落库，满意后「应用」")
+        return QStringLiteral("草稿 v%1")
             .arg(version.version);
     case PadVersionStatus::Active:
-        return QStringLiteral("生效版本 v%1 只读：要改动请「另存为新方案」")
+        return QStringLiteral("生效中 v%1")
             .arg(version.version);
     case PadVersionStatus::Disabled:
-        return QStringLiteral("已停用版本 v%1 只读：可「另存为新方案」再编辑")
+        return QStringLiteral("已停用 v%1")
             .arg(version.version);
     }
     return QString();
@@ -150,6 +151,17 @@ void FenceManageWidget::setFrameGrabber(std::function<QImage(int channel)> grabb
     frameGrabber_ = std::move(grabber);
 }
 
+void FenceManageWidget::openFromMonitor(int channel)
+{
+    // 仍在编辑时只刷新底图；主动放弃修改后重新加载已保存的版本。
+    if (channel >= 0 && channel < channelCombo_->count() && channel != currentChannelIndex())
+        channelCombo_->setCurrentIndex(channel);
+    else if (dirty_)
+        grabFrameToCanvas();
+    else
+        loadFenceForChannel();
+}
+
 void FenceManageWidget::refresh()
 {
     loadFenceForChannel();
@@ -177,12 +189,12 @@ void FenceManageWidget::buildUi()
     row1->addSpacing(12);
     row1->addWidget(new QLabel(QStringLiteral("围栏名称")));
     nameEdit_ = new QLineEdit;
-    nameEdit_->setMinimumWidth(320);   // 名称要显示全（原 220 上限会截断长名）
-    row1->addWidget(nameEdit_);
+    nameEdit_->setMinimumWidth(120);
+    row1->addWidget(nameEdit_,1);
     row1->addSpacing(12);
     stateLabel_ = new QLabel;
     row1->addWidget(stateLabel_);
-    row1->addStretch(1);
+    row1->addSpacing(6);
     btnRefresh_ = new QPushButton(QStringLiteral("刷新"));
     btnNew_ = new QPushButton(QStringLiteral("新建围栏"));
     btnSave_ = new QPushButton(QStringLiteral("保存草稿"));
@@ -202,7 +214,7 @@ void FenceManageWidget::buildUi()
     auto *editorLay = new QVBoxLayout(editorBox);
 
     auto *toolLay = new QHBoxLayout;
-    toolLay->addWidget(new QLabel(QStringLiteral("工具")));
+
     modeGroup_ = new QButtonGroup(this);
     modeGroup_->setExclusive(true);
     const QStringList modeTexts = {QStringLiteral("编辑"), QStringLiteral("画矩形"),
@@ -216,7 +228,7 @@ void FenceManageWidget::buildUi()
     modeGroup_->button(1)->setChecked(true);
 
     toolLay->addSpacing(16);
-    toolLay->addWidget(new QLabel(QStringLiteral("规则")));
+
     ruleGroup_ = new QButtonGroup(this);
     ruleGroup_->setExclusive(true);
     auto *btnIntrusion = new QPushButton(QStringLiteral("闯入"));
@@ -272,7 +284,7 @@ void FenceManageWidget::buildUi()
     versionLay->addWidget(framePreview_, 0, Qt::AlignHCenter);
     rightLay->addWidget(versionBox);
 
-    auto *regionBox = new QGroupBox(QStringLiteral("区域列表（顺序即编号）"));
+    auto *regionBox = new QGroupBox(QStringLiteral("区域列表"));
     auto *regionLay = new QVBoxLayout(regionBox);
     regionList_ = new QListWidget;
     regionLay->addWidget(regionList_, 1);
@@ -283,7 +295,12 @@ void FenceManageWidget::buildUi()
     moveLay->addWidget(btnMoveDown_);
     regionLay->addLayout(moveLay);
     rightLay->addWidget(regionBox, 1);
-    mainLay->addWidget(rightPanel);
+    auto *tools=new QScrollArea;
+    tools->setWidgetResizable(true);
+    tools->setFrameShape(QFrame::NoFrame);
+    tools->setFixedWidth(324);
+    tools->setWidget(rightPanel);
+    mainLay->addWidget(tools);
     root->addLayout(mainLay, 1);
 
     btnFinishDraw_ = new QPushButton(QStringLiteral("完成绘制"));
@@ -296,8 +313,10 @@ void FenceManageWidget::buildUi()
         list->setStyleSheet(QStringLiteral("QListWidget::item { min-height: 72px; }"));
         list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     }
-    for (auto *btn : findChildren<QPushButton *>())
-        btn->setMinimumHeight(theme::TOUCH_MAIN_H);
+    for (auto *btn : findChildren<QPushButton *>()) {
+        btn->setMinimumHeight(52);
+        btn->setStyleSheet("QPushButton{font-size:20px;padding:5px 8px;min-height:38px;}");
+    }
 
     // ---- 信号连接 ----
     connect(channelCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -402,7 +421,7 @@ void FenceManageWidget::loadFenceForChannel()
     if (currentFence_.fenceId.isEmpty()) {
         clearEditor();
         applyEditorState();
-        setStatus(QStringLiteral("该摄像头还没有围栏，点「新建围栏」开始"));
+        setStatus(QStringLiteral("暂无围栏"));
         return;
     }
 
@@ -461,7 +480,7 @@ void FenceManageWidget::applyEditorState()
     btnNew_->setEnabled(logged && !hasFence);
     btnSave_->setEnabled(editable);
     btnApply_->setEnabled(editable);
-    btnApply_->setStyleSheet(theme::mainButton(editable ? theme::ACCENT : theme::FIELD));
+    btnApply_->setStyleSheet(theme::miniButton(editable ? theme::ACCENT : theme::FIELD)+"QPushButton{font-size:20px;padding:5px 8px;}");
     btnFinishDraw_->setEnabled(editable);
     btnDelete_->setEnabled(editable);
     // 另存为新方案：只对非草稿版本开放（ACTIVE/DISABLED）——这正是用户定的
@@ -667,6 +686,15 @@ void FenceManageWidget::onChannelChanged(int)
     loadFenceForChannel();
 }
 
+bool FenceManageWidget::canLeave()
+{
+    if (!dirty_) return true;
+    if (QtHelper::askConfirm(this,tr("未保存的围栏"),tr("放弃本次修改并返回？"))!=QMessageBox::Ok)
+        return false;
+    dirty_=false; // Reopen from persisted version even on the same camera.
+    return true;
+}
+
 void FenceManageWidget::onRefresh()
 {
     // HTTP 下发的围栏写在同两份表里，重读库即同步。未保存改动先问一句，
@@ -679,7 +707,7 @@ void FenceManageWidget::onRefresh()
             return;
     }
     loadFenceForChannel();
-    setStatus(QStringLiteral("已刷新，同步本机最新围栏版本"));
+    setStatus(QStringLiteral("已刷新"));
 }
 
 void FenceManageWidget::onCanvasRegionsEdited()
@@ -820,13 +848,13 @@ void FenceManageWidget::doSaveDraft(const QString &fenceId, int sourceVersion,
     QString action;
     switch (outcome) {
     case PadFenceStore::DraftOutcome::Created:
-        action = QStringLiteral("已创建草稿围栏 v%1，在画布上绘制区域").arg(versionOut);
+        action = QStringLiteral("新草稿 v%1").arg(versionOut);
         break;
     case PadFenceStore::DraftOutcome::Edited:
-        action = QStringLiteral("草稿已保存（版本号 v%1 不变）").arg(versionOut);
+        action = QStringLiteral("已保存 v%1").arg(versionOut);
         break;
     case PadFenceStore::DraftOutcome::Copied:
-        action = QStringLiteral("已另存为新草稿 v%1，可继续编辑").arg(versionOut);
+        action = QStringLiteral("新草稿 v%1").arg(versionOut);
         break;
     default:
         break;
@@ -840,15 +868,15 @@ void FenceManageWidget::doSaveDraft(const QString &fenceId, int sourceVersion,
 
 void FenceManageWidget::onApply()
 {
+    const auto id = currentFence_.fenceId;
+    const int revision = editingVersion_;
+    if (dirty_) {
+        onSaveDraft();
+        if (dirty_ || currentFence_.fenceId != id || editingVersion_ != revision) return;
+    }
     PadFenceVersion version;
     if (!currentFence_.findVersion(editingVersion_, &version)
-        || version.status != PadVersionStatus::Draft) {
-        return;
-    }
-    if (dirty_) {
-        setStatus(QStringLiteral("画布有未保存的改动，先保存草稿再应用"), true);
-        return;
-    }
+        || version.status != PadVersionStatus::Draft) return;
 
     // 先渲染合成画面：画不出 PNG 就不下发（对应 HTTP 的 503/3003）。
     // 底图取本通道当前帧——生效画面要带下发时刻的真实场景（2026-11-17 用户裁定）；
@@ -897,10 +925,10 @@ void FenceManageWidget::onApply()
     // 让这一版立刻参与检测（检测读的是 FenceManager 的内存快照）。
     geofence::FenceManager::instance().refreshFromStores();
     loadFenceForChannel();
-    setStatus(QStringLiteral("已应用 v%1，原生效版本已停用%2")
+    setStatus(QStringLiteral("已应用 v%1%2")
                   .arg(editingVersion_)
                   .arg(background.isNull()
-                           ? QStringLiteral("（未取到实时帧，生效画面为网格底）")
+                           ? QStringLiteral(" · 暂无实时画面")
                            : QString()));
 }
 
@@ -956,7 +984,7 @@ void FenceManageWidget::onDisable()
     }
     geofence::FenceManager::instance().refreshFromStores();
     loadFenceForChannel();
-    setStatus(QStringLiteral("已停用 v%1（终态，只能另存为新方案再改）").arg(editingVersion_));
+    setStatus(QStringLiteral("已停用 v%1").arg(editingVersion_));
 }
 
 // ============================================================================

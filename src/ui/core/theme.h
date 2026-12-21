@@ -39,7 +39,8 @@ const char *color(const char *darkColor);  ///< 把一个 dark 令牌映射成�
  * @brief 实心色块（彩底按钮/徽标）上该用哪个前景令牌。
  *
  * 判据只看 **dark 档底色的相对亮度**（阈值 0.18）：彩底（DANGER/SUCCESS/ACCENT/
- * BTN_SECONDARY/WARNING）亮度高 → 返回 ONSOLID；中性面（HOVER/FIELD/PANEL/BG）→ 返回 TEXT。
+ * WARNING）亮度高 → 返回 ONSOLID；中性面（HOVER/FIELD/PANEL/BG）与深底（BTN_SECONDARY，
+ * 2026-12-18 起为 primaryContainer 深海军蓝）→ 返回 TEXT。
  * 用 dark 值判而不是用当前主题值判，是为了让这个决定**与主题无关**：
  * 返回的是令牌本身而非实色，切换主题时 normalizeStyleSheet 才会把它重渲染成新主题的
  * 正确前景；若在这里直接吐实色，切完主题文字就会停在旧主题的取色上。
@@ -52,30 +53,31 @@ QString normalizeStyleSheet(const QString &style);
 QString adaptStyleSheet(const QString &qss);   ///< 语义别名，给全局 blacksoft.css 用
 
 // ========== 色板（与 blacksoft.css 主题注释一致；dark 主题值） ==========
-// 2026-11-27 强光可读批次：底色压暗、文字提白、边框与选中态提亮。
-// 目标是在工地直射光下仍能分清「背景 / 面板 / 选中行 / 危险」四层信息，
-// 而不是只靠低饱和深灰的细微明度差。所有改动必须同步 blacksoft.css 与主题注释。
-constexpr const char *BG            = "#0B1220";  ///< 页面背景（深海军蓝，强光下反光更少）
-constexpr const char *PANEL         = "#162336";  ///< 面板/卡片底
-constexpr const char *FIELD         = "#111C2E";  ///< 输入控件底
-constexpr const char *BORDER        = "#7E97B2";  ///< 边框/悬停底（亮边框，戴手套也看得清控件边界）
-constexpr const char *ALT           = "#1C2B42";  ///< 交替行底
-constexpr const char *HOVER         = "#2B4360";  ///< 悬停底
-constexpr const char *ACCENT        = "#3FE0FF";  ///< 强调色（选中/高亮/进度）
-constexpr const char *TEXT          = "#FFFFFF";  ///< 主文字（纯白，强光下可读性优先）
-constexpr const char *TEXT_MUTED    = "#D4DEEA";  ///< 次要文字/提示（仍保持高亮度）
-constexpr const char *DANGER        = "#FF5C6C";  ///< 危险/报警
-constexpr const char *SUCCESS       = "#5FE39A";  ///< 成功/正常
-constexpr const char *WARNING       = "#FFC24A";  ///< 警告
-constexpr const char *INFO          = "#59B8FF";  ///< 已办结（报警「已处置」）：区别于 SUCCESS 的"已确认＝看过"
-constexpr const char *BTN_SECONDARY = "#4E9BFF";  ///< 次级按钮底
+// 2026-12-18 Pad app-main 对齐批次：暗色档整体切换到 app-main values-night 的 MD3 灰蓝体系
+// （bg #0B0E12 / surface 梯度 / primary #9FC6FF），亮色档同步 outline 柔边框（#94A3B8）
+// 与 state_warn（#9A4A00）。用户裁决：边框对比度跟随 app-main，不再保留 11-27 强光提亮档。
+// 所有改动必须同步 theme.cpp kColors 表与 blacksoft.css（hex 映射即 token 本身）。
+constexpr const char *BG            = "#0B0E12";  ///< 页面背景（MD3 night surface 底）
+constexpr const char *PANEL         = "#1A2028";  ///< 面板/卡片底（surfaceContainer）
+constexpr const char *FIELD         = "#151A21";  ///< 输入控件底（surfaceLow）
+constexpr const char *BORDER        = "#6F7A89";  ///< 边框（outline，亮档对应柔灰蓝 #94A3B8）
+constexpr const char *ALT           = "#222932";  ///< 交替行底（surfaceHigh）
+constexpr const char *HOVER         = "#2B333E";  ///< 悬停底（surfaceHighest；亮档=primaryContainer #DBEAFE）
+constexpr const char *ACCENT        = "#9FC6FF";  ///< 强调色（primary；亮档 #155EEF）
+constexpr const char *TEXT          = "#F2F5F9";  ///< 主文字（onSurface）
+constexpr const char *TEXT_MUTED    = "#96A1B1";  ///< 次要文字/提示（onSurfaceMuted）
+constexpr const char *DANGER        = "#FF6B6B";  ///< 危险/报警（state_danger）
+constexpr const char *SUCCESS       = "#63D6A6";  ///< 成功/正常（state_ok）
+constexpr const char *WARNING       = "#FFB86B";  ///< 警告（state_warn）
+constexpr const char *INFO          = "#7DB2FF";  ///< 已办结（报警「已处置」）：区别于 SUCCESS 的"已确认＝看过"
+constexpr const char *BTN_SECONDARY = "#0B3B70";  ///< 次级按钮底（primaryContainer 暗档实底，前景走 TEXT）
 
 // ========== 交互态（hover/pressed，来自点名/盘点批次并全站收敛） ==========
-constexpr const char *BTN_SECONDARY_HOVER = "#7CC0FF";  ///< 次级按钮悬停
-constexpr const char *SKY                 = "#22D3EE";  ///< 亮蓝按钮悬停
-constexpr const char *SKY_PRESSED         = "#0891B2";  ///< 亮蓝按钮按下
-constexpr const char *DANGER_PRESSED      = "#E11D48";  ///< 危险按钮按下
-constexpr const char *SUCCESS_HOVER       = "#8BFFC4";  ///< 成功按钮悬停（亮）
+constexpr const char *BTN_SECONDARY_HOVER = "#1E5FA8";  ///< 次级按钮悬停
+constexpr const char *SKY                 = "#BFD9FF";  ///< 亮蓝按钮悬停
+constexpr const char *SKY_PRESSED         = "#7FA8E8";  ///< 亮蓝按钮按下
+constexpr const char *DANGER_PRESSED      = "#C42B34";  ///< 危险按钮按下
+constexpr const char *SUCCESS_HOVER       = "#8FE0BC";  ///< 成功按钮悬停（亮）
 
 // ========== 字阶（px，ARM 上 QtHelper 不再强制放大） ==========
 // 2026-11-26 全局可读性批次：基础正文 20→24，其余字阶同档上调；
@@ -91,7 +93,7 @@ constexpr int FS_KPI   = 40;  ///< KPI 大数字
 // ========== 彩底前景（实心色块上的文字） ==========
 // 不是某一套主题的实色，而是"压在彩底上的前景"这一角色：暗色档给深墨（亮彩底配深字），
 // 亮色档给近白（深彩底配白字）。取值刻意不与色板里任何一档重码，否则 token 化会歧义。
-constexpr const char *ONSOLID = "#0D1B2A";  ///< 彩底前景（dark 档 #0D1B2A / light 档 #FBFDFF）
+constexpr const char *ONSOLID = "#00315F";  ///< 彩底前景（dark 档 #00315F / light 档 #FBFDFF）
 
 // ========== 触屏命中区档（2026-10-29 触屏批次） ==========
 // 目标硬件实测：DSI-1 1920x1200、goodix-ts 十寸面板、≈226PPI（1mm ≈ 8.9 逻辑 px），
@@ -127,7 +129,7 @@ constexpr int GROUPBOX_TITLE_MARGIN = 56;
 
 /**
  * @brief 文字样式：颜色 + 字号（可选加粗）
- * 形如 "color:#D4DEEA;font-size:21px;font-weight:bold;"
+ * 形如 "color:#96A1B1;font-size:21px;font-weight:bold;"
  */
 QString text(const char *color, int px, bool bold = false);
 

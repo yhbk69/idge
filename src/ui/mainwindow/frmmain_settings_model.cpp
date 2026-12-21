@@ -219,8 +219,14 @@ void frmMain::refreshTaskConfigTable()
     reg.rescan();
     const QStringList libIds = reg.ids();
 
+    taskConfigTable_->clearSpans();
     taskConfigTable_->setRowCount(0);
-    for (const QString &task : ConfigManager::builtinTaskIds()) {
+    QStringList tasks=ConfigManager::builtinTaskIds();
+    tasks<<"count_face_detect"<<"count_face_match"<<"count_tools";
+    taskConfigTable_->setFixedHeight(kTableHeaderH+tasks.size()*theme::TOUCH_TABLE_ROW+4);
+    for (const QString &task : tasks) {
+        const bool count=task.startsWith("count_");
+        const bool face=task.startsWith("count_face_");
         const int r = taskConfigTable_->rowCount();
         taskConfigTable_->insertRow(r);
         const QString modelId = cfg.taskModel(task);
@@ -234,10 +240,15 @@ void frmMain::refreshTaskConfigTable()
         QComboBox *modelCombo = new QComboBox;
         modelCombo->setStyleSheet(touchComboQss());
         theme::makeComboTouch(modelCombo);
-        for (const QString &id : libIds)
-            modelCombo->addItem(QStringLiteral("%1 · %2").arg(reg.displayName(id), id), id);
+        for (const QString &id:libIds) {
+            const bool labelled=!reg.meta(id).classes.isEmpty();
+            // Face exports have no detector class list. YOLO models require labels.
+            if (id!=modelId && (face ? labelled : !labelled)) continue;
+            const auto name=reg.displayName(id);
+            modelCombo->addItem(name.isEmpty() || name==id?id:name+" · "+id,id);
+        }
         if (!libIds.contains(modelId))
-            modelCombo->addItem(QStringLiteral("%1 不在库中").arg(modelId), modelId);
+            modelCombo->addItem(modelId.isEmpty()?tr("未绑定"):modelId+tr("（缺失）"),modelId);
         modelCombo->setCurrentIndex(modelCombo->findData(modelId));
         connect(modelCombo, QOverload<int>::of(&QComboBox::activated), this,
                 [this, task, modelCombo](int) {
@@ -245,6 +256,17 @@ void frmMain::refreshTaskConfigTable()
                     ConfigManager &c = ConfigManager::instance();
                     if (c.taskModel(task) == next)
                         return;
+                    if (task.startsWith("count_")) {
+                        if (!applyCountBinding(task,next)) {
+                            modelCombo->setCurrentIndex(modelCombo->findData(c.taskModel(task)));
+                            QMessageBox::warning(this,tr("清点模型"),tr("模型加载失败或正在清点"));
+                            return;
+                        }
+                        c.setTaskModel(task,next);
+                        c.save();
+                        refreshModelLibraryTable();
+                        return;
+                    }
                     c.setTaskModel(task, next);
                     c.save();
                     log("system", QStringLiteral("任务 %1 模型: %2")
@@ -257,6 +279,10 @@ void frmMain::refreshTaskConfigTable()
                 });
         taskConfigTable_->setCellWidget(r, 1, modelCombo);
 
+        if (count) {
+            taskConfigTable_->setSpan(r,1,1,3);
+            continue;
+        }
         // --- 列 2：报警类别（检测任务可配，看护任务显示"—"） ---
         if (ConfigManager::taskHasAlarmClass(task)) {
             QPushButton *clsBtn = new QPushButton;
@@ -508,7 +534,7 @@ void frmMain::initModelLibraryUi()
     modelLibTable_ = new QTableWidget(0, 7);
     modelLibTable_->setHorizontalHeaderLabels(
         {QStringLiteral("模型标识"), QStringLiteral("名称"), QStringLiteral("任务"),
-         QStringLiteral("类别数"), QStringLiteral("输入"), QStringLiteral("使用视频流"),
+         QStringLiteral("类别数"), QStringLiteral("输入"), QStringLiteral("关联功能 / 视频流"),
          QStringLiteral("版本/历史")});
     modelLibTable_->verticalHeader()->setVisible(false);
     modelLibTable_->verticalHeader()->setDefaultSectionSize(theme::TOUCH_TABLE_ROW);
@@ -563,13 +589,16 @@ void frmMain::refreshModelLibraryTable()
         const ModelMeta m = reg.meta(id);
         modelLibTable_->insertRow(row);
         const QStringList streamIds = stream_model::streamIds(cfg, id);
+        auto usage=stream_model::joinLabels(cfg,streamIds);
+        for (const auto &task:{"count_face_detect","count_face_match","count_tools"})
+            if (cfg.taskModel(task)==id) usage=ConfigManager::taskDisplayName(task)+(streamIds.isEmpty()?QString():" · "+usage);
         const QStringList cols = {
             m.id,
             m.displayName,
             modelTaskDisplayLabel(m.task),
             QString::number(m.numClasses),
             QString("%1x%2").arg(m.inputWidth).arg(m.inputHeight),
-            stream_model::joinLabels(cfg, streamIds),
+            usage,
             // 版本号 + 已归档的历史条数。括号里是 0 表示这份权重是"第一代"，
             // 还没被更新过；不是 0 就能点「版本/回滚」挑回去。
             QStringLiteral("%1 · 历史 %2").arg(m.version.isEmpty() ? QStringLiteral("—")
@@ -788,7 +817,12 @@ void frmMain::updateSelectedModel()
         applyChannelConfigNow(ch);
     refreshModelLibraryTable();
     refreshTaskConfigTable();
-    reloadEquipmentService();
+    for (const QString &task:QStringList{"count_face_detect","count_face_match","count_tools"}) {
+        if (ConfigManager::instance().taskModel(task)==id && !applyCountBinding(task,id)) {
+            QMessageBox::warning(this,tr("清点模型"),tr("库版本已更改，%1 加载失败").arg(ConfigManager::taskDisplayName(task)));
+            return;
+        }
+    }
     QMessageBox::information(this, "更新模型",
                              err.isEmpty()
                                  ? QStringLiteral("已更新 [%1]，引用通道 %2 路已重开").arg(id)
@@ -852,7 +886,12 @@ void frmMain::rollbackSelectedModel()
         applyChannelConfigNow(ch);
     refreshModelLibraryTable();
     refreshTaskConfigTable();
-    reloadEquipmentService();
+    for (const QString &task:QStringList{"count_face_detect","count_face_match","count_tools"}) {
+        if (ConfigManager::instance().taskModel(task)==id && !applyCountBinding(task,id)) {
+            QMessageBox::warning(this,tr("清点模型"),tr("库版本已更改，%1 加载失败").arg(ConfigManager::taskDisplayName(task)));
+            return;
+        }
+    }
     QMessageBox::information(this, "版本回滚",
                              QStringLiteral("已把 [%1] 回滚到 %2，引用通道 %3 路已重开")
                                  .arg(id, version)

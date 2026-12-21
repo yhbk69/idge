@@ -1,3 +1,4 @@
+#include "pad_ws_server.h"
 /**
  * @file login_widget.cpp
  * @brief 扫码登录页实现（主界面放行前的门；头文件的口径与版面说明见 login_widget.h）
@@ -173,6 +174,28 @@ bool LoginWidget::eventFilter(QObject *watched, QEvent *event)
  * 不显示码内内容、不等确认），所以"扫码 → 进主界面"中间没有第二次点击。
  * 现场口径：验扫码只认真摄像头对真码；要喂假数据请用「测试登录」（同一条 startLogin）。
  */
+static bool loginOpenPlan(const QString &content, QString *error)
+{
+    auto &active = session::ConstructionSession::instance();
+    session::ConstructionInfo info;
+    if (!session::ConstructionInfo::fromQrText(content, &info, error, active.loginPolicy())) return false;
+    if (active.isLoggedIn()) {
+        *error = QStringLiteral("设备已有施工会话，请先退出登录");
+        return false;
+    }
+    const int closed = pad::PadWsServer::checkoutState(info.taskId);
+    if (closed != 0) {
+        *error = closed > 0 ? QStringLiteral("该施工计划已销点，不能重复登录")
+                            : QStringLiteral("无法核实施工计划，请检查存储服务");
+        return false;
+    }
+    if (!pad::PadWsServer::rememberPlan(info)) {
+        *error = QStringLiteral("施工计划保存失败，请检查存储服务");
+        return false;
+    }
+    return active.startLogin(info);
+}
+
 void LoginWidget::onScanClicked()
 {
     QString content;
@@ -183,7 +206,7 @@ void LoginWidget::onScanClicked()
         return;
     }
 
-    if (session::ConstructionSession::instance().startLogin(content, &error)) {
+    if (loginOpenPlan(content, &error)) {
         qInfo() << "Login succeeded by QR scan:"
                 << session::ConstructionSession::instance().summary();
         emit loginSucceeded();
@@ -260,7 +283,7 @@ void LoginWidget::onTestLoginClicked()
     }
 
     // 与扫码**完全同一条**路径：不许有第二套解析/校验分支
-    if (session::ConstructionSession::instance().startLogin(jsonText, &error)) {
+    if (loginOpenPlan(jsonText, &error)) {
         qInfo() << "Login succeeded by test payload:"
                 << session::ConstructionSession::instance().summary();
         emit loginSucceeded();

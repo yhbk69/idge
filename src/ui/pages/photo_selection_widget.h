@@ -62,6 +62,7 @@ signals:
     void photosConfirmed(const QStringList& photo_paths);  ///< 无接收者，流程实际靠 exec()+getSelectedPhotos
 
 protected:
+    void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent* event) override;  ///< 同步闪白遮罩几何到预览区
 
 private slots:

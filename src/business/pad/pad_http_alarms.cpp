@@ -205,11 +205,11 @@ QString requireText(const QJsonObject &body, const QString &key, QString *err)
 /// 落一条报警的当前状态，供"存不存在 / 是不是终态"两条前置判定共用
 enum class AlarmPresence { Missing, Open, Terminal };
 
-AlarmPresence probeAlarm(const QString &alarmId, AlarmRecord *record)
+AlarmPresence probeAlarm(const QString &alarmId, AlarmRecord *record, const QString &task = {})
 {
     AlarmDAO dao;
     *record = dao.queryById(alarmId);
-    if (record->id.isEmpty())
+    if (record->id.isEmpty() || (!task.isEmpty() && taskIdOf(*record)!=task))
         return AlarmPresence::Missing;
     if (record->status == QLatin1String("disposed")
         || record->status == QLatin1String("false_alarm"))
@@ -364,7 +364,7 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                              QStringLiteral("POST /api/alarms/{id}/dispose"), body,
                              [&]() -> padhttp::Reply {
                                  AlarmRecord record;
-                                 const AlarmPresence checked = probeAlarm(alarmId, &record);
+                                 const AlarmPresence checked = probeAlarm(alarmId, &record, body.value("taskId").toString().trimmed());
                                  if (checked == AlarmPresence::Missing) {
                                      return padhttp::replyNotFound(
                                          QString::fromUtf8("本机没有这条报警"),
@@ -496,7 +496,7 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                              QStringLiteral("POST /api/alarms/{id}/false-alarm"), body,
                              [&]() -> padhttp::Reply {
                                  AlarmRecord record;
-                                 const AlarmPresence presence = probeAlarm(alarmId, &record);
+                                 const AlarmPresence presence = probeAlarm(alarmId, &record, body.value("taskId").toString().trimmed());
                                  if (presence == AlarmPresence::Missing) {
                                      return padhttp::replyNotFound(
                                          QString::fromUtf8("本机没有这条报警"),
@@ -564,7 +564,7 @@ void registerAlarmRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                              QStringLiteral("POST /api/alarms/{id}/read"), body,
                              [&]() -> padhttp::Reply {
                                  AlarmRecord record;
-                                 const AlarmPresence presence = probeAlarm(alarmId, &record);
+                                 const AlarmPresence presence = probeAlarm(alarmId, &record, body.value("taskId").toString().trimmed());
                                  if (presence == AlarmPresence::Missing) {
                                      return padhttp::replyNotFound(
                                          QString::fromUtf8("本机没有这条报警"),

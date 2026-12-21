@@ -161,36 +161,14 @@ void AlarmDetailDialog::setupUi()
     QHBoxLayout *contentRow = new QHBoxLayout();
     contentRow->setSpacing(16);
 
-    photoColumn_ = new QWidget;
-    movieColumn_ = new QWidget;
-    contentRow->addWidget(photoColumn_, 1);
-    contentRow->addWidget(movieColumn_, 1);
-    auto *photo = new QVBoxLayout(photoColumn_);
-    auto *movie = new QVBoxLayout(movieColumn_);
-    photo->setContentsMargins(0, 0, 0, 0);
-    movie->setContentsMargins(0, 0, 0, 0);
-    photo->addWidget(new QLabel("报警抓拍"));
-    movie->addWidget(new QLabel("报警视频"));
-    imageLabel_ = new QLabel();
-    imageLabel_->setMinimumSize(360, 220);
-    imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    imageLabel_->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 4px;")
-                                   .arg(theme::color(theme::BG), theme::color(theme::BORDER)));
-    imageLabel_->setAlignment(Qt::AlignCenter);
-    imageLabel_->setText("无截图");
-    imageLabel_->installEventFilter(this);
-    photo->addWidget(imageLabel_, 1);
-    zoomPhoto_ = new QPushButton("放大查看");
-    zoomPhoto_->setEnabled(false);
-    zoomPhoto_->setStyleSheet(theme::mainButton(theme::FIELD));
-    connect(zoomPhoto_, &QPushButton::clicked, this, [this] { focusMedia(photoColumn_); });
-    photo->addWidget(zoomPhoto_);
-    setupVideoPane(movie);
+    auto *media = new QVBoxLayout;
+    contentRow->addLayout(media, 3);
+    setupVideoPane(media);
     mainLay->addLayout(contentRow, 3);
 
     QWidget *infoPanel = new QWidget(this);
     infoPanel->setObjectName(QStringLiteral("alarmInfoPanel"));
-    infoPanel->setMinimumWidth(420);
+    infoPanel->setMinimumWidth(360);
     QVBoxLayout *infoPanelLay = new QVBoxLayout(infoPanel);
     infoPanelLay->setContentsMargins(0, 0, 0, 0);
     infoPanelLay->setSpacing(8);
@@ -202,8 +180,8 @@ void AlarmDetailDialog::setupUi()
     QString statusText;
     const char *statusColor = theme::WARNING;   // 未确认
     if (alarm_.status == QLatin1String("rectified")) {
-        statusText = QString::fromUtf8("已确认");
-        statusColor = theme::SUCCESS;
+        statusText = QString::fromUtf8("已确认 · 待处置");
+        statusColor = theme::WARNING;
     } else if (alarm_.status == QLatin1String("disposed")) {
         statusText = QString::fromUtf8("已处置");
         statusColor = theme::INFO;
@@ -214,20 +192,20 @@ void AlarmDetailDialog::setupUi()
         statusText = QString::fromUtf8("未确认");
     }
 
-    auto *summary = new QHBoxLayout;
+    auto *summary = new QVBoxLayout;
     const auto event = alarm_.isFenceAlarm
         ? (alarm_.alarmType == "fence_out" ? QStringLiteral("人员离岗") : QStringLiteral("闯入禁区"))
         : alarm_labels::classNameZh(alarm_.className);
-    auto *caption = new QLabel(QString("%1      摄像头 %2      %3")
+    auto *caption = new QLabel(QString("%1   ·   摄像头 %2\n%3")
         .arg(event).arg(alarm_.channel + 1).arg(QDateTime::fromString(alarm_.alarmTime, Qt::ISODate)
             .toString("yyyy-MM-dd HH:mm:ss")));
     caption->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
     summary->addWidget(caption);
     statusLabel_ = new QLabel(statusText);
     statusLabel_->setStyleSheet(theme::text(statusColor, theme::FS_BODY, true));
-    summary->addSpacing(24);
+    caption->setWordWrap(true);
     summary->addWidget(statusLabel_);
-    summary->addStretch();
+
     infoPanelLay->addLayout(summary);
     setupDisposeArea(infoPanelLay);
 
@@ -251,7 +229,7 @@ void AlarmDetailDialog::setupUi()
     if (!kept.isEmpty()) {
         QStringList lines;
         for (const auto &field : kept) lines << field.label + "  " + field.value;
-        auto *context = new QLabel(lines.join("       "));
+        auto *context = new QLabel(lines.join("\n"));
         context->setTextFormat(Qt::PlainText);
         context->setWordWrap(true);
         context->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
@@ -261,28 +239,31 @@ void AlarmDetailDialog::setupUi()
     actions_ = new QWidget;
     auto *buttons = new QHBoxLayout(actions_);
     buttons->setContentsMargins(0, 0, 0, 0);
-    buttons->setSpacing(20);
+    buttons->setSpacing(12);
     auto action = [this, buttons](QString text, const char *color, auto slot) {
         auto *button = new QPushButton(text);
-        button->setMinimumWidth(180);
-        button->setStyleSheet(theme::mainButton(color));
+        button->setMinimumWidth(140);
+        button->setStyleSheet(theme::miniButton(color));
         connect(button, &QPushButton::clicked, this, slot);
         buttons->addWidget(button);
         return button;
     };
+    auto *back=action(tr("‹  返回"),theme::FIELD,&AlarmDetailDialog::reject);
+    back->setMinimumWidth(0);
+    back->setStyleSheet(theme::miniButton(theme::FIELD));
+    buttons->addStretch();
     if (disposeForm_) {
         auto *mark = action("标记误报", theme::FIELD, &AlarmDetailDialog::onMarkFalsePositive);
         mark->setStyleSheet(mark->styleSheet() + QString("QPushButton {border:2px solid %1; color:%1;}")
             .arg(theme::color(theme::DANGER)));
     }
-    buttons->addStretch();
-    action("关闭", theme::FIELD, &AlarmDetailDialog::reject);
     if (disposeForm_) {
         if (alarm_.status != "rectified")
             action("确认报警", theme::BTN_SECONDARY, &AlarmDetailDialog::onMarkNormal);
         action("提交处置", theme::ACCENT, &AlarmDetailDialog::onSubmitDispose);
     }
     QScrollArea *infoScroll = new QScrollArea(this);
+    infoScroll->setMinimumWidth(380);
     infoScroll->setWidgetResizable(true);
     infoScroll->setFrameShape(QFrame::NoFrame);
     infoScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -290,8 +271,8 @@ void AlarmDetailDialog::setupUi()
     infoScroll->setWidget(infoPanel);
     QtHelper::enableTouchScroll(infoScroll);
     details_ = infoScroll;
-    mainLay->addWidget(details_, 2);
-    mainLay->addWidget(actions_);
+    contentRow->addWidget(details_, 2);
+    mainLay->insertWidget(0,actions_);
     for (auto *button : findChildren<QPushButton *>()) button->setAutoDefault(false);
 }
 
@@ -336,14 +317,15 @@ void AlarmDetailDialog::loadScreenshot()
     // 所以缩略图兜底只在窗口标题里说清，避免"这是原图"的误会。
     setWindowTitle(thumbnailOnly ? QString::fromUtf8("报警详情（截图已被容量清理，显示缩略图）")
                                  : QString::fromUtf8("报警详情"));
-    zoomPhoto_->setEnabled(true);
-    zoomPhoto_->setProperty("thumbnailOnly", thumbnailOnly);
-    zoomPhoto_->setText(thumbnailOnly ? "放大缩略图" : "放大查看");
+    zoomClip_->setEnabled(true);
+    zoomClip_->setProperty("thumbnailOnly", thumbnailOnly);
+    if (videoStack_->currentIndex() == 0 && !details_->isHidden())
+        zoomClip_->setText(thumbnailOnly ? "放大缩略图" : "放大查看");
     rescaleScreenshot();
 }
 
 // ============================================================================
-// 片段那一格（2026-11-06 指定：默认不播，点封面才播）
+// 片段那一格（2026-11-06 指定：默认不播，点播放视频才播）
 // ============================================================================
 // 【为什么默认不播】四路监控的画面本来就在跑，详情框再常驻一路硬解等于在岗位上
 // 多开一条解码线程；点开才起流，关框就停（见析构）。
@@ -369,40 +351,35 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
     videoStack_ = new QStackedLayout(videoPane_);
     videoStack_->setContentsMargins(0, 0, 0, 0);
 
-    videoPoster_ = new QWidget(videoPane_);
-    videoPoster_->setStyleSheet(QString("background: %1; border: 1px solid %2; border-radius: 4px;")
-                                    .arg(theme::color(theme::BG), theme::color(theme::BORDER)));
-    QVBoxLayout *posterLay = new QVBoxLayout(videoPoster_);
-    posterLay->setContentsMargins(1, 1, 1, 1);
-    posterLay->setSpacing(4);
-
-    clipPosterImage_ = new QLabel(videoPoster_);
-    clipPosterImage_->setMinimumSize(320, 180);
-    clipPosterImage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    clipPosterImage_->setAlignment(Qt::AlignCenter);
-    posterLay->addWidget(clipPosterImage_, 1);
-
-    clipHint_ = new QLabel(videoPoster_);
+    imageLabel_ = new QLabel(videoPane_);
+    imageLabel_->setMinimumSize(320, 180);
+    imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    imageLabel_->setAlignment(Qt::AlignCenter);
+    imageLabel_->setText("无截图");
+    imageLabel_->installEventFilter(this);
+    imageLabel_->setStyleSheet(QString("background:%1;border-radius:10px;").arg(theme::color(theme::BG)));
+    clipHint_ = new QLabel;
     clipHint_->setAlignment(Qt::AlignCenter);
     clipHint_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    posterLay->addWidget(clipHint_);
-
     clipView_ = new GLVideoWidget(videoPane_);
     clipView_->setMinimumSize(320, 180);
 
-    videoStack_->addWidget(videoPoster_);   // 0：封面（默认）
+    videoStack_->addWidget(imageLabel_);   // 0：封面（默认）
     videoStack_->addWidget(clipView_);      // 1：真在放
     videoStack_->setCurrentIndex(0);
     mediaCol->addWidget(videoPane_, 2);
 
     timeline_ = new ClipTimeline;
+    mediaCol->addWidget(clipHint_);
     mediaCol->addWidget(timeline_);
+    timeline_->hide();
     auto *controls = new QHBoxLayout;
-    controls->setSpacing(16);
-    play_ = new QPushButton("播放");
-    replay_ = new QPushButton("重新播放");
-    zoomClip_ = new QPushButton("视频全屏");
-    for (auto *button : {play_, replay_, zoomClip_}) {
+    controls->setSpacing(8);
+    play_ = new QPushButton("播放视频");
+    backPhoto_ = new QPushButton("返回抓拍");
+    backPhoto_->hide();
+    zoomClip_ = new QPushButton("放大查看");
+    for (auto *button : {play_, backPhoto_, zoomClip_}) {
         button->setStyleSheet(theme::mainButton(button == play_ ? theme::BTN_SECONDARY : theme::FIELD));
         controls->addWidget(button);
     }
@@ -416,11 +393,11 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
         clipDecoder_->pauseClip(paused_);
         play_->setText(paused_ ? "继续" : "暂停");
     });
-    connect(replay_, &QPushButton::clicked, this, &AlarmDetailDialog::startClipPlayback);
-    connect(zoomClip_, &QPushButton::clicked, this, [this] { focusMedia(movieColumn_); });
-    videoPoster_->installEventFilter(this);
-    for (auto *label : {clipPosterImage_, clipHint_})
-        label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connect(backPhoto_, &QPushButton::clicked, this, [this] {
+        stopClipPlayback();
+        refreshClip();
+    });
+    connect(zoomClip_, &QPushButton::clicked, this, &AlarmDetailDialog::focusMedia);
     auto &manager = AlarmManager::instance();
     connect(&manager, &AlarmManager::videoClipAttached, this,
             [this](const QStringList &ids, const QString &path, const QString &web) {
@@ -443,10 +420,9 @@ void AlarmDetailDialog::refreshClip()
 {
     const bool ready = !playableClipPath().isEmpty();
     play_->setEnabled(ready);
-    replay_->setEnabled(ready);
-    zoomClip_->setEnabled(ready || (details_ && details_->isHidden()));
+    zoomClip_->setEnabled(!snapshot_.isNull() || (details_ && details_->isHidden()));
     if (ready) {
-        clipHint_->setText("点击播放");
+        clipHint_->setText("录像已就绪");
         return;
     }
     if (!alarm_.videoPath.isEmpty()) {
@@ -467,20 +443,29 @@ void AlarmDetailDialog::refreshClip()
     });
 }
 
-void AlarmDetailDialog::focusMedia(QWidget *pane)
+void AlarmDetailDialog::focusMedia()
 {
     const bool expand = !details_->isHidden();
     details_->setVisible(!expand);
     actions_->setVisible(!expand);
-    photoColumn_->setVisible(!expand || pane == photoColumn_);
-    movieColumn_->setVisible(!expand || pane == movieColumn_);
-    zoomPhoto_->setText(expand ? "返回详情" :
-        (zoomPhoto_->property("thumbnailOnly").toBool() ? "放大缩略图" : "放大查看"));
-    zoomClip_->setText(expand ? "返回详情" : "视频全屏");
-    if (!expand) zoomClip_->setEnabled(play_->isEnabled());
-    if (expand && pane == photoColumn_ && clipDecoder_ && !paused_ && videoStack_->currentIndex() == 1)
-        play_->click();
+    zoomClip_->setEnabled(expand || !snapshot_.isNull() || videoStack_->currentIndex() == 1);
+    zoomClip_->setText(expand ? "返回详情" :
+        (videoStack_->currentIndex() == 0 && zoomClip_->property("thumbnailOnly").toBool()
+            ? "放大缩略图" : "放大查看"));
     QTimer::singleShot(0, this, [this] { rescaleScreenshot(); });
+}
+
+void AlarmDetailDialog::showPlayback(bool playing)
+{
+    videoStack_->setCurrentIndex(playing ? 1 : 0);
+    zoomClip_->setEnabled(playing || !snapshot_.isNull() || (details_ && details_->isHidden()));
+    timeline_->setVisible(playing);
+    clipHint_->setVisible(!playing);
+    backPhoto_->setVisible(playing);
+    play_->setText(playing ? "暂停" : "播放视频");
+    if (details_ && !details_->isHidden())
+        zoomClip_->setText(!playing && zoomClip_->property("thumbnailOnly").toBool()
+                           ? "放大缩略图" : "放大查看");
 }
 
 void AlarmDetailDialog::startClipPlayback()
@@ -504,21 +489,18 @@ void AlarmDetailDialog::startClipPlayback()
     connect(clipDecoder_, &FFmpegVideoDecoder::error, this, [this, id](const QString &msg) {
         if (playbackId_ != id) return;
         qWarning() << "[AlarmDetail] 播放失败" << msg;
-        videoStack_->setCurrentIndex(0);
-        play_->setText("播放");
+        stopClipPlayback();
         clipHint_->setText("播放失败，请重试");
-    });
+    }, Qt::QueuedConnection);
     connect(clipDecoder_, &FFmpegVideoDecoder::finished, this, [this, id] {
         if (playbackId_ != id || videoStack_->currentIndex() != 1) return;
         timeline_->finish();
-        videoStack_->setCurrentIndex(0);
-        play_->setText("播放");
+        stopClipPlayback();
         clipHint_->setText("播放结束");
-    });
+    }, Qt::QueuedConnection);
     paused_ = false;
     timeline_->setTimes(0, 0, -1);
-    play_->setText("暂停");
-    videoStack_->setCurrentIndex(1);
+    showPlayback(true);
     clipDecoder_->start(mp4);
 }
 
@@ -530,18 +512,15 @@ void AlarmDetailDialog::stopClipPlayback()
         delete clipDecoder_;
         clipDecoder_ = nullptr;
     }
-    if (videoStack_) videoStack_->setCurrentIndex(0);
+    if (videoStack_) showPlayback(false);
 }
 
 bool AlarmDetailDialog::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == imageLabel_ && event->type() == QEvent::Resize) rescaleScreenshot();
     if (event->type() == QEvent::MouseButtonRelease) {
-        if (watched == videoPoster_ && play_->isEnabled()) {
-            startClipPlayback();
-            return true;
-        }
         if (watched == imageLabel_ && !snapshot_.isNull()) {
-            focusMedia(photoColumn_);
+            focusMedia();
             return true;
         }
     }
@@ -557,13 +536,6 @@ void AlarmDetailDialog::rescaleScreenshot()
             const QSize box = imageLabel_->size() - QSize(2, 2);
             imageLabel_->setPixmap(snapshot_.scaled(box, Qt::KeepAspectRatio,
                                                     Qt::SmoothTransformation));
-        }
-        // 封面用的是同一张抓拍（片段第一帧要解码才有，为一个封面再起一路不值当），
-        // 所以缩放判据与上面完全一致，只是目标格子换成视频那一格。
-        if (clipPosterImage_) {
-            const QSize box = clipPosterImage_->size() - QSize(2, 2);
-            clipPosterImage_->setPixmap(snapshot_.scaled(box, Qt::KeepAspectRatio,
-                                                         Qt::SmoothTransformation));
         }
     }
 }
@@ -583,7 +555,7 @@ void AlarmDetailDialog::resizeEvent(QResizeEvent *event)
 void AlarmDetailDialog::onMarkFalsePositive()
 {
     if (QtHelper::askConfirm(this, tr("确认误报"),
-                             tr("确定将此报警标记为误报？\n标记后状态将变为误报。"), true)
+                             tr("确定将此报警标记为误报？"), true)
         == QMessageBox::Ok) {
         emit alarmMarkedFalsePositive(alarm_.id);
         accept();
@@ -680,7 +652,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
         rb->setProperty("optionId", one.id);
         disposeGroup_->addButton(rb, one.id);
         rb->setMinimumHeight(theme::TOUCH_MAIN_H);
-        options->addWidget(rb, optionIndex / 4, optionIndex % 4);
+        options->addWidget(rb, optionIndex, 0);
         ++optionIndex;
     }
     form->addLayout(options);
@@ -691,7 +663,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     remarkLbl->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
     remarkLay->addWidget(remarkLbl);
     disposeRemark_ = new QLineEdit(disposeForm_);
-    disposeRemark_->setPlaceholderText(QString::fromUtf8("可留空，最多 200 字"));
+    disposeRemark_->setPlaceholderText(QString::fromUtf8("选填"));
     disposeRemark_->setMaxLength(200);
     disposeRemark_->setStyleSheet(
         QString("QLineEdit { color: %1; background: %2; border: 1px solid %3;"
@@ -700,28 +672,6 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
             .arg(theme::FS_BODY));
     remarkLay->addWidget(disposeRemark_, 1);
     form->addLayout(remarkLay);
-
-    // P2：本机无虚拟键盘，备注以“点选模板”为主；自由输入只是补充，不是必经路径。
-
-    auto *remarkTpl = new QGridLayout();
-    remarkTpl->setHorizontalSpacing(10);
-    remarkTpl->setVerticalSpacing(8);
-    const QStringList templates = {
-        QStringLiteral("已制止"), QStringLiteral("已整改"),
-        QStringLiteral("教育提醒"), QStringLiteral("现场围挡"),
-        QStringLiteral("设备误报"), QStringLiteral("已上报")
-    };
-    for (int i = 0; i < templates.size(); ++i) {
-        auto *b = new QPushButton(templates.at(i), disposeForm_);
-        b->setMinimumHeight(theme::TOUCH_MAIN_H);
-        b->setStyleSheet(theme::mainButton(theme::FIELD));
-        connect(b, &QPushButton::clicked, this, [this, text = templates.at(i)]() {
-            if (disposeRemark_)
-                disposeRemark_->setText(text);
-        });
-        remarkTpl->addWidget(b, i / 6, i % 6);
-    }
-    form->addLayout(remarkTpl);
 
     QHBoxLayout *photoLay = new QHBoxLayout();
     photoLay->setSpacing(10);
@@ -753,9 +703,8 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     photoCountLabel_ = new QLabel(
         QString::fromUtf8("照片 0/%1 张").arg(kMaxDisposePhotos), disposeForm_);
     photoCountLabel_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
-    photoLay->addWidget(photoCountLabel_);
-    photoLay->addStretch();
     form->addLayout(photoLay);
+    form->addWidget(photoCountLabel_);
 
     mainLay->addWidget(disposeForm_);
 }

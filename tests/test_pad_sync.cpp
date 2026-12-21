@@ -223,6 +223,10 @@ try {
         check(dao.insertAlarm(makeAlarmInPlan(QStringLiteral("M2"), m2, mine)) > 0, "插入 M2");
         check(dao.insertAlarm(makeAlarmInPlan(QStringLiteral("M3"), m3, mine)) > 0, "插入 M3");
 
+        QVector<AlarmRecord> cards;
+        check(dao.unresolvedForTask(mine, &cards, 1) == 3 && cards.size() == 1 &&
+              cards.first().id == "M3", "全计划计数不受监护卡片数和其他任务影响");
+        check(dao.unresolvedForTask(QString()) < 0, "无任务不能认定已闭环");
         // 9-1：首同步（空游标 + limit 10）就要拿到本计划的全部三行
         const QVector<AlarmRecord> firstSync = dao.queryUpdatedSince(QString(), 10, mine);
         QStringList firstIds;
@@ -288,6 +292,16 @@ try {
               "并列组消费完不再回同一批");
     }
 
+    {
+        const QString plan = "checkout-test";
+        auto alarm = makeAlarmInPlan("checkout-1", "2026-11-03T09:00:00", plan);
+        for (const auto &status : QStringList{"pending","rectified","other","disposed","false_alarm"}) {
+            alarm.status = status;
+            check(dao.insertAlarms({alarm}) == 1, "更新销点报警状态");
+            const bool closed = status == "disposed" || status == "false_alarm";
+            check(dao.unresolvedForTask(plan) == (closed ? 0 : 1), "只有处置或误报才闭环");
+        }
+    }
     std::cout << "pad sync contracts passed: full/incremental cursor / legacy empty update_time "
                  "fallback to alarm_time / >= boundary / new rows visible / markRead keeps "
                  "earliest readAt while bumping update_time / status change bumps too / "

@@ -135,6 +135,11 @@ int main(int argc, char** argv) {
     if (g_failures) { std::cout << "FAIL: 服务初始化未通过，终止" << std::endl;
                      QDir(tmp_root).removeRecursively(); return 1; }
 
+    const auto det=(face_dir + "/detection/model.rknn").toStdString();
+    const auto rec=(face_dir + "/recognition/model.rknn").toStdString();
+    check(service.reloadModels(det,rec), "人员清点模型热切换");
+    check(!service.reloadModels(rec,det) && service.getDetectionModelPath()==det,
+          "拒绝互换检测和比对模型，保留原模型");
     // 1. 注册：单图检测 + 落库 + 回读
     const int task_id = service.createRegistrationTask("点名离线自测");
     check(task_id > 0, "createRegistrationTask");

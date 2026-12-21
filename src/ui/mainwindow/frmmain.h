@@ -265,6 +265,7 @@ private slots:
     void stopAllStreams();
     void showLoginGate();          ///< 合门：显示登录页、收起顶部导航（含角标）、清会话显示
     void onLoginSucceeded();       ///< 开门：恢复导航、进视频监控页、startAllStreams()
+    void clearWorkflowSession();
     void onLogoutRequested();      ///< 导航「退出登录」：确认 → 停流 → 清限流窗口 → 登出 → 合门
     void updateSessionBadge();     ///< 按当前会话刷新右上角登录人角标（未登录则隐藏）
     void openSessionDetail();      ///< 点登录人角标：弹出当前施工信息详情框
@@ -277,8 +278,10 @@ private slots:
     void initBusinessPages();
     bool initRollCallService();    ///< 初始化人员点名服务
     bool initEquipmentService();   ///< 初始化设备盘点服务
+    bool applyCountBinding(const QString &task,const QString &id);
     std::vector<EquipmentModelConfig> equipmentModelConfigsFromLibrary(); ///< 从模型库解析盘点清单（init 与 reload 共用同一口径）
     void reloadEquipmentService(); ///< 模型库变更后热更新盘点模型（失败保持旧模型）
+    void runPlanCount(bool person);
     void showRollCallDialog();     ///< 智能识别页"人员点名"卡片：弹出点名任务页
     void showEquipmentDialog();    ///< 智能识别页"设备盘点"卡片：弹出盘点任务页
 

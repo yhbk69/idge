@@ -63,6 +63,8 @@ public:
 
     // 重新从库里装载当前通道的围栏（切到本页 / 登录成功后调）。
     void refresh();
+    bool canLeave();
+    void openFromMonitor(int channel);
 
 private slots:
     void onChannelChanged(int index);

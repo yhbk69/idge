@@ -617,6 +617,29 @@ QVector<AlarmRecord> AlarmDAO::queryByFilter(const AlarmFilter &filter)
 // 与 queryByFilter 必须同口径（同一个 buildFilterWhere、同一套绑定），否则分页标签上的
 // "共 N 条"会和列表实际行数不一致——界面看不出差别，只有翻页时才会暴露。
 // 注意这里**不**带 limit/offset：统计的是全部命中数。
+int AlarmDAO::unresolvedForTask(const QString &taskId, QVector<AlarmRecord> *recent, int limit)
+{
+    if (recent) recent->clear();
+    auto db = DatabaseManager::instance().database();
+    if (taskId.isEmpty() || !db.isOpen()) return -1;
+    // 与 pad::wireStatus 对齐，已确认、未知状态和 NULL 均未闭环。
+    const QString where = QStringLiteral(" FROM alarms WHERE task_id=? "
+        "AND COALESCE(status,'') NOT IN ('disposed','false_alarm')");
+    QSqlQuery q(db);
+    if (!q.prepare("SELECT COUNT(*)" + where)) return -1;
+    q.addBindValue(taskId);
+    if (!q.exec() || !q.next()) return -1;
+    const int total = q.value(0).toInt();
+    if (!recent || total == 0) return total;
+    q.finish();
+    if (!q.prepare("SELECT *" + where + " ORDER BY alarm_time DESC,id DESC LIMIT ?")) return -1;
+    q.addBindValue(taskId);
+    q.addBindValue(limit);
+    if (!q.exec()) return -1;
+    while (q.next()) recent->append(recordFromQuery(q));
+    return total;
+}
+
 int AlarmDAO::countByFilter(const AlarmFilter &filter)
 {
     QSqlDatabase db = DatabaseManager::instance().database();

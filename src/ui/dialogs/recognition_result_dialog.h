@@ -103,7 +103,7 @@ private:
     QThread* recognition_thread_;     ///< parent=this，随对话框析构回收
     QSpinBox* count_spinbox_;
     QPushButton* edit_count_btn_;
-    QTableWidget* result_table_;      ///< 2列：后处理图(760x350 缩放,行高400) | 不重复人数
+    QTableWidget* result_table_;      ///< 2列：照片及人脸 | 去重人数
     QPushButton* prev_btn_;
     QPushButton* cancel_btn_;
     QPushButton* confirm_btn_;

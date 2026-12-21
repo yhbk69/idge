@@ -1,3 +1,4 @@
+#include "alarm_manager.h"
 // ============================================================================
 // pad_http_device.cpp — v1 §7 设备状态与健康（GET /api/device/status、GET /api/health）
 // ============================================================================
@@ -209,7 +210,7 @@ void registerDeviceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                          capabilities.insert(QStringLiteral("fence"), fence);
                          capabilities.insert(QStringLiteral("stream"), stream);
                          capabilities.insert(QStringLiteral("count"), count);
-                         capabilities.insert(QStringLiteral("checkout"), false);
+                         capabilities.insert(QStringLiteral("checkout"), !ctx.countDbPath.isEmpty() && AlarmManager::instance().isDatabaseInitialized());
                          data.insert(QStringLiteral("capabilities"), capabilities);
                          return padhttp::replyOk(data);
                      });

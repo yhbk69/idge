@@ -272,7 +272,10 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                                  QStringLiteral("fenceId=%1").arg(fenceId.left(80)));
                          }
                          geofence::PadFence fence;
-                         if (!store.loadFence(fenceId, &fence)) {
+                         if (geofence::NativeFenceStore().loadFence(fenceId, &fence)) {
+                             fence.cameraId = nativeCameraIdForPad(fence.cameraId);
+                             fence.streamId = fence.cameraId;
+                         } else if (!store.loadFence(fenceId, &fence)) {
                              return padhttp::replyNotFound(QString::fromUtf8("本机没有这条围栏"),
                                                            QStringLiteral("fenceId=%1").arg(fenceId));
                          }

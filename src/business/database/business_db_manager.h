@@ -202,6 +202,10 @@ public:
     /// 两张表都删（先 detections 后 photos），且删的是**整个任务**的两个阶段，
     /// 没有按 phase 单删的接口——只撤消登记阶段请改用 replaceEquipmentData 传空列表
     bool deleteEquipmentDataByTask(int task_id);
+    std::string workflowStage(const std::string &plan);
+    bool saveWorkflowStage(const std::string &plan, const std::string &stage);
+    // -1 不可清点，0 工前新建，正数为工后必须复用的任务 ID。
+    int countTask(const std::string &plan, bool person, bool after);
     bool allowsStage(const std::string &plan, const std::string &stage);
     bool savePadCount(const std::string &metadata, const std::function<bool()> &save);
     void setPlanProvider(std::function<std::string()> provider) { planProvider_ = std::move(provider); }

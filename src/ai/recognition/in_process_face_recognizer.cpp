@@ -249,6 +249,27 @@ bool load_context(const std::string& model_path, rknn_core_mask core_mask, rknn_
     return true;
 }
 
+// The fixed SCRFD decoder indexes nine tensors. Reject incompatible files
+// before installing a replacement model or running preview inference.
+bool compatibleFaceModel(rknn_context ctx,bool detection) {
+    rknn_input_output_num io{};
+    if (rknn_query(ctx,RKNN_QUERY_IN_OUT_NUM,&io,sizeof(io))<0 ||
+        io.n_input!=1 || io.n_output!=(detection?9u:1u)) return false;
+    rknn_tensor_attr input{};
+    const unsigned edge=detection?DET_SIZE:REC_SIZE;
+    if (rknn_query(ctx,RKNN_QUERY_INPUT_ATTR,&input,sizeof(input))<0 ||
+        input.n_elems!=edge*edge*3) return false;
+    const unsigned anchors[]={12800,3200,800};
+    const unsigned fields[]={1,4,10};
+    for (unsigned i=0;i<io.n_output;++i) {
+        rknn_tensor_attr out{};
+        out.index=i;
+        if (rknn_query(ctx,RKNN_QUERY_OUTPUT_ATTR,&out,sizeof(out))<0 ||
+            out.n_elems!=(detection?anchors[i%3]*fields[i/3]:FEATURE_DIM)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 InProcessFaceRecognizer::~InProcessFaceRecognizer() {
@@ -260,7 +281,8 @@ bool InProcessFaceRecognizer::init(const std::string& det_model_path,
                                    rknn_core_mask core_mask) {
     release();
     if (!load_context(det_model_path, core_mask, &det_ctx_)) return false;
-    if (!load_context(rec_model_path, core_mask, &rec_ctx_)) {
+    if (!compatibleFaceModel(det_ctx_,true) ||
+        !load_context(rec_model_path, core_mask, &rec_ctx_) || !compatibleFaceModel(rec_ctx_,false)) {
         release();
         return false;
     }

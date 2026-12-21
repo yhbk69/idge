@@ -80,6 +80,22 @@ QVector<PadFenceVersion> NativeFenceStore::loadVersions(const QString &fenceId) 
     return out;
 }
 
+bool NativeFenceStore::loadFence(const QString &fenceId, PadFence *out) const
+{
+    auto db = storeDb("loadFence");
+    if (!out || !db.isOpen()) return false;
+    QSqlQuery q(db);
+    q.prepare("SELECT task_id,camera_id,stream_id FROM native_fences WHERE fence_id=?");
+    q.addBindValue(fenceId);
+    if (!q.exec() || !q.next()) return false;
+    out->fenceId = fenceId;
+    out->taskId = q.value(0).toString();
+    out->cameraId = q.value(1).toString();
+    out->streamId = q.value(2).toString();
+    out->versions = loadVersions(fenceId);
+    return true;
+}
+
 // ============================================================================
 // 取某 task 下的围栏（含 task_id='' 的全局历史桶）
 // ============================================================================

@@ -396,6 +396,16 @@ bool DatabaseManager::createTables()
         return false;
     }
 
+    if (!executeSQL(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS pad_plans(task_id TEXT PRIMARY KEY,plan_json TEXT NOT NULL,"
+        "start_at TEXT NOT NULL,end_at TEXT NOT NULL)"))) return false;
+
+    // 终态与 HTTP 回执在同一个事务提交，独立于幂等缓存的过期清理。
+    if (!executeSQL(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS pad_checkouts (task_id TEXT PRIMARY KEY,"
+        "operator_id TEXT NOT NULL,request_id TEXT UNIQUE NOT NULL,"
+        "checked_out_at TEXT NOT NULL,count_ids TEXT NOT NULL)"))) return false;
+
     QString createPadFences = R"(
         CREATE TABLE IF NOT EXISTS pad_fences (
             fence_id    TEXT PRIMARY KEY,                      -- §5.2 由本机分配且**永不复用**（FENCE-<自增号>）；唯一键是 (task_id, camera_id)

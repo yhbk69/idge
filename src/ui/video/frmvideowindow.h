@@ -63,6 +63,7 @@ public:
      * 作用：根据通道号返回对应的播放器控件，方便外部操作指定通道
      */
     PlayerWidget *playerWidget(int ch);
+    int expandedChannel() const { return expandedChannel_; }
 
     /**
      * @brief 打开视频到指定通道

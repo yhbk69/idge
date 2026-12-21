@@ -300,7 +300,7 @@ QString ModelRegistry::findIdByModelFile(const QString &path) const
 // 导入外部模型（sha256 去重）
 // ============================================================================
 bool ModelRegistry::importModel(const QString &srcRknnPath, const QString &srcLabelPath,
-                                const QString &id, QString &errorMsg)
+                                const QString &id, QString &errorMsg, QString *registeredId)
 {
     static const QRegularExpression reId("^[a-z0-9][a-z0-9_-]{0,62}$");
     if (!reId.match(id).hasMatch()) {
@@ -324,6 +324,7 @@ bool ModelRegistry::importModel(const QString &srcRknnPath, const QString &srcLa
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = entries_.constBegin(); it != entries_.constEnd(); ++it) {
             if (it->sha256 == sha) {
+                if (registeredId) *registeredId=it.key();
                 errorMsg = QStringLiteral("库内已有相同模型: %1").arg(it.key());
                 return true;
             }
@@ -368,6 +369,7 @@ bool ModelRegistry::importModel(const QString &srcRknnPath, const QString &srcLa
     }
 
     const ModelMeta m = parseEntryDir(dstDir);
+    if (registeredId) *registeredId=m.id;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         entries_.insert(m.id, m);
@@ -395,6 +397,12 @@ bool ModelRegistry::deleteModel(const QString &id, QString &errorMsg)
     if (m.id.isEmpty()) {
         errorMsg = QStringLiteral("模型不存在: %1").arg(id);
         return false;
+    }
+    for (const auto &task : {"count_face_detect","count_face_match","count_tools"}) {
+        if (ConfigManager::instance().taskModel(task)==id) {
+            errorMsg=QStringLiteral("模型已绑定到%1").arg(ConfigManager::taskDisplayName(task));
+            return false;
+        }
     }
     // 被通道引用 → 拒绝。报错里直接列出通道号（UI 显示 1~4，内部 0-based），
     // 省得现场再去设置页一个个翻。

@@ -1,3 +1,10 @@
+#include "plan_alarms.h"
+#include "count_gallery.h"
+#include "qt_image_utils.h"
+#include <QRegularExpression>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QJsonArray>
 #include <QUuid>
 #include <QJsonDocument>
 /**
@@ -68,6 +75,7 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QScrollArea>
+#include <QProgressBar>
 #include <QCheckBox>
 #include <QListWidget>
 #include <QDialogButtonBox>
@@ -112,7 +120,7 @@ void frmMain::initNewPages()
     ui->btnRoll->setText("数据看板");
     ui->btnRoll->hide();   // 数据看板暂不上界面（DashboardWidget 及其逻辑保留）
     ui->btnEquipCheck->setText("报警数据");
-    ui->btnHelp->setText("调试设置");
+    ui->btnHelp->hide();
     // 退出登录只回到扫码页并停流；程序级退出在登录页「退出程序」。
     // buttonClick 按对象身份分派这颗按钮。
     ui->btnExit->setText("退出登录");
@@ -130,7 +138,7 @@ void frmMain::initNewPages()
         }
     }
     // btnData 作为「电子围栏」导航项，btnConfig 隐藏。
-    // btnSmart 的标签由 .ui 提供。
+    ui->btnSmart->hide();
     ui->btnData->setText("电子围栏");
     ui->btnData->show();
     if (auto *nav = qobject_cast<QHBoxLayout *>(ui->widgetTop->layout())) {
@@ -214,26 +222,531 @@ void frmMain::initNewPages()
     connect(&pad::PadWsServer::instance(), &pad::PadWsServer::padLoggedIn,
             this, &frmMain::onLoginSucceeded);
     auto &workflow = pad::PadWsServer::instance();
+    workflow.restoreStage = [this](const QString &task) {
+        auto *db = rollCallService_ ? rollCallService_->getDatabase() : nullptr;
+        return db ? QString::fromStdString(db->workflowStage(task.toStdString())) : QStringLiteral("PRE_WORK");
+    };
+    workflow.persistStage = [this](const QString &task, const QString &stage) {
+        auto *db = rollCallService_ ? rollCallService_->getDatabase() : nullptr;
+        return db && db->saveWorkflowStage(task.toStdString(), stage.toStdString());
+    };
     workflow.stageAllowed = [this](const QString &task, const QString &stage) {
         return rollCallService_ && rollCallService_->getDatabase() &&
             rollCallService_->getDatabase()->allowsStage(task.toStdString(), stage.toStdString());
     };
-    connect(&workflow, &pad::PadWsServer::stageChanged, this, [this](const QString &stage) {
-        if (stage == "MONITORING") startAllStreams();
-        else stopAllStreams();
+    // 与 Pad 共用阶段信号。点击步骤只提交请求，成功后才更新页面。
+    const QStringList stages{"PRE_WORK", "MONITORING", "POST_WORK", "CHECKOUT"};
+    const QStringList labels{tr("工前清点"), tr("作业监护"), tr("工后清点"), tr("销点核对")};
+    struct WorkflowBar : QFrame {
+        using QFrame::QFrame;
+        std::function<void(bool)> onCompactChanged;
+        bool compact = false;
+        void resizeEvent(QResizeEvent *event) override {
+            QFrame::resizeEvent(event);
+            if (onCompactChanged && compact != (width() < 1170)) {
+                compact = !compact;
+                onCompactChanged(compact);
+            }
+        }
+    };
+    auto makeBar = [this](int index) {
+        auto *bar = new WorkflowBar(this);
+        bar->setStyleSheet(QString("QFrame#workflowBar{background:%1;}").arg(theme::color(theme::PANEL)));
+        bar->setObjectName("workflowBar");
+        ui->verticalLayout->insertWidget(index, bar);
+        bar->hide();
+        connect(ui->stackedWidget, &QStackedWidget::currentChanged, bar, [this, bar] {
+            bar->setVisible(ui->stackedWidget->currentWidget() != login_ &&
+                            ui->stackedWidget->currentWidget() != ui->pageSettings);
+        });
+        return new QHBoxLayout(bar);
+    };
+    // A hidden dashboard or table must not set the minimum size of the screen.
+    ui->stackedWidget->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
+    auto *top = makeBar(1);
+    auto *bottom = makeBar(-1);
+    auto *page = new QWidget;
+    page->setProperty("stageIndex",-1);
+    connect(ui->stackedWidget,&QStackedWidget::currentChanged,page,[this,page] {
+        if (ui->stackedWidget->currentWidget()==login_) page->setProperty("stageIndex",-1);
     });
-    auto *stageButton = new QPushButton(tr("作业阶段"), ui->widgetTitle);
-    ui->widgetTitle->layout()->addWidget(stageButton);
-    connect(stageButton, &QPushButton::clicked, this, [this] {
-        const QStringList stages{"PRE_WORK", "MONITORING", "POST_WORK", "CHECKOUT"};
-        const QStringList labels{tr("工前清点"), tr("作业监护"), tr("工后清点"), tr("销点核对")};
-        const int index = labels.indexOf(QInputDialog::getItem(this, tr("作业阶段"), tr("切换到"), labels, 0, false));
-        if (index >= 0 && !pad::PadWsServer::instance().changeStage(
-                session::ConstructionSession::instance().snapshot().taskId, stages[index], "EDGE"))
-            QMessageBox::information(this, tr("作业阶段"), tr("当前清点记录不满足阶段切换条件"));
+    ui->stackedWidget->addWidget(page);
+    top->setContentsMargins(16,6,16,6);
+    top->setSpacing(4);
+    // 左右等分剩余宽度，让阶段栏相对整屏居中。
+    auto *leftActions = new QHBoxLayout;
+    auto *rightActions = new QHBoxLayout;
+    top->addLayout(leftActions, 1);
+    leftActions->setSpacing(6);
+    leftActions->addStretch();
+    rightActions->addStretch();
+    bottom->setContentsMargins(16,6,16,6);
+    auto *shell=new QVBoxLayout(page);
+    shell->setContentsMargins(0,0,0,0);
+    auto *scroll=new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    shell->addWidget(scroll);
+    auto *content=new QWidget;
+    scroll->setWidget(content);
+    auto *body = new QVBoxLayout(content);
+    body->setContentsMargins(20, 10, 20, 10);
+    body->setSpacing(10);
+    auto *heading = new QLabel;
+    heading->setStyleSheet(theme::text(theme::TEXT, theme::FS_PAGE));
+    auto *planRow = new QHBoxLayout;
+    planRow->addWidget(heading);
+    auto *planInfo = new QLabel;
+    planInfo->setTextFormat(Qt::PlainText);
+    planInfo->setWordWrap(true);
+    planInfo->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    planInfo->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    planRow->addWidget(planInfo, 1);
+    // 终态操作与底部的阶段切换分开放置，避免连续触摸直接销点。
+    auto *checkout = new QPushButton(tr("确认销点"));
+    const auto primary=theme::miniButton(theme::ACCENT)+
+        QString("QPushButton:disabled{background:%1;color:%2;border:1px solid %3;}")
+            .arg(theme::color(theme::FIELD),theme::color(theme::TEXT_MUTED),theme::color(theme::BORDER));
+    checkout->setStyleSheet(primary);
+    checkout->hide();
+    planRow->addWidget(checkout);
+    connect(checkout, &QPushButton::clicked, this, [this, checkout] {
+        const auto info = session::ConstructionSession::instance().snapshot();
+        QJsonObject body = checkout->property("reviewed").toJsonObject();
+        if (info.taskId.isEmpty() || body.take("taskId").toString() != info.taskId) return;
+        body["operatorId"] = info.personId;
+        body["requestId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        checkout->setEnabled(false);
+        auto reply = pad::checkoutTask(RuntimePaths::rollCallDb(QString::fromStdString(workspace_)),
+                                       info.taskId, body);
+        const auto result = QJsonDocument::fromJson(reply.body).object();
+        if (reply.status != 200)
+            QMessageBox::warning(this,tr("未销点"),result.value("message").toString());
+        else
+            QMessageBox::information(this,tr("销点成功"),tr("施工计划 %1 已销点").arg(info.taskId));
+    });
+    body->addLayout(planRow);
+    auto *cards = new QHBoxLayout;
+    body->addLayout(cards, 1);
+    cards->setSpacing(20);
+    QList<QLabel *> totals, checks, lines, chips, summaries;
+    QList<CountGallery *> galleries;
+    auto *attendance=new QProgressBar;
+    attendance->setTextVisible(false);
+    attendance->setFixedHeight(7);
+    auto *alarmCard=new QFrame;
+    alarmCard->setObjectName("alarmReview");
+    alarmCard->setStyleSheet(QString("QFrame#alarmReview{background:%1;border-radius:16px;}").arg(theme::color(theme::PANEL)));
+    auto *alarmRow=new QHBoxLayout(alarmCard);
+    alarmRow->setContentsMargins(20,14,20,14);
+    auto *alarmTitle=new QLabel(tr("报警处置"));
+    alarmTitle->setStyleSheet(theme::text(theme::TEXT,theme::FS_CARD,true));
+    alarmRow->addWidget(alarmTitle);
+    alarmRow->addStretch();
+    auto *alarmState=new QLabel;
+    alarmRow->addWidget(alarmState);
+    body->addWidget(alarmCard);
+    alarmCard->hide();
+    QList<QPushButton *> countButtons;
+    for (int i = 0; i < 2; ++i) {
+        auto *card = new QFrame;
+        card->setObjectName("countCard");
+        card->setStyleSheet(QString("QFrame#countCard{background:%1;border-radius:16px;}")
+                            .arg(theme::color(theme::PANEL)));
+        auto *layout = new QVBoxLayout(card);
+        layout->setContentsMargins(16, 12, 16, 12);
+        layout->setSpacing(7);
+        auto *title = new QLabel(i ? tr("工具清点") : tr("人员清点"));
+        title->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD));
+        auto *row = new QHBoxLayout;
+        row->addWidget(title);
+        row->addStretch();
+        auto *chip = new QLabel;
+        chips << chip;
+        row->addWidget(chip);
+        layout->addLayout(row);
+        auto *total = new QLabel;
+        totals << total;
+        auto *check = new QLabel;
+        checks << check;
+        check->setTextFormat(Qt::PlainText);
+        check->setAlignment(Qt::AlignCenter);
+        check->setWordWrap(true);
+        total->setAlignment(Qt::AlignCenter);
+        total->setTextFormat(Qt::RichText);
+        total->setStyleSheet(QString("background:%1;color:%2;border-radius:10px;padding:8px;font-size:18px;")
+            .arg(theme::color(theme::FIELD),theme::color(theme::TEXT_MUTED)));
+        layout->addWidget(total);
+        if (!i) layout->addWidget(attendance);
+        auto *gallery=new CountGallery;
+        galleries<<gallery;
+        layout->addWidget(gallery,1);
+        auto *summary = new QLabel;
+        summaries << summary;
+        summary->setTextFormat(Qt::PlainText);
+        summary->setWordWrap(true);
+        summary->setStyleSheet(theme::text(theme::TEXT, theme::FS_HINT));
+        layout->addWidget(summary);
+        layout->addWidget(check);
+        auto *open = new QPushButton;
+        countButtons << open;
+        open->setStyleSheet(primary);
+        layout->addWidget(open);
+        cards->addWidget(card,1);
+    }
+    auto *link = new QLabel;
+    QList<QPushButton *> steps;
+    auto navigate = [this, stages, page](int index) {
+        if (index == page->property("stageIndex").toInt()) {
+            if (index == 1) ui->btnMain->click();
+            else ui->stackedWidget->setCurrentWidget(page);
+            return;
+        }
+        const auto task = session::ConstructionSession::instance().snapshot().taskId;
+        auto &server = pad::PadWsServer::instance();
+        if (index == 2 && server.currentStage() == "MONITORING") {
+            const int pending = unresolvedPlanAlarms(task);
+            const auto alarms = pending < 0 ? tr("暂时无法核实待处理报警数量。")
+                                           : tr("待处理报警 %1 条。").arg(pending);
+            if (QtHelper::askConfirm(this, tr("进入工后清点"),
+                    alarms + tr("\n进入工后清点将暂停视频检测，返回作业监护后恢复。\n确认进入工后清点吗？"),
+                    true) != QMessageBox::Ok) return;
+            // 确认期间 Pad 可能已切换阶段或任务。
+            if (server.currentStage() != "MONITORING" ||
+                session::ConstructionSession::instance().snapshot().taskId != task) return;
+        }
+        if (server.changeStage(task, stages.at(index), "EDGE")) return;
+        QMessageBox::information(this, tr("作业阶段"),
+            index == 0 ? tr("已有工后清点记录，工前清点已锁定。") :
+            tr("当前清点记录不满足阶段切换条件。"));
+    };
+    for (int i = 0; i < stages.size(); ++i) {
+        if (i) {
+            lines << new QLabel(QStringLiteral("─"));
+            top->addWidget(lines.last());
+        }
+        auto *step = new QPushButton(QString::number(i + 1) + " " + labels.at(i));
+        steps << step;
+        top->addWidget(step);
+        connect(step, &QPushButton::clicked, this, [navigate, i] { navigate(i); });
+    }
+    top->addLayout(rightActions, 1);
+    auto *header = static_cast<WorkflowBar *>(top->parentWidget());
+    auto styleSteps = [header, steps, lines](int stage) {
+        const auto metrics = header->compact
+            ? QStringLiteral("QPushButton{padding:9px 2px;font-size:21px;font-weight:600;}")
+            : QStringLiteral("QPushButton{padding:9px 8px;font-size:23px;font-weight:600;}");
+        for (int j = 0; j < steps.size(); ++j) {
+            const auto *tone = j < stage ? theme::SUCCESS : j == stage ? theme::ACCENT : theme::FIELD;
+            steps[j]->setStyleSheet(theme::miniButton(tone) + metrics);
+        }
+        for (auto *line : lines) line->setMaximumWidth(header->compact ? 0 : QWIDGETSIZE_MAX);
+    };
+    header->onCompactChanged = [page, styleSteps](bool) {
+        styleSteps(page->property("stageIndex").toInt());
+    };
+
+    // 保留报警角标和原有分派，标题栏不再占用工作区高度。
+    auto *back = new QPushButton(tr("‹  返回"));
+    auto *sectionTitle=new QLabel;
+    sectionTitle->setStyleSheet(theme::text(theme::TEXT,theme::FS_CARD,true));
+    leftActions->insertWidget(0,sectionTitle);
+    back->setStyleSheet(theme::miniButton(theme::FIELD));
+    back->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    back->hide();
+    leftActions->insertWidget(0,back);
+    connect(back,&QPushButton::clicked,this,[this] {
+        if (ui->stackedWidget->currentWidget()==fenceManageWidget_ && !fenceManageWidget_->canLeave()) return;
+        if (pad::PadWsServer::instance().currentStage()=="MONITORING") ui->btnMain->click();
+    });
+    auto *fence = new QToolButton;
+    fence->setText(tr("电子围栏"));
+    const auto monitorStyle = theme::miniButton(theme::FIELD)
+        + "QToolButton{font-size:20px;padding:0;min-height:56px;}";
+    for (auto *action : {ui->btnEquipCheck, fence}) {
+        action->setCheckable(false);
+        action->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        action->setStyleSheet(monitorStyle);
+        action->setFixedSize(124, 58);
+        leftActions->insertWidget(leftActions->count()-1, action, 0, Qt::AlignVCenter);
+        action->hide();
+    }
+    sessionBadge_->setMaximumWidth(200);
+    rightActions->addWidget(sessionBadge_);
+    connect(fence, &QToolButton::clicked, this, [this] {
+        if (pad::PadWsServer::instance().currentStage() != "MONITORING") return;
+        ui->btnData->click();
+    });
+    auto *resume = new QPushButton(tr("‹  返回监护"));
+    resume->setStyleSheet(theme::miniButton(theme::FIELD));
+    resume->hide();
+    leftActions->insertWidget(0,resume);
+    connect(resume, &QPushButton::clicked, this, [navigate] { navigate(1); });
+    bottom->addWidget(link);
+    bottom->addStretch();
+    auto *status = new QLabel;
+    status->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    status->setWordWrap(true);
+    bottom->addWidget(status, 1);
+    auto *next = new QPushButton;
+    bottom->addWidget(next);
+    next->setStyleSheet(primary);
+    connect(next, &QPushButton::clicked, this, [page, navigate] {
+        const int i = page->property("stageIndex").toInt();
+        if (i < 3) navigate(i + 1);
+    });
+
+    auto refresh = [=] {
+        if (!session::ConstructionSession::instance().isLoggedIn()) return;
+        const int clients = pad::PadWsServer::instance().clientCount();
+        link->setText(clients ? tr("Pad 已连接 · %1").arg(clients) : tr("Pad 未连接"));
+        link->setStyleSheet(theme::text(clients ? theme::SUCCESS : theme::TEXT_MUTED, theme::FS_HINT));
+        if (ui->stackedWidget->currentWidget() == ui->pageMonitor) {
+            if (videoAlarmWidget_) videoAlarmWidget_->refreshAlarms();
+            updateAlarmBadge();
+            return;
+        }
+        if (ui->stackedWidget->currentWidget() != page) return;
+        const QString key = QStringLiteral("workflowCounts");
+        auto db = QSqlDatabase::contains(key) ? QSqlDatabase::database(key, false)
+                                             : QSqlDatabase::addDatabase("QSQLITE", key);
+        if (!db.isOpen()) {
+            db.setConnectOptions("QSQLITE_OPEN_READONLY");
+            db.setDatabaseName(RuntimePaths::rollCallDb(QString::fromStdString(workspace_)));
+            db.open();
+        }
+        QSqlQuery q(db);
+        // 每类、每阶段仅取最新确认记录，避免反复加载以往所有照片和识别详情。
+        q.prepare("WITH kinds(t,p) AS (VALUES ('PERSON','BEFORE'),('TOOL','BEFORE'),"
+                  "('PERSON','AFTER'),('TOOL','AFTER')) "
+                  "SELECT h.type,h.phase,h.details,h.updated_ms,h.photos,o.metadata,h.id FROM kinds "
+                  "JOIN pad_count_history h ON h.id=(SELECT id FROM pad_count_history "
+                  "WHERE plan=? AND type=t AND phase=p ORDER BY updated_ms DESC,id DESC LIMIT 1) "
+                  "LEFT JOIN pad_count_origin o ON o.history_id=h.id");
+        const auto info = session::ConstructionSession::instance().snapshot();
+        q.addBindValue(info.taskId);
+        QJsonObject reviewed{{"taskId",info.taskId}};
+        QMap<QString, QStringList> images, faces;
+        QMap<QString, QString> counts;
+        QMap<QString, QMap<QString, int>> details;
+        const bool ok = q.exec();
+        while (ok && counts.size() < 4 && q.next()) {
+            const QString id = q.value(0).toString() + q.value(1).toString();
+            if (counts.contains(id)) continue;
+            const QString field = (q.value(0).toString() == "PERSON" ? QStringLiteral("person") : QStringLiteral("tool"))
+                                + (q.value(1).toString() == "BEFORE" ? "BeforeCountId" : "AfterCountId");
+            reviewed[field] = QString("CNT-%1").arg(q.value(6).toLongLong(),16,10,QChar('0'));
+            const auto meta = QJsonDocument::fromJson(q.value(5).toByteArray()).object();
+            const auto paths = meta.isEmpty() ? QJsonDocument::fromJson(q.value(4).toByteArray()).array()
+                                              : meta.value("paths").toArray();
+            for (const auto &path : paths)
+                if (!path.toString().isEmpty()) images[id] << path.toString();
+            const auto items = QJsonDocument::fromJson(q.value(2).toByteArray());
+            int n = 0;
+            const bool person = id.startsWith("PERSON");
+            bool valid = items.isArray();
+            QMap<QString, int> entries;
+            for (const auto &item : items.array()) {
+                const auto obj = item.toObject();
+                const auto name = obj.value(person ? "personId" : "category").toString().trimmed();
+                if (person && !obj.value("path").toString().isEmpty())
+                    faces[id]<<obj.value("path").toString();
+                const int amount = person ? 1 : obj.value("count").toInt(-1);
+                if (name.isEmpty() || amount < 0 || entries.contains(name)) {
+                    valid = false;
+                    break;
+                }
+                if (amount) entries.insert(name,amount);
+                n += amount;
+            }
+            if (valid) details.insert(id, entries);
+            counts[id] = valid ? QString::number(n) : tr("记录异常");
+        }
+        const int current = page->property("stageIndex").toInt();
+        const QString phase = current == 0 ? "BEFORE" : "AFTER";
+        const int present=counts.value("PERSONBEFORE").toInt();
+        attendance->setVisible(current==0);
+        attendance->setRange(0,qMax(1,info.totalPersonCount));
+        attendance->setValue(qMin(present,info.totalPersonCount));
+        attendance->setStyleSheet(QString("QProgressBar{background:%1;border:0;border-radius:3px;min-height:7px;}"
+                                    "QProgressBar::chunk{background:%2;border-radius:3px;}")
+                                  .arg(theme::color(theme::FIELD),theme::color(present==info.totalPersonCount?
+                                      theme::SUCCESS:present>info.totalPersonCount?theme::WARNING:theme::ACCENT)));
+        const bool hasAfter = counts.contains("PERSONAFTER") || counts.contains("TOOLAFTER");
+        const bool ready = ok && details.contains("PERSON"+phase) && details.contains("TOOL"+phase);
+        const int open = current == 3 ? unresolvedPlanAlarms(info.taskId) : 0;
+        const bool matched = ok && details.size() == 4 &&
+            details.value("PERSONBEFORE") == details.value("PERSONAFTER") &&
+            details.value("TOOLBEFORE") == details.value("TOOLAFTER");
+        checkout->setProperty("reviewed",reviewed);
+        checkout->setVisible(current == 3);
+        checkout->setEnabled(current == 3 && matched && open == 0 && !info.personId.isEmpty());
+        resume->setVisible(current >= 2);
+        steps[1]->setEnabled(current >= 2 || (current == 0 && ready && !hasAfter));
+        next->setEnabled(ready);
+        alarmCard->setVisible(current==3);
+        alarmState->setText(open<0 ? tr("状态待核实") : open ? tr("%1 条未处理").arg(open) : tr("无未处理报警"));
+        alarmState->setStyleSheet(theme::text(open==0?theme::SUCCESS:theme::DANGER,theme::FS_BODY,true));
+        status->setText(!ok ? tr("清点记录不可用") : current==3 && info.personId.isEmpty()
+                        ? tr("缺少销点人工号") : QString());
+        for (int i = 0; i < 2; ++i) {
+            const QString type = i ? "TOOL" : "PERSON";
+            const bool done = counts.contains(type+phase);
+            countButtons[i]->setVisible(current == 0 || current == 2);
+            const bool repeat = (current == 0 && !hasAfter) || current == 2;
+            countButtons[i]->setEnabled(ok && repeat);
+            countButtons[i]->setText(done ? (repeat ? tr("重新清点") : tr("已确认"))
+                                           : (current == 0 ? tr("开始工前清点") : tr("开始工后清点")));
+            const QString key = type + phase;
+            const bool valid = details.contains(key);
+            chips[i]->setText(!ok ? tr("不可用") : valid ? tr("已确认") : done ? tr("记录异常") : tr("待清点"));
+            chips[i]->setStyleSheet(QString("background:%1;color:%2;border-radius:12px;padding:5px 12px;font-size:%3px;")
+                .arg(theme::color(theme::FIELD), theme::color(valid ? theme::SUCCESS : theme::TEXT_MUTED))
+                .arg(theme::FS_HINT));
+            auto value=[&](const QString &which) {
+                return details.contains(which) ? counts.value(which) : QStringLiteral("—");
+            };
+            const QString before=value(type+"BEFORE"), after=value(type+"AFTER");
+            auto metric=[](const QString &label,const QString &number,const QString &unit,const char *tone) {
+                return QString("%1&nbsp;&nbsp;<span style='font-size:32px;font-weight:700;color:%2'>%3</span> %4")
+                    .arg(label,theme::color(tone),number,unit);
+            };
+            const QString unit=i?tr("件"):tr("人");
+            const QString first=current==0
+                ? (i ? metric(tr("种类"),valid?QString::number(details[key].size()):QStringLiteral("—"),tr("类"),theme::TEXT)
+                     : metric(tr("计划"),QString::number(info.totalPersonCount),unit,theme::TEXT))
+                : metric(tr("工前"),before,unit,theme::TEXT);
+            const QString second=metric(current==0?(i?tr("总数"):tr("实到")):tr("工后"),current==0?before:after,unit,theme::ACCENT);
+            totals[i]->setText(first+" &nbsp; &nbsp; | &nbsp; &nbsp; "+second);
+            const auto source=done?key:type+"BEFORE";
+            galleries[i]->setImages(images.value(source),faces.value(source));
+            QString summary;
+            if (done && !valid) summary=tr("记录异常");
+            else if (i && details.contains(source)) {
+                QStringList parts;
+                const auto &entries=details[source];
+                for (auto it=entries.cbegin();it!=entries.cend();++it)
+                    parts<<alarm_labels::classNameZh(it.key())+" × "+QString::number(it.value());
+                summary=parts.isEmpty()?tr("未识别到工具"):parts.join("   ·   ");
+            } else if (!i && valid && current==0) {
+                const int diff=counts[key].toInt()-info.totalPersonCount;
+                summary=diff==0?tr("人数相符"):diff>0?tr("多 %1 人").arg(diff):tr("少 %1 人").arg(-diff);
+                summaries[i]->setStyleSheet(theme::text(diff?theme::WARNING:theme::SUCCESS,theme::FS_HINT,true));
+            }
+            if (current==2 && !done && details.contains(source)) summary=tr("工前记录");
+            if (current!=0 || !valid)
+                summaries[i]->setStyleSheet(theme::text(theme::TEXT_MUTED,theme::FS_HINT));
+            summaries[i]->setText(summary);
+            summaries[i]->setVisible(ok && !summary.isEmpty());
+            const bool compare = ok && current >= 2
+                && details.contains(type+"BEFORE") && details.contains(type+"AFTER");
+            checks[i]->setVisible(compare);
+            if (compare) {
+                const auto beforeItems=details.value(type+"BEFORE");
+                const auto afterItems=details.value(type+"AFTER");
+                const bool same=beforeItems==afterItems;
+                QString comparison=i?tr("类别和数量一致"):tr("人员身份一致");
+                if (!same && !i) {
+                    int missing=0,extra=0;
+                    for (const auto &id:beforeItems.keys()) if (!afterItems.contains(id)) ++missing;
+                    for (const auto &id:afterItems.keys()) if (!beforeItems.contains(id)) ++extra;
+                    comparison=tr("缺少 %1 人  ·  新增 %2 人").arg(missing).arg(extra);
+                } else if (!same) {
+                    QStringList categories=beforeItems.keys()+afterItems.keys(), differences;
+                    categories.removeDuplicates();
+                    for (const auto &category:categories) {
+                        const int a=beforeItems.value(category),b=afterItems.value(category);
+                        if (a!=b) differences<<tr("%1  %2 → %3").arg(alarm_labels::classNameZh(category)).arg(a).arg(b);
+                    }
+                    comparison=differences.join("   ·   ");
+                }
+                checks[i]->setText(comparison);
+                checks[i]->setStyleSheet(theme::text(same ? theme::SUCCESS : theme::DANGER, theme::FS_BODY));
+            }
+
+        }
+    };
+    for (int i = 0; i < countButtons.size(); ++i)
+        connect(countButtons[i], &QPushButton::clicked, this, [this, i, refresh] {
+            runPlanCount(i == 0);
+            refresh();
+        });
+    connect(ui->stackedWidget, &QStackedWidget::currentChanged, this, [=] {
+        const int stage = page->property("stageIndex").toInt();
+        const bool active = ui->stackedWidget->currentWidget() ==
+            (stage == 1 ? static_cast<QWidget *>(ui->pageMonitor) : page);
+        const bool editingFence = ui->stackedWidget->currentWidget() == fenceManageWidget_;
+        const bool viewingAlarms = ui->stackedWidget->currentWidget() == alarmListWidget_;
+        back->setVisible(viewingAlarms || editingFence);
+        sectionTitle->setText(editingFence?tr("电子围栏"):tr("报警数据"));
+        sectionTitle->setVisible(editingFence || viewingAlarms);
+        ui->btnEquipCheck->setVisible(stage==1 && active);
+        for(auto *step:steps) step->setVisible(!viewingAlarms && !editingFence);
+        for(auto *line:lines) line->setVisible(!viewingAlarms && !editingFence);
+        bottom->parentWidget()->setVisible(active);
+        fence->setVisible(stage == 1 && active);
+
+        resume->hide();
+        next->setVisible(active && stage < 3);
+        status->setVisible(active);
+        if (active) refresh();
+    });
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, refresh);
+    timer->start(2000);
+    connect(&workflow, &pad::PadWsServer::stageChanged, this, [=](const QString &stage) {
+        if (stage == "CHECKED_OUT") {
+            page->setProperty("stageIndex",-1);
+            checkout->hide();
+            checkout->setProperty("reviewed", QVariant());
+            // Pad 也能完成销点，不让上个计划的模态操作继续覆盖登录页。
+            for (auto *dialog : findChildren<QDialog *>())
+                if (dialog->isModal() && dialog->isVisible()) dialog->reject();
+            clearWorkflowSession();
+            return;
+        }
+        const int i = stages.indexOf(stage);
+        if (i < 0) return;
+        page->setProperty("stageIndex", i);
+        updateAlarmBadge();
+        const bool canRecount = i == 1 && pad::PadWsServer::instance().stageAllowed(
+            session::ConstructionSession::instance().snapshot().taskId, "PRE_WORK");
+        styleSteps(i);
+        for (int j = 0; j < steps.size(); ++j) {
+            steps[j]->setText((j < i ? QStringLiteral("✓") : QString::number(j + 1)) + " " + labels.at(j));
+            steps[j]->setEnabled(j == i || (canRecount && j == 0) || (i >= 2 && j == 1) || ((i == 1 || i == 3) && j == 2));
+            if (j) lines[j-1]->setStyleSheet(theme::text(j <= i ? theme::SUCCESS : theme::BORDER, theme::FS_HINT));
+        }
+        heading->setText(labels.at(i));
+        const auto info = session::ConstructionSession::instance().snapshot();
+        planInfo->setText(QStringList{info.lineName,info.stationName,info.workType.left(24),
+            info.startsAt.toString("MM-dd HH:mm") + " – " + info.endsAt.toString("MM-dd HH:mm")}
+            .filter(QRegularExpression("\\S")).join("   ·   "));
+        status->clear();
+        scroll->verticalScrollBar()->setValue(0);
+        next->setEnabled(i == 1);
+        next->setVisible(i < 3);
+        if (i < 3) next->setText(QStringList{tr("开始作业监护"), tr("进入工后清点"), tr("销点核对")}.at(i));
+        resume->hide();
+        const bool settingsOpen = ui->stackedWidget->currentWidget() == ui->pageSettings;
+        if (settingsOpen)
+            ui->pageSettings->setProperty("returnPage", ui->stackedWidget->indexOf(i == 1 ? ui->pageMonitor : page));
+        ui->btnMain->setVisible(i == 1);
+        if (i == 1) {
+            if (!settingsOpen) ui->btnMain->click();
+            startAllStreams();
+        } else {
+            stopAllStreams();
+            for (auto *button : ui->widgetTop->findChildren<QAbstractButton *>())
+                button->setChecked(false);
+            if (!settingsOpen) ui->stackedWidget->setCurrentWidget(page);
+        }
+        refresh();
     });
     connect(login_, &LoginWidget::loginFailed, this, [this](const QString &reason) {
         appendLog(QString::fromUtf8("登录失败：%1").arg(reason));
+        if (ui->stackedWidget->currentWidget() == login_)
+            QMessageBox::warning(this,tr("登录失败"),reason);
     });
     // 「退出程序」→ systemExit：大按钮二次确认后关窗退出（登录前唯一的程序出口）。
     connect(login_, &LoginWidget::exitProgramRequested, this, &frmMain::systemExit);
@@ -264,7 +777,7 @@ void frmMain::initNewPages()
                     }
                 });
 
-        // 面板只显示 pending 状态的报警。
+        // 仅处置或标记误报后移出待办。
         // 这类变更由人工操作触发、频率低，直接刷一次，不必再走 400ms 节流。
         connect(&AlarmManager::instance(), &AlarmManager::alarmStatusChanged,
                 this, [this](const AlarmRecord &) {
@@ -296,15 +809,13 @@ void frmMain::initNewPages()
     });
 
     // ===== 未确认报警角标 =====
-    // 导航钮去掉图标后文字矩形上移，角标必须跟着重算，否则数字压字。
-    // 尺寸从 15/12px 抬到 24/13px：触屏上这枚徽标也顺带要看得清。
     alarmBadge_ = new QLabel(ui->btnEquipCheck);
+    alarmBadge_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    alarmBadge_->setFixedSize(22, 20);
     alarmBadge_->setStyleSheet(
-        QString("QLabel { background: %1; color: white; border-radius: 12px;"
-                " font-size: %2px; font-weight: bold; min-width: 24px; max-width: 48px;"
-                " padding: 3px 6px; }")
-            .arg(theme::color(theme::DANGER))
-            .arg(theme::FS_HINT));
+        QString("QLabel { background: %1; color: white; border-radius: 10px;"
+                " font-size: 13px; font-weight: bold; padding: 0; }")
+            .arg(theme::color(theme::DANGER)));
     alarmBadge_->setAlignment(Qt::AlignCenter);
     alarmBadge_->setVisible(false);
     alarmBadge_->raise();
@@ -491,6 +1002,13 @@ bool frmMain::startPadHttpFromConfig(QString *err)
 
     pad::HttpApiContext ctx;
     ctx.countDbPath = RuntimePaths::rollCallDb(QString::fromStdString(workspace_));
+    ctx.countAllowed = [this](const QString &plan, bool person, bool after) {
+        auto &server = pad::PadWsServer::instance();
+        auto *db = rollCallService_ ? rollCallService_->getDatabase() : nullptr;
+        return db && !server.countInProgress &&
+            server.currentStage() == (after ? "POST_WORK" : "PRE_WORK") &&
+            db->countTask(plan.toStdString(), person, after) >= 0;
+    };
     ctx.countReady = [this](bool person) {
         return rollCallService_ && rollCallService_->isReady() &&
             (person || (equipmentService_ && equipmentService_->isReady()));

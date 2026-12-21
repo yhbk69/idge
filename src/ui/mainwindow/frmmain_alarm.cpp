@@ -1,3 +1,4 @@
+#include "alarm_dao.h"
 /**
  * @file frmmain_alarm.cpp
  * @brief 报警的悬浮提示、角标与 WebSocket 报警处理。
@@ -90,7 +91,9 @@
  */
 void frmMain::showAlarmToast(const AlarmRecord &alarm)
 {
-    if (!alarmToast_) return;
+    if (!alarmToast_ || alarm.taskId.isEmpty() ||
+        session::ConstructionSession::instance().snapshot().taskId != alarm.taskId ||
+        pad::PadWsServer::instance().currentStage() == "PRE_WORK") return;
 
     QDateTime dt = QDateTime::fromString(alarm.alarmTime, Qt::ISODate);
     // 围栏事件按 alarmType 区分闯入禁区与离岗，类别事件按检测类别显示。
@@ -123,7 +126,7 @@ void frmMain::showAlarmToast(const AlarmRecord &alarm)
 /**
  * @brief 刷新导航「报警数据」按钮上的未确认角标
  *
- * 数据源是 AlarmManager::unacknowledgedCount()（内存窗口内的计数）。
+ * 按当前施工计划统计所有未闭环报警。
  * 大于 99 显示 99，以免撑破角标；位置按 btnEquipCheck 当前宽度计算；
  * 计数为 0 时隐藏角标。
  * 调用点有四处：statsUpdated 信号、VideoAlarmWidget::alarmUpdated（面板刷新一并带上）、
@@ -132,14 +135,10 @@ void frmMain::showAlarmToast(const AlarmRecord &alarm)
 void frmMain::updateAlarmBadge()
 {
     if (!alarmBadge_) return;
-    int unack = AlarmManager::instance().unacknowledgedCount();
+    const int unack = AlarmDAO().unresolvedForTask(session::ConstructionSession::instance().snapshot().taskId);
     if (unack > 0) {
         alarmBadge_->setText(QString::number(unack > 99 ? 99 : unack));
-        alarmBadge_->adjustSize();
-        // 定位到按钮右上角。y=0 不是随手写的：导航钮 72 高、文字居中占 24~48，
-        // 角标高 24 贴在 0~24 正好与文字上下相切，压不到"报警数据"四个字。
-        int bw = ui->btnEquipCheck->width();
-        alarmBadge_->move(bw - alarmBadge_->width() - 4, 0);
+        alarmBadge_->move(ui->btnEquipCheck->width() - alarmBadge_->width(), 0);
         alarmBadge_->show();
         alarmBadge_->raise();
     } else {

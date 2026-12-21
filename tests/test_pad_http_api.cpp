@@ -1,3 +1,5 @@
+#include "pad_ws_server.h"
+#include <QWebSocket>
 // ============================================================================
 // test_pad_http_api.cpp — v1 HTTP `/api/` 面的线上自检（loopback 真服务端 + 真 socket）
 // ----------------------------------------------------------------------------
@@ -422,6 +424,192 @@ int main(int argc, char *argv[])
               "retry reuses original result without re-running inference");
         session::ConstructionSession::instance().logout();
     }
+    // §11.4: real HTTP, WebSocket and isolated SQLite databases, no RKNN required.
+    {
+        auto &ws = pad::PadWsServer::instance();
+        pad::ServerConfig cfg;
+        cfg.port = 18997;
+        cfg.path = "/";
+        cfg.deviceId = "EDGE-TEST";
+        QString error;
+        check(ws.start(cfg,&error),"checkout WebSocket server");
+        QWebSocket socket;
+        int terminal = 0;
+        QJsonObject event,state;
+        QObject::connect(&socket,&QWebSocket::textMessageReceived,&socket,[&](const QString &text) {
+            const auto e = QJsonDocument::fromJson(text.toUtf8()).object();
+            const auto data = e.value("data").toObject();
+            if (e.value("type")=="workflow_stage" && data.value("stage")=="CHECKED_OUT") {
+                ++terminal;
+                event = data;
+            }
+            if (e.value("type")=="session_state") state = data;
+        });
+        auto wait = [](const std::function<bool()> &condition) {
+            QElapsedTimer clock; clock.start();
+            while (!condition() && clock.elapsed()<2000) QCoreApplication::processEvents();
+            return condition();
+        };
+        bool corrected = false;
+        QObject::connect(&socket,&QWebSocket::textMessageReceived,&socket,[&](const QString &text) {
+            const auto e=QJsonDocument::fromJson(text.toUtf8()).object();
+            if (e.value("type")=="workflow_stage" && e.value("data").toObject().value("stage")=="PRE_WORK")
+                corrected=true;
+        });
+        socket.open(QUrl("ws://127.0.0.1:18997/"));
+        check(wait([&]{return socket.state()==QAbstractSocket::ConnectedState;}),"Pad connected");
+        auto &session = session::ConstructionSession::instance();
+        session::ConstructionInfo info;
+        info.taskId="FINISH";
+        info.personId="operator";
+        info.personName="test";
+        info.totalPersonCount=1;
+        info.year=2026; info.month=12; info.days=QStringList{"18"};
+        info.starttime="21:00"; info.endtime="03:00";
+        auto qr = info.toJson();
+        auto plan = qr.value("plan").toObject();
+        plan["stationId"]="S1";
+        plan["stationName"]="North";
+        qr["plan"]=plan;
+        const auto login = QString::fromUtf8(QJsonDocument(QJsonObject{
+            {"type","session_login"},{"data",QJsonObject{{"qr",qr},
+            {"source","PAD"},{"stage","PRE_WORK"}}}}).toJson(QJsonDocument::Compact));
+        socket.sendTextMessage(QString(login).replace("PRE_WORK","POST_WORK"));
+        check(wait([&]{return corrected && session.isLoggedIn() && ws.currentStage()=="PRE_WORK";}),
+              "offline Pad login accepted without skipping count prerequisites");
+        auto queryTask = [&](const QString &path,int status=200) {
+            HttpResponse r;
+            check(ask(port,get("/api/tasks"+path),&r) && r.status==status,
+                  qPrintable(QString("GET tasks%1 -> %2").arg(path).arg(r.status)));
+            return r.json.value("data").toObject();
+        };
+        const auto detail=queryTask("/FINISH");
+        check(detail.value("status")=="IN_PROGRESS" && detail.value("stationName")=="North"
+              && detail.value("endAt")=="2026-12-19T03:00:00+08:00" && detail.value("totalPersonCount")==1
+              && detail.value("plan")==plan && !detail.contains("person"),"persist plan with overnight window");
+        const auto activeArchive=queryTask("/FINISH/archive");
+        check(activeArchive.value("archivedAt").isString() && activeArchive.value("archivedAt").toString().isEmpty()
+              && activeArchive.value("alarms").toArray().isEmpty() && activeArchive.value("counts").isArray()
+              && activeArchive.value("counts").toArray().isEmpty(),"active archive empty");
+        check(queryTask("?stationId=S1&from=2026-12-18T17:00:00Z&to=2026-12-18T18:00:00Z").value("items").toArray().size()==1
+              && queryTask("?stationId=S2").value("items").toArray().isEmpty()
+              && queryTask("?stationId=S1&to=2026-12-17T00:00:00Z").value("items").toArray().isEmpty(),"plan filters");
+        queryTask("?from=bad",400);
+        queryTask("?from=2026-12-20T00:00:00Z&to=2026-12-18T00:00:00Z",400);
+        queryTask("/MISSING",404);
+        queryTask("/MISSING/archive",404);
+        check(queryTask("/T1/archive").value("counts").toArray().size()>0,"legacy count-only plan");
+        ws.stageAllowed=[&](const QString &task,const QString &stage){
+            return countDb.allowsStage(task.toStdString(),stage.toStdString());
+        };
+        ws.persistStage=[&](const QString &task,const QString &stage){
+            return countDb.saveWorkflowStage(task.toStdString(),stage.toStdString());
+        };
+        const QString url="/api/tasks/FINISH/checkout";
+        QJsonObject body{{"operatorId",info.personId}};
+        auto post = [&](QString key,int expected,int code) {
+            body["requestId"]=key;
+            HttpResponse r;
+            check(ask(port,jsonPost(url,body),&r) && r.status==expected && r.code==code,
+                  qPrintable(QString("checkout %1 code=%2 wanted=%3").arg(key).arg(r.code).arg(code)));
+            return r;
+        };
+        auto db=QSqlDatabase::addDatabase("QSQLITE","checkout-fixture");
+        db.setDatabaseName(ctx.countDbPath);
+        check(db.open(),"open count fixtures");
+        auto add = [&](QString type,QString phase,QString details,QString field) {
+            QSqlQuery q(db);
+            q.prepare("INSERT INTO pad_count_history(plan,type,phase,updated_ms,photos,details)"
+                      " VALUES('FINISH',?,?,42,'[]',?)");
+            q.addBindValue(type); q.addBindValue(phase); q.addBindValue(details);
+            check(q.exec(),"insert count");
+            body[field]=QString("CNT-%1").arg(q.lastInsertId().toLongLong(),16,10,QChar('0'));
+        };
+        const QString person=R"([{"personId":"P-1"}])";
+        const QString tool=R"([{"category":"drill","count":2}])";
+        post("",400,2001);
+        post("incomplete",409,4091);
+        add("PERSON","BEFORE",person,"personBeforeCountId");
+        add("TOOL","BEFORE",tool,"toolBeforeCountId");
+        check(ws.changeStage(info.taskId,"MONITORING","EDGE") &&
+              ws.changeStage(info.taskId,"POST_WORK","PAD"),"entered post work");
+        add("PERSON","AFTER",R"([{"personId":"P-2"}])","personAfterCountId");
+        add("TOOL","AFTER",R"([{"category":"drill","count":1}])","toolAfterCountId");
+        const auto mismatch=post("identity",409,4092).json.value("data").toObject();
+        check(mismatch.value("missingPersonIds").toArray().contains("P-1") &&
+              mismatch.value("extraPersonIds").toArray().contains("P-2"),"identity diff");
+        const auto stale=body.value("personAfterCountId");
+        add("PERSON","AFTER",person,"personAfterCountId");
+        const auto valid=body.value("personAfterCountId");
+        body["personAfterCountId"]=stale;
+        post("stale",409,4091);
+        body["personAfterCountId"]=valid;
+        check(!post("tools",409,4093).json.value("data").toObject().value("diffs").toArray().isEmpty(),"tool diff");
+        add("TOOL","AFTER",tool,"toolAfterCountId");
+        post("too-early",409,2003);
+        check(ws.changeStage(info.taskId,"CHECKOUT","PAD"),"review entered");
+        AlarmDAO dao;
+        auto alarm=makeAlarm("open-checkout",info.taskId);
+        alarm.taskId=info.taskId;
+        alarm.status="pending";
+        check(dao.insertAlarm(alarm)==1,"late alarm");
+        post("unread",409,4094);
+        check(ws.changeStage(info.taskId,"MONITORING","EDGE") &&
+              !ws.changeStage(info.taskId,"PRE_WORK","EDGE") &&
+              ws.changeStage(info.taskId,"POST_WORK","PAD") &&
+              ws.changeStage(info.taskId,"CHECKOUT","PAD"),"pending permits review, locks PRE_WORK");
+        alarm.status="rectified";
+        check(dao.insertAlarms({alarm})==1,"acknowledged but not disposed");
+        const auto blocked=post("pending",409,4094);
+        check(blocked.json.value("data").toObject().value("alarmIds").toArray().contains(alarm.id)
+              && session.isLoggedIn() && terminal==0,"pending alarm blocks checkout");
+        alarm.disposeTime=alarm.alarmTime;
+        alarm.disposeResult="fixed";
+        alarm.status="disposed";
+        check(dao.insertAlarms({alarm})==1,"dispose late alarm");
+        check(post("pending",409,4094).body==blocked.body,"replay first failure");
+        QSqlQuery fault(DatabaseManager::instance().database());
+        check(fault.exec("CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON pad_request_cache "
+                         "WHEN NEW.request_id='rollback' BEGIN SELECT RAISE(ABORT,'test'); END"),"inject receipt failure");
+        post("rollback",503,3003);
+        check(ws.checkoutState(info.taskId)==0 && session.isLoggedIn(),"failed receipt rolls back task");
+        check(fault.exec("DROP TRIGGER fail_receipt"),"restore receipt");
+        const auto ok=post("success",200,0);
+        const auto receipt=ok.json.value("data").toObject();
+        check(receipt.value("countIds").toArray().size()==4 && receipt.value("status")=="CHECKED_OUT"
+              && !session.isLoggedIn() && ws.checkoutState(info.taskId)==1,"persistent terminal");
+        check(wait([&]{return terminal==1;}) && event.value("source")=="EDGE"
+              && event.value("taskId")==info.taskId && event.value("updatedAt")==receipt.value("checkedOutAt"),
+              "WS terminal matches HTTP");
+        const auto archive=queryTask("/FINISH/archive");
+        check(archive.value("archivedAt")==receipt.value("checkedOutAt")
+              && archive.value("counts").toArray().size()==6 && archive.value("alarms").toArray().size()==1
+              && archive.value("disposals").toArray().size()==1 && archive.value("fenceVersions").isArray()
+              && queryTask("/FINISH").value("status")=="CHECKED_OUT","complete archive after logout");
+        body.remove("operatorId");
+        check(post("success",200,0).body==ok.body,"replay success before session validation");
+        body["operatorId"]=info.personId;
+        post("another",409,2003);
+        socket.sendTextMessage(R"({"type":"session_sync","data":{"taskId":"FINISH"}})");
+        check(wait([&]{return !state.isEmpty();}) && state.value("loggedIn")==false &&
+              state.value("stage").isNull() && state.value("requestedTaskStatus")=="CHECKED_OUT" &&
+              terminal==1 && socket.state()==QAbstractSocket::ConnectedState,"same WS retained, terminal not replayed");
+        socket.close();
+        check(wait([&]{return socket.state()==QAbstractSocket::UnconnectedState;}),"Pad disconnected");
+        state={};
+        socket.open(QUrl("ws://127.0.0.1:18997/"));
+        check(wait([&]{return socket.state()==QAbstractSocket::ConnectedState;}),"Pad reconnected");
+        socket.sendTextMessage(R"({"type":"session_sync","data":{"taskId":"FINISH"}})");
+        check(wait([&]{return state.value("requestedTaskStatus")=="CHECKED_OUT";}) &&
+              state.value("taskId").isNull() && state.value("qr").isNull(),"reconnect sees checked out");
+        socket.sendTextMessage(login);
+        check(wait([&]{return terminal==2;}) && !session.isLoggedIn(),"old QR cannot reopen task");
+        socket.close();
+        ws.stageAllowed={};
+        ws.persistStage={};
+        ws.stop();
+        db.close();
+    }
     // ── 1) health ──────────────────────────────────────────────────────
     {
         HttpResponse reply;
@@ -430,6 +618,7 @@ int main(int argc, char *argv[])
         const QJsonObject data = reply.json.value(QStringLiteral("data")).toObject();
         check(reply.code == 0 && data.value(QStringLiteral("ok")).toBool(),
               "契约1：信封 code=0 且 data.ok=true");
+        check(data.value("capabilities").toObject().value("checkout").toBool(),"health advertises checkout");
         const QJsonObject stream = data.value(QStringLiteral("capabilities")).toObject()
                                       .value(QStringLiteral("stream")).toObject();
         // 这两条是规约硬要求：startStop 恒 false（§6.1 无启停），maxRegions=8（§5.2 上限）
@@ -760,6 +949,15 @@ int main(int argc, char *argv[])
         const QString padFenceId = drafted.json.value(QStringLiteral("data")).toObject()
                                        .value(QStringLiteral("fenceId")).toString();
 
+        HttpResponse history;
+        check(ask(port,get("/api/tasks/"+mergeTask+"/archive"),&history) && history.status==200 &&
+              history.json.value("data").toObject().value("fenceVersions").toArray().size()==3,
+              "archive includes native and Pad fence versions, including hidden camera");
+        HttpResponse nativeDetail;
+        check(ask(port,get("/api/fences/"+nfCh0),&nativeDetail) && nativeDetail.status==200 &&
+              nativeDetail.json.value("data").toObject().value("fence").toObject().value("cameraId")=="CH1" &&
+              nativeDetail.json.value("data").toObject().value("versions").toArray().size()==1,
+              "native fence listed by edge can be opened on Pad");
         HttpResponse merged;
         check(ask(port, get(QStringLiteral("/api/fences?taskId=%1").arg(mergeTask)), &merged)
                   && merged.status == 200,
@@ -786,6 +984,14 @@ int main(int argc, char *argv[])
     // ── 13/18/19/20) 报警那四条 + keep-alive ──────────────────────────
     {
         const QString readId = QStringLiteral("aa000000000000000000000000000001");
+        for (const auto &action : QStringList{"read","dispose","false-alarm"}) {
+            HttpResponse wrong;
+            QJsonObject input{{"requestId","wrong-plan-"+action},{"taskId","OTHER"},{"measure","fixed"}};
+            for (const auto &field : {"readAt","disposedAt","markedAt"})
+                input[field]="2026-11-05T07:00:00+08:00";
+            check(ask(port,jsonPost("/api/alarms/"+readId+"/"+action,input),&wrong)
+                  && wrong.status==404 && wrong.code==2002,"reject alarm from other plan");
+        }
         HttpResponse read;
         check(ask(port, jsonPost(QStringLiteral("/api/alarms/%1/read").arg(readId),
                                  QJsonObject{{QStringLiteral("requestId"), QStringLiteral("req-read-1")},

@@ -64,8 +64,17 @@ void ConstructionDetailDialog::setupUi()
     mainLay->setContentsMargins(24, 24, 24, 24);
     mainLay->setSpacing(16);
 
-    // 不放大标题与说明文字（2026-12-04 口径）：这个框唯一的用途是把字段读出来，
-    // "这是哪一班"由字段本身回答，窗口标题「施工详情」已经说明了它是什么。
+    auto *header = new QHBoxLayout;
+    auto *title = new QLabel(tr("施工详情"));
+    title->setStyleSheet(theme::text(theme::TEXT, theme::FS_CARD, true));
+    header->addWidget(title, 1);
+    auto *close = new QPushButton(QStringLiteral("×"));
+    close->setAccessibleName(tr("关闭"));
+    close->setStyleSheet(theme::miniButton(theme::FIELD));
+    close->setAutoDefault(false);
+    connect(close, &QPushButton::clicked, this, &QDialog::reject);
+    header->addWidget(close);
+    mainLay->addLayout(header);
 
     // 逐键渲染：fields() 里有什么就列什么，加字段不改本文件（口径见 construction_session.h）。
     // 字段行数不受控（协议加键、长值折行都会撑高），所以网格包进 QScrollArea：
@@ -93,40 +102,21 @@ void ConstructionDetailDialog::setupUi()
     QtHelper::enableTouchScroll(gridScroll);   // 运行期才建的框，全量扫描扫不到它
     mainLay->addWidget(gridScroll, 1);
 
-    // 底部两颗钮分置两端、中间留弹：退出登录是**有后果**的动作（停四路检测、
-    // 合回登录门），跟"关闭"挨着放就会被一次顺手的误触替掉。
-    auto *btnRow = new QHBoxLayout();
-    btnRow->setSpacing(12);
-
-    auto *logoutBtn = new QPushButton(QString::fromUtf8("退出登录"));
-    logoutBtn->setStyleSheet(QString("QPushButton { color:%1; background:%2; border:none; border-radius:6px;"
-                                     "min-height:%3px; padding:8px 28px; font-size:%4px; }"
-                                     "QPushButton:hover { background:%5; }")
-                                 .arg(theme::color(theme::BG), theme::color(theme::DANGER))
-                                 .arg(theme::TOUCH_MAIN_MIN_H)
-                                 .arg(theme::FS_CARD)
-                                 .arg(theme::color(theme::DANGER)));
-    // 这里只记下"用户要退"并把框关掉；真正的登出由调用方在 exec() 返回后走
-    // frmMain::onLogoutRequested()。理由见头文件：那一步还要弹自己的确认框，
-    // 套在本框的模态循环里就是两层模态，确认框压在详情框下面按不到。
+    auto *btnRow = new QHBoxLayout;
+    auto *more = new QPushButton(tr("更多"));
+    more->setStyleSheet(theme::mainButton(theme::BTN_SECONDARY));
+    more->setAutoDefault(false);
+    connect(more, &QPushButton::clicked, this, &QDialog::accept);
+    btnRow->addWidget(more);
+    btnRow->addStretch();
+    auto *logoutBtn = new QPushButton(tr("退出登录"));
+    logoutBtn->setAutoDefault(false);
+    logoutBtn->setStyleSheet(theme::mainButton(theme::DANGER));
     connect(logoutBtn, &QPushButton::clicked, this, [this]() {
         logoutRequested_ = true;
         reject();
     });
     btnRow->addWidget(logoutBtn);
-    btnRow->addStretch();
-
-    auto *closeBtn = new QPushButton(QString::fromUtf8("关闭"));
-    closeBtn->setStyleSheet(QString("QPushButton { color:%1; background:%2; border:none; border-radius:6px; "
-                                    "min-height:%3px; padding:8px 28px; font-size:%4px; }"
-                                    "QPushButton:hover { background:%5; }")
-                                .arg(theme::color(theme::TEXT), theme::color(theme::BTN_SECONDARY))
-                                .arg(theme::TOUCH_MAIN_MIN_H)
-                                .arg(theme::FS_CARD)
-                                .arg(theme::color(theme::BTN_SECONDARY_HOVER)));
-    connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
-    btnRow->addWidget(closeBtn);
-
     mainLay->addLayout(btnRow);
 
     // adjustSize 在部分平台（含 offscreen）不会把窗口撑到 sizeHint，

@@ -45,6 +45,7 @@
 class QWebSocket;
 class QWebSocketServer;
 
+namespace session { struct ConstructionInfo; }
 namespace pad {
 
 struct ServerConfig {
@@ -118,8 +119,16 @@ public:
     void pushAlarmUpdate(const AlarmRecord &record);
 
     std::function<bool(const QString &, const QString &)> stageAllowed;
+    std::function<QString(const QString &)> restoreStage;
+    std::function<bool(const QString &, const QString &)> persistStage;
+    QString currentStage() const { return stage_; }
+    bool countInProgress = false;
     bool changeStage(const QString &taskId, const QString &stage, const QString &source);
     void announceLogin(const QString &source);
+    // -1 不可核实，0 未销点，1 已销点。
+    static bool rememberPlan(const session::ConstructionInfo &info);
+    static int checkoutState(const QString &taskId);
+    void finishCheckout(const QString &taskId, const QString &at);
 
 signals:
     void padLoggedIn();

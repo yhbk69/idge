@@ -1,3 +1,5 @@
+#include "plan_alarms.h"
+#include <QHash>
 // ============================================================================
 // alarm_manager.cpp - 报警管理器实现
 // ============================================================================
@@ -98,11 +100,18 @@ public:
         int depth;
         {
             std::lock_guard<std::mutex> lk(mtx_);
+            for (const auto &record : batch) ++pending_[record.taskId];
             q_.emplace_back(batch);
             depth = static_cast<int>(q_.size());
         }
         cv_.notify_one();
         return depth;
+    }
+
+    bool settled(const QString &task)
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return !pending_.contains(task) && !failed_.contains(task);
     }
 
 private:
@@ -132,8 +141,12 @@ private:
                 q_.pop_front();
             }
             AlarmDAO dao;   // 与 attachVideoClip 一致：后台线程里按次建 DAO
-            qDebug() << "AlarmManager: Inserted" << dao.insertAlarms(batch)
-                     << "alarms to database";
+            const int written = dao.insertAlarms(batch);
+            std::lock_guard<std::mutex> lk(mtx_);
+            for (const auto &record : batch) {
+                if (written != batch.size()) failed_.insert(record.taskId);
+                if (--pending_[record.taskId] == 0) pending_.remove(record.taskId);
+            }
         }
     }
 
@@ -141,10 +154,20 @@ private:
     std::mutex mtx_;
     std::condition_variable cv_;
     std::deque<QVector<AlarmRecord>> q_;
+    QHash<QString,int> pending_;
+    QSet<QString> failed_;
     bool stop_ = false;
 };
 
 } // namespace
+
+int unresolvedPlanAlarms(const QString &taskId)
+{
+    if (taskId.isEmpty() || !AlarmManager::instance().isDatabaseInitialized() ||
+        !AlarmDbWriter::get().settled(taskId)) return -1;
+    const int count = AlarmDAO().unresolvedForTask(taskId);
+    return AlarmDbWriter::get().settled(taskId) ? count : -1;
+}
 
 // 获取单例实例
 // 使用静态局部变量实现线程安全的单例

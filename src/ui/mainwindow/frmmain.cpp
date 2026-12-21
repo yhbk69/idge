@@ -269,18 +269,20 @@ void frmMain::initForm()
 
     // 6.5 登录人角标：插在 spacer 与三钮区之间，未登录时隐藏。
     //     它是 widgetTitle 的直接子件，不参与 widgetTop 的导航批量设置与文字分派。
+    // 登录人角标：app-main 顶栏同款 tonal 胶囊（hover 底 + accent 字）。
     sessionBadge_ = new QPushButton(ui->widgetTitle);
     sessionBadge_->setCursor(Qt::PointingHandCursor);
     sessionBadge_->setMinimumHeight(theme::TOUCH_MAIN_H);
     sessionBadge_->setMaximumHeight(theme::TOUCH_MAIN_H);
     sessionBadge_->setStyleSheet(
-        QString("QPushButton { color:%1; background:%2; border:1px solid %3; border-radius:6px;"
-                "padding:0 16px; font-size:%4px; }"
+        QString("QPushButton { color:%1; background:%2; border:none;"
+                "border-radius:%3px; padding:0 20px; font-size:%4px; }"
                 "QPushButton:hover { background:%5; }"
                 "QPushButton:pressed { background:%6; }")
-            .arg(theme::color(theme::TEXT), theme::color(theme::FIELD), theme::color(theme::BORDER))
+            .arg(theme::color(theme::ACCENT), theme::color(theme::HOVER))
+            .arg(theme::TOUCH_MAIN_H / 2)
             .arg(theme::FS_NAV_TOUCH)
-            .arg(theme::color(theme::HOVER), theme::color(theme::PANEL)));
+            .arg(theme::color(theme::ALT), theme::color(theme::FIELD)));
     connect(sessionBadge_, &QPushButton::clicked, this, &frmMain::openSessionDetail);
     sessionBadge_->hide();
     // 插在最后一项之前，即三钮区 widgetMenu 前方。
@@ -367,7 +369,6 @@ void frmMain::initStyle()
  *   - "数据看板" -> dashboardWidget_（数据看板）
  *   - "报警数据" -> alarmListWidget_（报警数据）
  *   - "智能识别" -> smartPage_（二维码 + OCR + 人员点名 + 设备盘点）
- *   - "调试设置" -> pageSettings（调试帮助页）
  *   - btnExit（"退出登录"）-> onLogoutRequested()，**按对象身份**分派，见下
  * 人员点名/设备盘点不是导航项：它们在智能识别页里以卡片入口 + 弹窗呈现。
  */
@@ -401,7 +402,10 @@ void frmMain::buttonClick()
     } else if (name == "数据看板") {
         ui->stackedWidget->setCurrentWidget(dashboardWidget_);
     } else if (name == "报警数据") {
-        ui->stackedWidget->setCurrentWidget(alarmListWidget_);
+        if (ui->stackedWidget->currentWidget() != alarmListWidget_) {
+            alarmListWidget_->setProperty("returnPage", ui->stackedWidget->currentIndex());
+            ui->stackedWidget->setCurrentWidget(alarmListWidget_);
+        }
     } else if (name == "智能识别") {
         ui->stackedWidget->setCurrentWidget(smartPage_);
     } else if (name == "电子围栏") {
@@ -409,10 +413,8 @@ void frmMain::buttonClick()
         // 同理：围栏页要读库并抓帧渲染，放到首帧之后再加载。
         QTimer::singleShot(0, this, [this] {
             if (fenceManageWidget_ && ui->stackedWidget->currentWidget() == fenceManageWidget_)
-                fenceManageWidget_->refresh();
+                fenceManageWidget_->openFromMonitor(videoWindow ? videoWindow->expandedChannel() : -1);
         });
-    } else if (name == "调试设置") {
-        ui->stackedWidget->setCurrentWidget(ui->pageSettings);
     }
 }
 

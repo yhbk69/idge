@@ -26,10 +26,7 @@
  * @brief 注销匹配结果页。识别在独立 QThread 中执行（Worker moveToThread 模式，
  *        信号跨线程自动队列连接回 GUI）；析构 quit()+wait() 等待识别线程退出。
  *
- * 与设备/登记结果对话框的一处差异：previous()（上一步）在同一实例内重新拉起
- * 选照并再次 startRecognition()——会 new 第二条 QThread 覆盖旧指针（旧线程此
- * 时已 finished，且两者都以 this 为 parent 随对话框回收，无悬挂 delete，但
- * 旧对象会滞留到对话框销毁，属已知实现取舍）。
+ * 返回时通过 done(3) 交由调用方重新显示原选照窗口。
  */
 class CancellationResultDialog : public QDialog {
  Q_OBJECT

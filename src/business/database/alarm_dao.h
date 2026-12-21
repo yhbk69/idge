@@ -78,6 +78,8 @@ public:
 
     // 同一条件下的总条数（分页标签与"共 N 条"用，必须和 queryByFilter 同口径）
     int countByFilter(const AlarmFilter &filter);
+    // v1 未闭环报警，按施工计划全量计数。-1 表示无法核实，禁止放行。
+    int unresolvedForTask(const QString &taskId, QVector<AlarmRecord> *recent = nullptr, int limit = 20);
 
     // 下面三个是筛选下拉的候选值 + 该值在当前时间档内的条数（点选式检索的底座，
     // 本机不做虚拟键盘，所以所有条件都得是"可点出来的"，不能是"可打出来的"）。

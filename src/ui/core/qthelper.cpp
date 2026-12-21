@@ -28,6 +28,10 @@
 //   保留只为对照，不等于可用；逐项判据见 README「注意事项」。
 // ============================================================================
 #include "qthelper.h"
+#include <QAbstractSpinBox>
+#include <QAbstractScrollArea>
+#include <QSlider>
+#include <QScrollBar>
 #include "theme.h"
 #include <QNetworkInterface>
 #include <QNetworkProxy>
@@ -513,6 +517,13 @@ void applyTouchWindowHints(QDialog *dlg)
 
 void applyTouchDialogSize(QDialog *dlg)
 {
+    if (dlg->property("countScreen").toBool()) {
+        auto *screen=dlg->parentWidget() ? QGuiApplication::screenAt(dlg->parentWidget()->window()->frameGeometry().center()) : nullptr;
+        if (!screen) screen=QGuiApplication::primaryScreen();
+        dlg->setGeometry(screen->geometry());
+        dlg->setWindowState(Qt::WindowFullScreen);
+        return;
+    }
     if (dlg->property(kDlgCompact).toBool()) return;   // 二次确认框保持紧凑
     QWidget *anchor = dlg->parentWidget() ? dlg->parentWidget()->window()
                                           : QApplication::activeWindow();
@@ -653,6 +664,24 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        // Apply to dynamically created tables, popup lists and nested scroll areas too.
+        if (event->type()==QEvent::Show) {
+            if (auto *area=qobject_cast<QAbstractScrollArea *>(watched)) {
+                area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+                area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            }
+        }
+        if (event->type()==QEvent::Wheel &&
+            (qobject_cast<QAbstractSpinBox *>(watched) || qobject_cast<QSlider *>(watched)
+             || qobject_cast<QComboBox *>(watched))) {
+            auto *widget=static_cast<QWidget *>(watched);
+            for (auto *parent=widget;parent;parent=parent->parentWidget()) {
+                if (parent->objectName()=="pageSettings") {
+                    event->ignore();
+                    return true;
+                }
+            }
+        }
         switch (event->type()) {
         case QEvent::Polish: {
             // 在窗口首次显示前改 flags，不会触发 hide/show 重入
@@ -682,7 +711,7 @@ protected:
                 dlg->setProperty(kDlgPrepared, true);
                 applyTouchDialogSize(dlg);
                 ensureTouchExitKey(dlg);
-                wireDirtySignals(dlg);
+                if (!dlg->property("countScreen").toBool()) wireDirtySignals(dlg);
                 QtHelper::enableTouchScrollAll(dlg);
             }
             return false;

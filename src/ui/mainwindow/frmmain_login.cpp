@@ -208,7 +208,11 @@ void frmMain::updateSessionBadge()
         return;
     }
     // 只显示姓名，避免与导航行争用横向空间导致截字。
-    sessionBadge_->setText(session::ConstructionInfo::display(info.personName));
+    auto font=sessionBadge_->font();
+    font.setPixelSize(26);
+    const auto name=session::ConstructionInfo::display(info.personName);
+    sessionBadge_->setToolTip(name);
+    sessionBadge_->setText(QFontMetrics(font).elidedText(name,Qt::ElideRight,155));
     sessionBadge_->show();
     sessionBadge_->raise();
 }
@@ -222,9 +226,13 @@ void frmMain::updateSessionBadge()
 void frmMain::openSessionDetail()
 {
     ConstructionDetailDialog dialog(this);
-    dialog.exec();
-    // 登出确认框在详情框关闭后再弹出。
-    if (dialog.logoutRequested()) {
+    const auto task = session::ConstructionSession::instance().snapshot().taskId;
+    const int result = dialog.exec();
+    if (task.isEmpty() || session::ConstructionSession::instance().snapshot().taskId != task) return;
+    if (result == QDialog::Accepted) {
+        ui->pageSettings->setProperty("returnPage", ui->stackedWidget->currentIndex());
+        ui->stackedWidget->setCurrentWidget(ui->pageSettings);
+    } else if (dialog.logoutRequested()) {
         onLogoutRequested();
     }
 }
@@ -233,26 +241,11 @@ void frmMain::openSessionDetail()
  * @brief 开门：登录成功（扫码或测试登录同一条路径）后的恢复动作
  *
  * 由 LoginWidget::loginSucceeded 触发（GUI 线程；扫码器也在 GUI 线程的模态框里跑）。
- * 顺序：先亮回标题栏与 widgetTop → 刷登录人角标 → 切到视频监控页 → startAllStreams()。
- *   切页在开流之前，报警面板先就位；alarmGenerated 的节流 lambda 只在
- *   当前页为 pageMonitor 时刷新面板。
- * 通过 ui->btnMain->click() 切页，复用按钮分派中的选中态归位与报警面板刷新。
- * 重复信号由 startAllStreams() 的幂等守卫处理。
+ * 先恢复登录人和围栏。登录广播按施工计划恢复阶段后再切页，避免闪过监控页。
  */
 void frmMain::onLoginSucceeded()
 {
-    if (ui->widgetTitle) {
-        ui->widgetTitle->show();
-    }
-    if (ui->widgetTop) {
-        ui->widgetTop->show();
-    }
     updateSessionBadge();
-
-    ui->stackedWidget->setCurrentWidget(ui->pageMonitor);
-    // 复用按钮分派，含选中态归位与报警面板刷新
-    ui->btnMain->click();
-
     stopAllStreams();
     // 登录后切到该施工计划的围栏（DB 里按 taskId 存的那批）；
     // 未登录时内存里没有围栏，登录后才加载并驱动检测。
@@ -278,6 +271,7 @@ void frmMain::onLoginSucceeded()
  */
 void frmMain::onLogoutRequested()
 {
+    const auto task = session::ConstructionSession::instance().snapshot().taskId;
     // 退出登录会停四路检测，属于不可逆的高代价操作：用大按钮确认框、
     // 默认落在"取消"，避免导航时误触把整条监控链断掉。
     if (QtHelper::askConfirm(nullptr, tr("退出登录"),
@@ -287,6 +281,11 @@ void frmMain::onLogoutRequested()
         return;
     }
 
+    if (!task.isEmpty() && session::ConstructionSession::instance().snapshot().taskId == task) clearWorkflowSession();
+}
+
+void frmMain::clearWorkflowSession()
+{
     stopAllStreams();
     // 限流窗口是内存态，登出时清除，避免重登后首条报警被吞掉。
     AlarmManager::instance().resetThrottles();
