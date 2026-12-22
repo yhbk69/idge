@@ -138,7 +138,7 @@ void VideoAlarmWidget::refreshAlarms()
     // 当前计划全部未闭环报警都可处置，不受内存最近 1000 条限制。
     QVector<AlarmRecord> wantedRecords;
     const auto plan = session::ConstructionSession::instance().snapshot().taskId;
-    const int total = AlarmDAO().unresolvedForTask(plan, &wantedRecords, kMaxDisplay);
+    const int total = AlarmDAO().unresolvedForTask(plan, &wantedRecords, displayLimit_);
     const qint64 fetchMs = probe.elapsed();
     QStringList wantedIds;
     for (const auto &alarm : wantedRecords) wantedIds.append(alarm.id);

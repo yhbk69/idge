@@ -34,6 +34,7 @@ class VideoAlarmWidget : public QWidget
     Q_OBJECT
 public:
     explicit VideoAlarmWidget(QWidget *parent = nullptr);
+    void showAllPending() { displayLimit_ = -1; }
 
     // 把面板对齐到"最近 kMaxDisplay 条未处理报警"。
     // 已确认/已处置/误报一律不显示：这块面板是工人的待办，不是历史流水。
@@ -74,7 +75,7 @@ private:
     // 面板最多显示最近 20 条：这是"侧栏一屏能看几条"（实测 ~12 条 72px 卡片）
     // 再留一点滚动余量定的，不是内存窗口的容量（那是 AlarmManager 的 1000 条）。
     // 调大它会线性抬高每次刷新的建 widget 数量，先看 perfProbe 的 created 计数再动。
-    static const int kMaxDisplay = 20;
+    int displayLimit_ = 20;
 
     // 【缩略图补读】抓拍是解码线程异步落盘的：deliverAlarms 先拿到路径就入库/发信号，
     // SnapWriter 之后才把 JPEG 写出来。卡片建出来时文件可能还没写完（exists 失败）或

@@ -29,21 +29,14 @@ Reply conflict(int code, const QString &message, const QJsonObject &data = {})
     return r;
 }
 
-Reply evaluate(const QString &path, const QString &task, const QJsonObject &body,
-               QSqlDatabase db, const QString &key, const QString &at)
-{
-    const auto operatorId = body.value("operatorId").toString().trimmed();
-    if (operatorId.isEmpty() || task.trimmed().isEmpty())
-        return padhttp::replyBadRequest("缺少销点人工号或施工计划");
-    const int terminal = PadWsServer::checkoutState(task);
-    if (terminal < 0) return unavailable();
-    if (terminal) return padhttp::replyConflict("施工计划已销点");
-    const auto &session = session::ConstructionSession::instance();
-    auto &ws = PadWsServer::instance();
-    if (!session.isLoggedIn() || session.snapshot().taskId != task)
-        return padhttp::replyConflict("施工计划与当前登录会话不符");
-    if (ws.countInProgress) return padhttp::replyConflict("清点尚未结束");
+struct Snapshot {
+    QMap<QString,int> entries[4];
+    QJsonArray ids;
+    bool matches() const { return entries[0] == entries[1] && entries[2] == entries[3]; }
+};
 
+Reply readCounts(const QString &path, const QString &task, const QJsonObject *expected, Snapshot &snapshot)
+{
     const QString name = "checkout-counts";
     auto counts = QSqlDatabase::contains(name) ? QSqlDatabase::database(name,false)
                                                : QSqlDatabase::addDatabase("QSQLITE",name);
@@ -65,13 +58,13 @@ Reply evaluate(const QString &path, const QString &task, const QJsonObject &body
     q.addBindValue(task);
     if (!q.exec()) return unavailable();
     const QStringList fields{"personBeforeCountId","personAfterCountId","toolBeforeCountId","toolAfterCountId"};
-    QMap<QString,int> entries[4];
-    QJsonArray ids;
+    auto &entries = snapshot.entries;
+    auto &ids = snapshot.ids;
     while (q.next()) {
         const int i = q.value(0).toInt();
         const auto id = QString("CNT-%1").arg(q.value(1).toLongLong(),16,10,QChar('0'));
         const auto data = QJsonDocument::fromJson(q.value(2).toByteArray());
-        if (q.value(1).isNull() || body.value(fields.at(i)).toString() != id || !data.isArray())
+        if (q.value(1).isNull() || (expected && expected->value(fields.at(i)).toString() != id) || !data.isArray())
             return conflict(4091,"清点记录缺失或已更新，请重新同步",{{"field",fields.at(i)}});
         ids.append(id);
         for (const auto &value : data.array()) {
@@ -84,6 +77,29 @@ Reply evaluate(const QString &path, const QString &task, const QJsonObject &body
         }
     }
     if (ids.size() != 4) return unavailable();
+    return padhttp::replyOk(QJsonObject{});
+}
+
+Reply evaluate(const QString &path, const QString &task, const QJsonObject &body,
+               QSqlDatabase db, const QString &key, const QString &at)
+{
+    const auto operatorId = body.value("operatorId").toString().trimmed();
+    if (operatorId.isEmpty() || task.trimmed().isEmpty())
+        return padhttp::replyBadRequest("缺少销点人工号或施工计划");
+    const int terminal = PadWsServer::checkoutState(task);
+    if (terminal < 0) return unavailable();
+    if (terminal) return padhttp::replyConflict("施工计划已销点");
+    const auto &session = session::ConstructionSession::instance();
+    auto &ws = PadWsServer::instance();
+    if (!session.isLoggedIn() || session.snapshot().taskId != task)
+        return padhttp::replyConflict("施工计划与当前登录会话不符");
+    if (ws.countInProgress) return padhttp::replyConflict("清点尚未结束");
+
+    Snapshot snapshot;
+    auto result = readCounts(path, task, &body, snapshot);
+    if (result.status != 200) return result;
+    const auto &ids = snapshot.ids;
+    const auto &entries = snapshot.entries;
     if (entries[0] != entries[1]) {
         QJsonArray missing,extra;
         for (const auto &id : entries[0].keys()) if (!entries[1].contains(id)) missing.append(id);
@@ -111,7 +127,7 @@ Reply evaluate(const QString &path, const QString &task, const QJsonObject &body
         if (!alarms.exec()) return unavailable();
         QJsonArray pending;
         while (alarms.next()) pending.append(alarms.value(0).toString());
-        return conflict(4094,"存在待处置报警，请返回监护处理",{{"alarmIds",pending}});
+        return conflict(4094,"仍有报警待处置",{{"alarmIds",pending}});
     }
     if (ws.currentStage() != "CHECKOUT")
         return padhttp::replyConflict("请先进入销点核对阶段");
@@ -128,6 +144,12 @@ Reply evaluate(const QString &path, const QString &task, const QJsonObject &body
                                        {"checkedOutAt",at},{"countIds",ids}});
 }
 } // namespace
+
+bool checkoutCountsMatch(const QString &path, const QString &task)
+{
+    Snapshot snapshot;
+    return readCounts(path,task,nullptr,snapshot).status == 200 && snapshot.matches();
+}
 
 padhttp::Reply checkoutTask(const QString &path, const QString &task, const QJsonObject &body)
 {

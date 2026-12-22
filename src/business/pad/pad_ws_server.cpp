@@ -444,10 +444,9 @@ bool PadWsServer::changeStage(const QString &taskId, const QString &stage, const
         return true;
     }
     const QStringList order{"PRE_WORK","MONITORING","POST_WORK","CHECKOUT"};
-    // 工后仍可回监护处置报警。仅工前入口受 AFTER 记录锁保护。
-    const bool back = (stage_ == "CHECKOUT" && stage == "POST_WORK") ||
-                      (stage_ == "MONITORING" && stage == "PRE_WORK") ||
-                      ((stage_ == "POST_WORK" || stage_ == "CHECKOUT") && stage == "MONITORING");
+    // 销点核对阶段在本页处置报警，进入后不可回退。
+    const bool back = (stage_ == "MONITORING" && stage == "PRE_WORK") ||
+                      (stage_ == "POST_WORK" && stage == "MONITORING");
     if (countInProgress || stage_.isEmpty() || (!back && order.indexOf(stage) != order.indexOf(stage_) + 1))
         return false;
     if (!stageAllowed || !stageAllowed(taskId, stage)) return false;

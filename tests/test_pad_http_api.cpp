@@ -538,14 +538,17 @@ int main(int argc, char *argv[])
         const auto mismatch=post("identity",409,4092).json.value("data").toObject();
         check(mismatch.value("missingPersonIds").toArray().contains("P-1") &&
               mismatch.value("extraPersonIds").toArray().contains("P-2"),"identity diff");
+        check(!pad::checkoutCountsMatch(ctx.countDbPath,info.taskId),"identity mismatch blocks review");
         const auto stale=body.value("personAfterCountId");
         add("PERSON","AFTER",person,"personAfterCountId");
+        check(!pad::checkoutCountsMatch(ctx.countDbPath,info.taskId),"tool mismatch blocks review");
         const auto valid=body.value("personAfterCountId");
         body["personAfterCountId"]=stale;
         post("stale",409,4091);
         body["personAfterCountId"]=valid;
         check(!post("tools",409,4093).json.value("data").toObject().value("diffs").toArray().isEmpty(),"tool diff");
         add("TOOL","AFTER",tool,"toolAfterCountId");
+        check(pad::checkoutCountsMatch(ctx.countDbPath,info.taskId),"recount permits review");
         post("too-early",409,2003);
         check(ws.changeStage(info.taskId,"CHECKOUT","PAD"),"review entered");
         AlarmDAO dao;
@@ -554,10 +557,8 @@ int main(int argc, char *argv[])
         alarm.status="pending";
         check(dao.insertAlarm(alarm)==1,"late alarm");
         post("unread",409,4094);
-        check(ws.changeStage(info.taskId,"MONITORING","EDGE") &&
-              !ws.changeStage(info.taskId,"PRE_WORK","EDGE") &&
-              ws.changeStage(info.taskId,"POST_WORK","PAD") &&
-              ws.changeStage(info.taskId,"CHECKOUT","PAD"),"pending permits review, locks PRE_WORK");
+        check(!ws.changeStage(info.taskId,"MONITORING","EDGE") &&
+              !ws.changeStage(info.taskId,"POST_WORK","PAD"),"review locks previous stages");
         alarm.status="rectified";
         check(dao.insertAlarms({alarm})==1,"acknowledged but not disposed");
         const auto blocked=post("pending",409,4094);

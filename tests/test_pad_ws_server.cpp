@@ -535,19 +535,17 @@ try {
             const auto review = recorder.lastOfType("workflow_stage").value("data").toObject();
             check(review.value("stage") == "CHECKOUT" && review.value("source") == "PAD"
                   && seen.size() == 8, "pending permits Pad review without ending session");
-            check(server.changeStage(info.taskId,"MONITORING","PAD") &&
-                  !server.changeStage(info.taskId,"PRE_WORK","EDGE") &&
-                  !server.changeStage(info.taskId,"PRE_WORK","PAD"), "return for alarms, no recount");
+            check(!server.changeStage(info.taskId,"MONITORING","PAD") &&
+                  !server.changeStage(info.taskId,"POST_WORK","EDGE") &&
+                  !server.changeStage(info.taskId,"PRE_WORK","PAD"), "review locks all earlier stages");
             fixture.status = "rectified";
             check(dao.insertAlarms({fixture}) == 1, "acknowledge alarm");
-            check(server.changeStage(info.taskId,"POST_WORK","EDGE") &&
-                  server.changeStage(info.taskId,"CHECKOUT","PAD"), "acknowledged alarms visible in review");
+            check(server.changeStage(info.taskId,"CHECKOUT","PAD"), "remain in review");
             fixture.status = "disposed";
             check(dao.insertAlarms({fixture}) == 1, "dispose alarm");
-            check(server.changeStage(info.taskId,"CHECKOUT","PAD") &&
-                  server.changeStage(info.taskId,"MONITORING","EDGE") &&
-                  recorder.waitFor(mark + 14) == mark + 14 && seen.last() == "MONITORING",
-                  "review after disposal and return to monitor");
+            check(!server.changeStage(info.taskId,"MONITORING","EDGE") &&
+                  recorder.waitFor(mark + 10) == mark + 10 && seen.last() == "CHECKOUT",
+                  "disposal does not unlock review");
             QObject::disconnect(connection);
             server.stageAllowed = {};
             sessionState.logout();

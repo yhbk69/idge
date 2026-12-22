@@ -224,17 +224,23 @@ void frmMain::initNewPages()
     auto &workflow = pad::PadWsServer::instance();
     workflow.restoreStage = [this](const QString &task) {
         auto *db = rollCallService_ ? rollCallService_->getDatabase() : nullptr;
-        return db ? QString::fromStdString(db->workflowStage(task.toStdString())) : QStringLiteral("PRE_WORK");
+        const auto stage = db ? QString::fromStdString(db->workflowStage(task.toStdString())) : QStringLiteral("PRE_WORK");
+        // 旧版本允许带差异进入核对，升级后先补齐这些计划的工后记录。
+        if (stage == "CHECKOUT" && !pad::checkoutCountsMatch(
+                RuntimePaths::rollCallDb(QString::fromStdString(workspace_)),task)) return QStringLiteral("POST_WORK");
+        return stage;
     };
     workflow.persistStage = [this](const QString &task, const QString &stage) {
         auto *db = rollCallService_ ? rollCallService_->getDatabase() : nullptr;
         return db && db->saveWorkflowStage(task.toStdString(), stage.toStdString());
     };
     workflow.stageAllowed = [this](const QString &task, const QString &stage) {
+        if (stage == "CHECKOUT" && !pad::checkoutCountsMatch(
+                RuntimePaths::rollCallDb(QString::fromStdString(workspace_)),task)) return false;
         return rollCallService_ && rollCallService_->getDatabase() &&
             rollCallService_->getDatabase()->allowsStage(task.toStdString(), stage.toStdString());
     };
-    // 与 Pad 共用阶段信号。点击步骤只提交请求，成功后才更新页面。
+    // 标题只显示进度，阶段变更由底部按钮或 Pad 发起。
     const QStringList stages{"PRE_WORK", "MONITORING", "POST_WORK", "CHECKOUT"};
     const QStringList labels{tr("工前清点"), tr("作业监护"), tr("工后清点"), tr("销点核对")};
     struct WorkflowBar : QFrame {
@@ -302,14 +308,12 @@ void frmMain::initNewPages()
     planInfo->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     planInfo->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
     planRow->addWidget(planInfo, 1);
-    // 终态操作与底部的阶段切换分开放置，避免连续触摸直接销点。
     auto *checkout = new QPushButton(tr("确认销点"));
     const auto primary=theme::miniButton(theme::ACCENT)+
         QString("QPushButton:disabled{background:%1;color:%2;border:1px solid %3;}")
             .arg(theme::color(theme::FIELD),theme::color(theme::TEXT_MUTED),theme::color(theme::BORDER));
     checkout->setStyleSheet(primary);
     checkout->hide();
-    planRow->addWidget(checkout);
     connect(checkout, &QPushButton::clicked, this, [this, checkout] {
         const auto info = session::ConstructionSession::instance().snapshot();
         QJsonObject body = checkout->property("reviewed").toJsonObject();
@@ -322,31 +326,30 @@ void frmMain::initNewPages()
         const auto result = QJsonDocument::fromJson(reply.body).object();
         if (reply.status != 200)
             QMessageBox::warning(this,tr("未销点"),result.value("message").toString());
-        else
-            QMessageBox::information(this,tr("销点成功"),tr("施工计划 %1 已销点").arg(info.taskId));
     });
     body->addLayout(planRow);
-    auto *cards = new QHBoxLayout;
-    body->addLayout(cards, 1);
+    auto *columns = new QHBoxLayout;
+    columns->setSpacing(16);
+    body->addLayout(columns, 1);
+    auto *pendingList = new VideoAlarmWidget;
+    pendingList->showAllPending();
+    pendingList->setMinimumHeight(240);
+    pendingList->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);
+    pendingList->hide();
+    columns->addWidget(pendingList,1);
+    auto *countPanel = new QWidget;
+    countPanel->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    columns->addWidget(countPanel,1);
+    auto *panelLayout = new QVBoxLayout(countPanel);
+    panelLayout->setContentsMargins(0,0,0,0);
+    auto *cards = new QBoxLayout(QBoxLayout::LeftToRight);
+    panelLayout->addLayout(cards,1);
     cards->setSpacing(20);
     QList<QLabel *> totals, checks, lines, chips, summaries;
     QList<CountGallery *> galleries;
     auto *attendance=new QProgressBar;
     attendance->setTextVisible(false);
     attendance->setFixedHeight(7);
-    auto *alarmCard=new QFrame;
-    alarmCard->setObjectName("alarmReview");
-    alarmCard->setStyleSheet(QString("QFrame#alarmReview{background:%1;border-radius:16px;}").arg(theme::color(theme::PANEL)));
-    auto *alarmRow=new QHBoxLayout(alarmCard);
-    alarmRow->setContentsMargins(20,14,20,14);
-    auto *alarmTitle=new QLabel(tr("报警处置"));
-    alarmTitle->setStyleSheet(theme::text(theme::TEXT,theme::FS_CARD,true));
-    alarmRow->addWidget(alarmTitle);
-    alarmRow->addStretch();
-    auto *alarmState=new QLabel;
-    alarmRow->addWidget(alarmState);
-    body->addWidget(alarmCard);
-    alarmCard->hide();
     QList<QPushButton *> countButtons;
     for (int i = 0; i < 2; ++i) {
         auto *card = new QFrame;
@@ -395,13 +398,11 @@ void frmMain::initNewPages()
         cards->addWidget(card,1);
     }
     auto *link = new QLabel;
-    QList<QPushButton *> steps;
+    QList<QLabel *> steps;
     auto navigate = [this, stages, page](int index) {
-        if (index == page->property("stageIndex").toInt()) {
-            if (index == 1) ui->btnMain->click();
-            else ui->stackedWidget->setCurrentWidget(page);
-            return;
-        }
+        const int current = page->property("stageIndex").toInt();
+        if (current < 0 || current >= 3 || index < 0 || index >= stages.size() ||
+            qAbs(index-current) != 1) return;
         const auto task = session::ConstructionSession::instance().snapshot().taskId;
         auto &server = pad::PadWsServer::instance();
         if (index == 2 && server.currentStage() == "MONITORING") {
@@ -415,8 +416,10 @@ void frmMain::initNewPages()
             if (server.currentStage() != "MONITORING" ||
                 session::ConstructionSession::instance().snapshot().taskId != task) return;
         }
+        if (server.currentStage() != stages.at(current)) return;
         if (server.changeStage(task, stages.at(index), "EDGE")) return;
         QMessageBox::information(this, tr("作业阶段"),
+            index == 3 ? tr("请重新核对工前、工后清点记录。") :
             index == 0 ? tr("已有工后清点记录，工前清点已锁定。") :
             tr("当前清点记录不满足阶段切换条件。"));
     };
@@ -425,20 +428,22 @@ void frmMain::initNewPages()
             lines << new QLabel(QStringLiteral("─"));
             top->addWidget(lines.last());
         }
-        auto *step = new QPushButton(QString::number(i + 1) + " " + labels.at(i));
+        auto *step = new QLabel;
+        step->setAlignment(Qt::AlignCenter);
+        step->setAttribute(Qt::WA_TransparentForMouseEvents);
+        step->setFixedHeight(60);
         steps << step;
         top->addWidget(step);
-        connect(step, &QPushButton::clicked, this, [navigate, i] { navigate(i); });
     }
     top->addLayout(rightActions, 1);
     auto *header = static_cast<WorkflowBar *>(top->parentWidget());
     auto styleSteps = [header, steps, lines](int stage) {
-        const auto metrics = header->compact
-            ? QStringLiteral("QPushButton{padding:9px 2px;font-size:21px;font-weight:600;}")
-            : QStringLiteral("QPushButton{padding:9px 8px;font-size:23px;font-weight:600;}");
         for (int j = 0; j < steps.size(); ++j) {
             const auto *tone = j < stage ? theme::SUCCESS : j == stage ? theme::ACCENT : theme::FIELD;
-            steps[j]->setStyleSheet(theme::miniButton(tone) + metrics);
+            steps[j]->setStyleSheet(QString("QLabel{background:%1;color:%2;border-radius:10px;"
+                "padding:0 %3px;font-size:%4px;font-weight:600;}")
+                .arg(theme::color(tone),j <= stage ? QStringLiteral("white") : theme::color(theme::TEXT))
+                .arg(header->compact ? 2 : 9).arg(header->compact ? 21 : 23));
         }
         for (auto *line : lines) line->setMaximumWidth(header->compact ? 0 : QWIDGETSIZE_MAX);
     };
@@ -477,19 +482,22 @@ void frmMain::initNewPages()
         if (pad::PadWsServer::instance().currentStage() != "MONITORING") return;
         ui->btnData->click();
     });
-    auto *resume = new QPushButton(tr("‹  返回监护"));
-    resume->setStyleSheet(theme::miniButton(theme::FIELD));
-    resume->hide();
-    leftActions->insertWidget(0,resume);
-    connect(resume, &QPushButton::clicked, this, [navigate] { navigate(1); });
     bottom->addWidget(link);
-    bottom->addStretch();
+    bottom->addSpacing(16);
     auto *status = new QLabel;
     status->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    status->setAlignment(Qt::AlignCenter);
     status->setWordWrap(true);
     bottom->addWidget(status, 1);
+    auto *resume = new QPushButton;
+    resume->setStyleSheet(theme::miniButton(theme::FIELD));
+    bottom->addWidget(resume);
+    connect(resume, &QPushButton::clicked, this, [navigate,page] {
+        navigate(page->property("stageIndex").toInt() - 1);
+    });
     auto *next = new QPushButton;
     bottom->addWidget(next);
+    bottom->addWidget(checkout);
     next->setStyleSheet(primary);
     connect(next, &QPushButton::clicked, this, [page, navigate] {
         const int i = page->property("stageIndex").toInt();
@@ -502,6 +510,11 @@ void frmMain::initNewPages()
         link->setText(clients ? tr("Pad 已连接 · %1").arg(clients) : tr("Pad 未连接"));
         link->setStyleSheet(theme::text(clients ? theme::SUCCESS : theme::TEXT_MUTED, theme::FS_HINT));
         if (ui->stackedWidget->currentWidget() == ui->pageMonitor) {
+            const auto task = session::ConstructionSession::instance().snapshot().taskId;
+            auto &server = pad::PadWsServer::instance();
+            resume->setText(tr("返回工前清点"));
+            resume->setVisible(server.stageAllowed && server.stageAllowed(task,"PRE_WORK"));
+            next->setEnabled(true);
             if (videoAlarmWidget_) videoAlarmWidget_->refreshAlarms();
             updateAlarmBadge();
             return;
@@ -575,19 +588,22 @@ void frmMain::initNewPages()
         const bool hasAfter = counts.contains("PERSONAFTER") || counts.contains("TOOLAFTER");
         const bool ready = ok && details.contains("PERSON"+phase) && details.contains("TOOL"+phase);
         const int open = current == 3 ? unresolvedPlanAlarms(info.taskId) : 0;
+        const bool reviewing = current == 3;
         const bool matched = ok && details.size() == 4 &&
             details.value("PERSONBEFORE") == details.value("PERSONAFTER") &&
             details.value("TOOLBEFORE") == details.value("TOOLAFTER");
         checkout->setProperty("reviewed",reviewed);
-        checkout->setVisible(current == 3);
-        checkout->setEnabled(current == 3 && matched && open == 0 && !info.personId.isEmpty());
-        resume->setVisible(current >= 2);
-        steps[1]->setEnabled(current >= 2 || (current == 0 && ready && !hasAfter));
-        next->setEnabled(ready);
-        alarmCard->setVisible(current==3);
-        alarmState->setText(open<0 ? tr("状态待核实") : open ? tr("%1 条未处理").arg(open) : tr("无未处理报警"));
-        alarmState->setStyleSheet(theme::text(open==0?theme::SUCCESS:theme::DANGER,theme::FS_BODY,true));
-        status->setText(!ok ? tr("清点记录不可用") : current==3 && info.personId.isEmpty()
+        checkout->setVisible(reviewing);
+        checkout->setEnabled(reviewing && matched && open == 0 && !info.personId.trimmed().isEmpty());
+        resume->setText(tr("返回作业监护"));
+        resume->setVisible(current == 2);
+        next->setEnabled(current == 2 ? matched : ready);
+        pendingList->setVisible(reviewing);
+        if (reviewing) pendingList->refreshAlarms();
+        cards->setSpacing(reviewing ? 12 : 20);
+        cards->setDirection(reviewing ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        status->setText(!ok ? tr("清点记录不可用") : current == 2 && ready && !matched
+                        ? tr("清点不一致，请重新清点") : current==3 && info.personId.isEmpty()
                         ? tr("缺少销点人工号") : QString());
         for (int i = 0; i < 2; ++i) {
             const QString type = i ? "TOOL" : "PERSON";
@@ -599,9 +615,14 @@ void frmMain::initNewPages()
                                            : (current == 0 ? tr("开始工前清点") : tr("开始工后清点")));
             const QString key = type + phase;
             const bool valid = details.contains(key);
-            chips[i]->setText(!ok ? tr("不可用") : valid ? tr("已确认") : done ? tr("记录异常") : tr("待清点"));
+            const bool mismatch = valid && current >= 2 && details.contains(type+"BEFORE") &&
+                                  details.value(type+"BEFORE") != details.value(key);
+            chips[i]->setText(!ok ? tr("不可用") : mismatch ? tr("有差异") :
+                              reviewing && valid && details.contains(type+"BEFORE")
+                                  ? (i ? tr("类别和数量一致") : tr("人员身份一致")) :
+                              valid ? tr("已确认") : done ? tr("记录异常") : tr("待清点"));
             chips[i]->setStyleSheet(QString("background:%1;color:%2;border-radius:12px;padding:5px 12px;font-size:%3px;")
-                .arg(theme::color(theme::FIELD), theme::color(valid ? theme::SUCCESS : theme::TEXT_MUTED))
+                .arg(theme::color(theme::FIELD), theme::color(mismatch ? theme::DANGER : valid ? theme::SUCCESS : theme::TEXT_MUTED))
                 .arg(theme::FS_HINT));
             auto value=[&](const QString &which) {
                 return details.contains(which) ? counts.value(which) : QStringLiteral("—");
@@ -619,7 +640,8 @@ void frmMain::initNewPages()
             const QString second=metric(current==0?(i?tr("总数"):tr("实到")):tr("工后"),current==0?before:after,unit,theme::ACCENT);
             totals[i]->setText(first+" &nbsp; &nbsp; | &nbsp; &nbsp; "+second);
             const auto source=done?key:type+"BEFORE";
-            galleries[i]->setImages(images.value(source),faces.value(source));
+            galleries[i]->setVisible(!reviewing);
+            if (!reviewing) galleries[i]->setImages(images.value(source),faces.value(source));
             QString summary;
             if (done && !valid) summary=tr("记录异常");
             else if (i && details.contains(source)) {
@@ -640,7 +662,7 @@ void frmMain::initNewPages()
             summaries[i]->setVisible(ok && !summary.isEmpty());
             const bool compare = ok && current >= 2
                 && details.contains(type+"BEFORE") && details.contains(type+"AFTER");
-            checks[i]->setVisible(compare);
+            checks[i]->setVisible(compare && (!reviewing || mismatch));
             if (compare) {
                 const auto beforeItems=details.value(type+"BEFORE");
                 const auto afterItems=details.value(type+"AFTER");
@@ -687,10 +709,12 @@ void frmMain::initNewPages()
         fence->setVisible(stage == 1 && active);
 
         resume->hide();
+        checkout->setVisible(active && stage == 3);
         next->setVisible(active && stage < 3);
         status->setVisible(active);
         if (active) refresh();
     });
+    connect(pendingList,&VideoAlarmWidget::alarmUpdated,this,refresh,Qt::QueuedConnection);
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, refresh);
     timer->start(2000);
@@ -709,12 +733,9 @@ void frmMain::initNewPages()
         if (i < 0) return;
         page->setProperty("stageIndex", i);
         updateAlarmBadge();
-        const bool canRecount = i == 1 && pad::PadWsServer::instance().stageAllowed(
-            session::ConstructionSession::instance().snapshot().taskId, "PRE_WORK");
         styleSteps(i);
         for (int j = 0; j < steps.size(); ++j) {
             steps[j]->setText((j < i ? QStringLiteral("✓") : QString::number(j + 1)) + " " + labels.at(j));
-            steps[j]->setEnabled(j == i || (canRecount && j == 0) || (i >= 2 && j == 1) || ((i == 1 || i == 3) && j == 2));
             if (j) lines[j-1]->setStyleSheet(theme::text(j <= i ? theme::SUCCESS : theme::BORDER, theme::FS_HINT));
         }
         heading->setText(labels.at(i));
@@ -726,7 +747,7 @@ void frmMain::initNewPages()
         scroll->verticalScrollBar()->setValue(0);
         next->setEnabled(i == 1);
         next->setVisible(i < 3);
-        if (i < 3) next->setText(QStringList{tr("开始作业监护"), tr("进入工后清点"), tr("销点核对")}.at(i));
+        if (i < 3) next->setText(QStringList{tr("开始作业监护"), tr("进入工后清点"), tr("进入销点")}.at(i));
         resume->hide();
         const bool settingsOpen = ui->stackedWidget->currentWidget() == ui->pageSettings;
         if (settingsOpen)

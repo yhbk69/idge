@@ -88,6 +88,7 @@ bool channelUp(const HttpApiContext &ctx, int channel);
 
 /// 各章节自己的注册函数（拆开的目的是让自测能只装一节，见各 .cpp 文件头）
 padhttp::Reply checkoutTask(const QString &countDbPath, const QString &taskId, const QJsonObject &body);
+bool checkoutCountsMatch(const QString &path, const QString &task);
 void registerTaskRoutes(PadHttpServer *server, const HttpApiContext &ctx);
 bool addCountPlans(const HttpApiContext &ctx,const QString &id,QMap<QString,QJsonObject> &rows);
 bool archiveCounts(const HttpApiContext &ctx, const QString &task, QJsonArray *records);

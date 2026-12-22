@@ -232,7 +232,7 @@ void AlarmDetailDialog::setupUi()
         auto *context = new QLabel(lines.join("\n"));
         context->setTextFormat(Qt::PlainText);
         context->setWordWrap(true);
-        context->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+        context->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
         infoPanelLay->addWidget(context);
     }
     infoPanelLay->addStretch();
@@ -272,7 +272,7 @@ void AlarmDetailDialog::setupUi()
     QtHelper::enableTouchScroll(infoScroll);
     details_ = infoScroll;
     contentRow->addWidget(details_, 2);
-    mainLay->insertWidget(0,actions_);
+    mainLay->addWidget(actions_);
     for (auto *button : findChildren<QPushButton *>()) button->setAutoDefault(false);
 }
 
@@ -360,7 +360,7 @@ void AlarmDetailDialog::setupVideoPane(QVBoxLayout *mediaCol)
     imageLabel_->setStyleSheet(QString("background:%1;border-radius:10px;").arg(theme::color(theme::BG)));
     clipHint_ = new QLabel;
     clipHint_->setAlignment(Qt::AlignCenter);
-    clipHint_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    clipHint_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
     clipView_ = new GLVideoWidget(videoPane_);
     clipView_->setMinimumSize(320, 180);
 
@@ -660,7 +660,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
     QHBoxLayout *remarkLay = new QHBoxLayout();
     remarkLay->setSpacing(10);
     QLabel *remarkLbl = new QLabel(QString::fromUtf8("整改意见"), disposeForm_);
-    remarkLbl->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    remarkLbl->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
     remarkLay->addWidget(remarkLbl);
     disposeRemark_ = new QLineEdit(disposeForm_);
     disposeRemark_->setPlaceholderText(QString::fromUtf8("选填"));
@@ -702,7 +702,7 @@ void AlarmDetailDialog::setupDisposeArea(QVBoxLayout *mainLay)
 
     photoCountLabel_ = new QLabel(
         QString::fromUtf8("照片 0/%1 张").arg(kMaxDisposePhotos), disposeForm_);
-    photoCountLabel_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_HINT));
+    photoCountLabel_->setStyleSheet(theme::text(theme::TEXT_MUTED, theme::FS_BODY));
     form->addLayout(photoLay);
     form->addWidget(photoCountLabel_);
 
