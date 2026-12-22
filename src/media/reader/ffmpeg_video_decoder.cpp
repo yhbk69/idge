@@ -88,6 +88,8 @@
 #include "perf_probe.h"
 #include "qt_image_utils.h"   // thumbnailSidecarPath：抓拍 sidecar 的命名规则只留一份
 #include "model_registry.h"
+#include "fence_depth.h"
+#include <QMap>
 
 #include <QDebug>
 #include <QElapsedTimer>
@@ -587,7 +589,7 @@ private:
 //   保活 1.5 秒：推理约 10Hz（每 3 帧一次），够跨过偶发漏检与短暂遮挡，
 //   又短到"走出去再回来"能被认成新事件。
 static constexpr float kFenceTrackIouThr = 0.3f;
-static constexpr long long kFenceTrackKeepNs = 1500LL * 1000000LL;
+
 
 // 守护跨槽配对容差（审计 P1-4）：两槽最新一批的 od.time 差在此窗口内即可推进
 // 状态机。推理每 3 帧一批，CSI ~7.5fps 时一批 ~400ms，1 秒覆盖"慢一侧落后一批"，
@@ -1089,6 +1091,16 @@ void FFmpegVideoDecoder::buildCascadeTasks()
         resolved.append(fb);
     }
 
+    const auto fenceModel = cfg.taskModel("fence_person");
+    auto &library = ModelRegistry::instance();
+    if (std::none_of(resolved.begin(),resolved.end(),[&](const ResolvedSlot &s){return s.libId==fenceModel;}) &&
+        library.meta(fenceModel).classes.contains(geofence::FenceManager::instance().alarmClass())) {
+        ResolvedSlot extra;
+        extra.libId=fenceModel;
+        extra.modelPath=library.modelPath(fenceModel);
+        extra.labelPath=library.labelPath(fenceModel);
+        resolved.append(extra);
+    }
     // 进程级轮转：核掩码是位标志（CORE_0=1/CORE_1=2/CORE_2=4），
     // 四路解码器共享一个计数器才能让三个核真的被轮流用上。
     static std::atomic<unsigned> nextCore{0};
@@ -1526,6 +1538,8 @@ void FFmpegVideoDecoder::decodeLoop()
         explicit LiveGuard(std::atomic<int> &cnt) : c(cnt) { ++c; }
         ~LiveGuard() { --c; }
     } liveGuard{liveLoops_};
+
+
 
     for (;;) {
         const PassEnd end = decodeOnce();
@@ -2028,6 +2042,12 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
     int frame_count = 0;
     int looped = 0;          // 文件源 loop 回卷了几次（收尾日志用，现场核对"是不是在同一段循环"）
     boxSmoother_.clear();
+    FenceDepth depth;
+    const auto depthPath=ModelRegistry::instance().modelPath(ConfigManager::instance().taskModel("fence_depth"));
+    const auto fenceModel=ConfigManager::instance().taskModel("fence_person");
+    QMap<long,QImage> fenceFrames;
+    bool depthReported=false;
+    bool depthErrorReported=false;
     fenceTracks_.clear();   // 重开流即新的一段监控，围栏事件不跨重启延续
 
     TIMER t;
@@ -2599,6 +2619,13 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             // 的 time 来自这里（与上面 image->time 同源同单位，
                             // 但取样时刻略晚于 RGA 缩放完成时）
                             long ts = now.time_since_epoch().count();
+                            auto &fm=geofence::FenceManager::instance();
+                            if (fm.enabled() && fm.hasFence(channel_) && !depthPath.isEmpty()) {
+                                QImage frame(static_cast<const uchar*>(dst_buf->ptr()),dst_buf->width(),dst_buf->height(),
+                                             dst_buf->stride(),QImage::Format_RGBA8888);
+                                fenceFrames.insert(ts,frame.scaled(320,320,Qt::IgnoreAspectRatio,Qt::SmoothTransformation));
+                                while (fenceFrames.size()>8) fenceFrames.erase(fenceFrames.begin());
+                            }
                             for (size_t k = 0; k < tasks_.size(); ++k) {
                                 auto td = std::make_shared<TaskData>(ts, image, slotQueues_[k]);
                                 // 本帧的阈值取 4.5b 那份快照；下标对不上（理论上不会发生，
@@ -2907,6 +2934,8 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                         int color = kSlotColors[(int)k % 5];
                         char text[256];
                         for (const auto &tr : smoother.tracks) {
+                            if (fenceScan && slotCtxs[k].modelVersion.section('@',0,0)==fenceModel &&
+                                slotClassNameAt(slotCtxs[k].classNames,tr.cls_id)==fenceCls) continue;
                             int dl = (int)std::round(tr.dx);
                             int dt = (int)std::round(tr.dy);
                             int dw = (int)std::round(tr.dw);
@@ -2952,7 +2981,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             // 围栏候选：围栏是"通道"级判定，不属于任何槽位。
                             // 这里只按类别名把候选收齐，几何判定与报警留到循环之后合并做一次，
                             // 于是围栏通道里的 un_helmet 之类普通报警不再被围栏分支吞掉。
-                            if (fenceScan) {
+                            if (fenceScan && slotCtxs[k].modelVersion.section('@',0,0)==fenceModel) {
                                 for (int i = 0; i < od.count; i++) {
                                     const auto &d = od.results[i];
                                     const QString clsName =
@@ -2998,10 +3027,11 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
 
                         // 淘汰"人已经离开"的旧事件。本轮没有候选（非推理帧、或人全走了）
                         // 也要执行，否则离开者的 track 会一直挂着、回来时不再报警。
+                        const long long keepNs = 1000000000LL * std::max(1,ConfigManager::instance().geofenceThrottleSeconds());
                         fenceTracks_.erase(
                             std::remove_if(fenceTracks_.begin(), fenceTracks_.end(),
-                                           [steadyNow](const FenceInsideTrack &t) {
-                                               return steadyNow - t.lastHitNs > kFenceTrackKeepNs;
+                                           [steadyNow,keepNs](const FenceInsideTrack &t) {
+                                               return steadyNow - t.lastHitNs > keepNs;
                                            }),
                             fenceTracks_.end());
 
@@ -3020,6 +3050,13 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             int intrusionCount = 0;  // 其中"闯入禁区"
                             int absenceCount = 0;    // 其中"离岗"（在岗区域之外）
                             int entryCount = 0;      // 判定为"新事件"的次数 = 建 track 数
+                            long inferredStamp=-1;
+                            auto mappedBox=[&](const FenceCandidate &candidate) {
+                                int l,t,r,b;
+                                geofence::FenceChecker::mapBoxToOriginal(candidate.det.box,dislayImage.width,dislayImage.height,640,640,l,t,r,b);
+                                return QRect(QPoint(l*320/dislayImage.width,t*320/dislayImage.height),
+                                             QPoint(r*320/dislayImage.width,b*320/dislayImage.height));
+                            };
                             for (const FenceCandidate &c : fenceCandidates) {
                                 // 脚点（框底边中点）与这张形状表比对，得出违规类型。
                                 // 候选的收集在槽位循环里，但 cf 是通道级快照，所以判定留在这里做
@@ -3032,6 +3069,34 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                         cf);
                                 if (v.verdict == geofence::FenceVerdict::None)
                                     continue;
+                                if (v.verdict==geofence::FenceVerdict::Intrusion && v.shapeIndex>=0 && fenceFrames.contains(c.timeNs)) {
+                                    if (inferredStamp!=c.timeNs) {
+                                        inferredStamp=c.timeNs;
+                                        const bool available=depth.infer(depthPath,fenceFrames.value(c.timeNs));
+                                        if (!available && !depthErrorReported) {
+                                            fenceMgr.postLog("fence",QString("通道 %1 深度推理失败，使用区域判定").arg(channel_+1));
+                                            depthErrorReported=true;
+                                        }
+                                        if (available && !depthReported) {
+                                            qInfo()<<"Fence depth active channel"<<channel_;
+                                            depthReported=true;
+                                        }
+                                    }
+                                    const auto ground=[&](int x,int y){
+                                        if (x<0 || y<0 || x>=320 || y>=320) return false;
+                                        for (const auto &other:fenceCandidates)
+                                            if (other.timeNs==c.timeNs && mappedBox(other).contains(x,y)) return false;
+                                        return geofence::FenceChecker::pointInShape(x*geofence::kFenceNormBase/320,
+                                            y*geofence::kFenceNormBase/320,cf.shapes[v.shapeIndex]);
+                                    };
+                                    if (depth.separate(mappedBox(c),ground)) continue;
+                                }
+                                auto box=mappedBox(c);
+                                if (!noOverlayDraw()) draw_rectangle(&dislayImage,box.left()*dislayImage.width/320,
+                                    box.top()*dislayImage.height/320,box.width()*dislayImage.width/320,
+                                    box.height()*dislayImage.height/320,(int)COLOR_RED,3);
+                                if (!noOverlayDraw()) drawTextUtf8(&dislayImage,"违规",box.left()*dislayImage.width/320,
+                                    box.top()*dislayImage.height/320,(int)COLOR_RED,18);
                                 hitCount++;
                                 if (v.verdict == geofence::FenceVerdict::Intrusion)
                                     intrusionCount++;
@@ -3051,7 +3116,9 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                 float bestIou = kFenceTrackIouThr;
                                 for (size_t t = 0; t < fenceTracks_.size(); ++t) {
                                     const auto &tr = fenceTracks_[t];
-                                    if (tr.role != v.role) continue;
+                                    if (tr.lastHitNs == steadyNow) continue;  // 一次检测中每条轨迹只关联一个人
+                                    if (tr.role != v.role || tr.fenceId != cf.fenceId ||
+                                        tr.version != cf.version || tr.shapeIndex != v.shapeIndex) continue;
                                     const float ix1 = std::max(tr.x, nx);
                                     const float iy1 = std::max(tr.y, ny);
                                     const float ix2 = std::min(tr.x + tr.w, nx + nw);
@@ -3083,11 +3150,14 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                     fenceCtx.regionId = cf.shapes[v.shapeIndex].regionId;
                                 fenceAlarms += AlarmManager::instance().ingestFenceAlarm(
                                         channel_, c.det, slotCtxs[c.slot], c.timeNs, v.role,
-                                        fenceCtx);
+                                        fenceCtx, true);
                                 FenceInsideTrack tr;
                                 tr.x = nx; tr.y = ny; tr.w = nw; tr.h = nh;
                                 tr.lastHitNs = steadyNow;
                                 tr.role = v.role;
+                                tr.fenceId = cf.fenceId;
+                                tr.version = cf.version;
+                                tr.shapeIndex = v.shapeIndex;
                                 fenceTracks_.push_back(tr);
                             }
 
@@ -3103,14 +3173,13 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             fenceMgr.postLog("fence",
                                 QString("[通道%1] 围栏: 围栏类别=%2, 围栏=%3个(禁区%4/岗区域%5), "
                                         "本通道报警类=[%6] | 候选%7个, 违规%8个(侵入%9/离岗%10), "
-                                        "新事件%11个, 报警%12条(最小间隔%13秒)")
+                                        "新事件%11个, 报警%12条")
                                     .arg(channel_ + 1).arg(fenceCls)
                                     .arg(cf.shapes.size()).arg(forbiddenCount).arg(workzoneCount)
                                     .arg(alarmClassDesc.join(", "))
                                     .arg((int)fenceCandidates.size()).arg(hitCount)
                                     .arg(intrusionCount).arg(absenceCount)
-                                    .arg(entryCount).arg(fenceAlarms.size())
-                                    .arg(ConfigManager::instance().geofenceThrottleSeconds()));
+                                    .arg(entryCount).arg(fenceAlarms.size()));
 
                             if (!fenceAlarms.isEmpty()) {
                                 // 逐条出：一批里可能同时有闯入和离岗，只报第一条会看错类型

@@ -131,9 +131,31 @@ QString nativeCameraIdForPad(const QString &nativeCameraId)
     return QStringLiteral("CH%1").arg(zeroBased + 1);
 }
 
+/**
+ * @brief 对外身份 cameraId（"CH"+1-based）→ 本机通道号；认不出或越界返回 -1
+ */
+int padCameraIdToChannel(const QString &cameraId)
+{
+    static const QRegularExpression kPadCameraId(QStringLiteral("^CH([1-9][0-9]?)$"));
+    const QRegularExpressionMatch m = kPadCameraId.match(cameraId.trimmed());
+    if (!m.hasMatch())
+        return -1;
+    const int oneBased = m.captured(1).toInt();
+    if (oneBased < 1 || oneBased > ConfigManager::instance().channelCount())
+        return -1;
+    return oneBased - 1;
+}
+
+/// 该 cameraId 是否落在一个**已停用**的通道上。认不出的 cameraId 不算停用
+/// （对端可自由写 cameraId，本机无法替它判定通道归属，§5 的其余校验同样放行）。
+bool cameraIdOnDisabledChannel(const QString &cameraId)
+{
+    const int ch = padCameraIdToChannel(cameraId);
+    return ch >= 0 && !ConfigManager::instance().channelEnabled(ch);
+}
+
 /// §13.4.1 的围栏对象
-QJsonObject fenceJson(const geofence::PadFence &fence, const HttpApiContext &ctx){
-    QJsonObject obj;
+QJsonObject fenceJson(const geofence::PadFence &fence, const HttpApiContext &ctx){    QJsonObject obj;
     obj.insert(QStringLiteral("fenceId"), fence.fenceId);
     obj.insert(QStringLiteral("taskId"), fence.taskId);
     obj.insert(QStringLiteral("cameraId"), fence.cameraId);
@@ -232,12 +254,15 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                                  QStringLiteral("GET /api/fences?taskId=<施工计划 ID>"));
                          }
                          QJsonArray fences;
-                         // 1) Pad 下发的围栏（pad_fences）
+                         // 1) Pad 下发的围栏（pad_fences）。未启用通道的围栏不列
+                         //    （2026-12-22 用户裁定：停用通道不可以显示围栏）。
                          const QList<geofence::PadFence> list = store.fencesForTask(taskId);
                          QSet<QString> padCameraIds;
                          for (const geofence::PadFence &fence : list) {
-                             fences.append(fenceJson(fence, ctx));
                              padCameraIds.insert(fence.cameraId);
+                             if (cameraIdOnDisabledChannel(fence.cameraId))
+                                 continue;
+                             fences.append(fenceJson(fence, ctx));
                          }
                          // 2) 本机画的围栏（native_fences）：同一**物理通道**被 Pad 占用则跳过（Pad 优先）
                          //    比的是换算成对外身份之后的 cameraId——直接比字符串会漏掉全部撞车，
@@ -254,6 +279,8 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                              view.streamId = view.cameraId;
                              if (padCameraIds.contains(view.cameraId))
                                  continue;
+                             if (cameraIdOnDisabledChannel(view.cameraId))
+                                 continue;   // 停用通道不露围栏，与 pad 侧同口径
                              fences.append(fenceJson(view, ctx));
                          }
                          QJsonObject data;
@@ -278,6 +305,12 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                          } else if (!store.loadFence(fenceId, &fence)) {
                              return padhttp::replyNotFound(QString::fromUtf8("本机没有这条围栏"),
                                                            QStringLiteral("fenceId=%1").arg(fenceId));
+                         }
+                         // 停用通道的围栏对外按"不存在"处理，与 GET 列表的过滤同口径
+                         if (cameraIdOnDisabledChannel(fence.cameraId)) {
+                             return padhttp::replyNotFound(QString::fromUtf8("该通道未启用，无围栏可看"),
+                                                           QStringLiteral("fenceId=%1 cameraId=%2")
+                                                               .arg(fenceId, fence.cameraId));
                          }
                          const QJsonObject obj = fenceJson(fence, ctx);
                          QJsonObject data;
@@ -316,6 +349,13 @@ void registerFenceRoutes(PadHttpServer *server, const HttpApiContext &ctx)
                          input.cameraId = requireText(body, QStringLiteral("cameraId"), &error);
                          if (input.cameraId.isEmpty())
                              return padhttp::replyBadRequest(error, QStringLiteral("§13.5"));
+                         // 未启用的通道不可以设置围栏（2026-12-22 用户裁定）：
+                         // 对端照 §6.1 能看到停用路是 OFFLINE，本就不该给它画围栏。
+                         if (cameraIdOnDisabledChannel(input.cameraId)) {
+                             return padhttp::replyValidation(
+                                 QString::fromUtf8("该通道未启用，不能设置围栏"),
+                                 QStringLiteral("cameraId=%1").arg(input.cameraId));
+                         }
                          input.streamId = requireText(body, QStringLiteral("streamId"), &error);
                          if (input.streamId.isEmpty())
                              return padhttp::replyBadRequest(error, QStringLiteral("§13.5"));

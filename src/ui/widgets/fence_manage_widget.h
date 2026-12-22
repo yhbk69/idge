@@ -87,6 +87,7 @@ private:
     void buildUi();
 
     // 身份换算
+    void rebuildChannelCombo();       // 按 video.channels[].enabled 重建通道下拉（itemData=真实通道号）
     QString currentCameraId() const;    // 协议身份："CH1".."CH4"（1-based，按下标换算）
     int currentChannelIndex() const;    // 0-based（playerWidget 用）
     QString currentTaskId() const;      // 当前施工会话的任务 ID

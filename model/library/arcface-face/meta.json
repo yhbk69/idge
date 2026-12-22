@@ -1,0 +1,17 @@
+{
+    "classes": [
+    ],
+    "display_name": "arcface-face",
+    "family": "",
+    "id": "arcface-face",
+    "input_size": [
+        640,
+        640
+    ],
+    "notes": "",
+    "num_classes": 0,
+    "quant": "",
+    "sha256": "038a6440286f58ad62fe477e27f688eb0291b3ba87b8788e18e07941a5d2691f",
+    "task": "face",
+    "version": "2026-12-21"
+}

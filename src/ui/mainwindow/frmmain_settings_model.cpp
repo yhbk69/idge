@@ -222,7 +222,7 @@ void frmMain::refreshTaskConfigTable()
     taskConfigTable_->clearSpans();
     taskConfigTable_->setRowCount(0);
     QStringList tasks=ConfigManager::builtinTaskIds();
-    tasks<<"count_face_detect"<<"count_face_match"<<"count_tools";
+    tasks<<"fence_person"<<"fence_depth"<<"count_face_detect"<<"count_face_match"<<"count_tools";
     taskConfigTable_->setFixedHeight(kTableHeaderH+tasks.size()*theme::TOUCH_TABLE_ROW+4);
     for (const QString &task : tasks) {
         const bool count=task.startsWith("count_");
@@ -243,7 +243,11 @@ void frmMain::refreshTaskConfigTable()
         for (const QString &id:libIds) {
             const bool labelled=!reg.meta(id).classes.isEmpty();
             // Face exports have no detector class list. YOLO models require labels.
-            if (id!=modelId && (face ? labelled : !labelled)) continue;
+            if (task=="fence_depth") {
+                if (reg.meta(id).task!="depth") continue;
+            } else if (task=="fence_person") {
+                if (!reg.meta(id).classes.contains(geofence::FenceManager::instance().alarmClass())) continue;
+            } else if (reg.meta(id).task=="depth" || (id!=modelId && (face ? labelled : !labelled))) continue;
             const auto name=reg.displayName(id);
             modelCombo->addItem(name.isEmpty() || name==id?id:name+" · "+id,id);
         }
@@ -274,12 +278,16 @@ void frmMain::refreshTaskConfigTable()
                     // 模型变了 → 槽位集合可能增删；重扫表 + 重开用到该任务的通道
                     refreshTaskConfigTable();
                     refreshModelLibraryTable();
+                    if (task.startsWith("fence_")) {
+                        for (int ch=0;ch<c.channelCount();++ch) applyChannelConfigNow(ch);
+                        return;
+                    }
                     for (int ch : channelsUsingTask(task))
                         applyChannelConfigNow(ch);
                 });
         taskConfigTable_->setCellWidget(r, 1, modelCombo);
 
-        if (count) {
+        if (count || task.startsWith("fence_")) {
             taskConfigTable_->setSpan(r,1,1,3);
             continue;
         }

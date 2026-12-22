@@ -1,0 +1,17 @@
+{
+    "classes": [
+    ],
+    "display_name": "scrfd-face",
+    "family": "",
+    "id": "scrfd-face",
+    "input_size": [
+        640,
+        640
+    ],
+    "notes": "",
+    "num_classes": 0,
+    "quant": "",
+    "sha256": "d50ec1f32557b180d33723c997b00cb6e1028802984bd0a875a496f79cdd2c30",
+    "task": "face",
+    "version": "2026-12-21"
+}

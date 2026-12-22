@@ -439,6 +439,9 @@ void frmMain::initDebugPage()
                 c.save();
                 log("system", QString("通道%1 已%2").arg(i + 1).arg(on ? "启用" : "停用"));
                 applyChannelConfigNow(i);
+                // 停用即不再显示围栏：刷新一次快照，fenceChanged 会驱动各通道
+                // overlay 重读（channelFence 已按 enabled 过滤，停用路当场擦干净）。
+                geofence::FenceManager::instance().refreshFromStores();
             });
             gl->addWidget(enableBox, i, 4);
 

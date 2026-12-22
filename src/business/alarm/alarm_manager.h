@@ -229,7 +229,8 @@ public:
     QVector<AlarmRecord> ingestFenceAlarm(int channel, const object_detect_result &det,
                                           const SlotContext &ctx, long timeNs,
                                           geofence::FenceRole role,
-                                          const FenceContext &fence = FenceContext());
+                                          const FenceContext &fence = FenceContext(),
+                                          bool trackedEntry = false);
 
     // ============================================================================
     // ingestLadderAlarm: 登高守护报警（梯上有人、梯下无人看护）

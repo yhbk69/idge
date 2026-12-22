@@ -233,6 +233,8 @@ void frmMain::openChannelFeaturesDialog(int channel)
 
     QList<QCheckBox *> checks;
     for (const QString &task : ConfigManager::builtinTaskIds()) {
+        if (task==ConfigManager::builtinTaskIds().first() || task=="ladder_guard")
+            v->addWidget(new QLabel(task=="ladder_guard" ? tr("规则报警") : tr("目标检测")));
         auto *cb = new QCheckBox(ConfigManager::taskDisplayName(task));
         cb->setChecked(picked.contains(task));
         cb->setMinimumHeight(theme::TOUCH_FIELD_H);
@@ -336,6 +338,7 @@ void frmMain::applyChannelConfigNow(int channel)
         return;
     }
     dec->releaseTasks();
+    if (!streamsRunning_) return;
 
     ConfigManager &cfg = ConfigManager::instance();
     // 解析整条流（不只是地址）：这一路重开时要带走的是 type/尺寸/帧率/loop/超时/重连，

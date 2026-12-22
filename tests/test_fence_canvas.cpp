@@ -564,6 +564,22 @@ void testRectOrderAndRefresh()
     check(combo && combo->itemText(0) == QStringLiteral("摄像头1")
               && combo->itemText(3) == QStringLiteral("摄像头4"),
           "F) 下拉显示应是 摄像头1..摄像头4");
+    // 下拉项携带真实通道号（过滤后下标≠通道号，身份必须走 itemData）
+    check(combo && combo->itemData(3).toInt() == 3,
+          "F) 下拉 itemData 应是真实通道号");
+
+    // ---- 4b) 未启用的通道不出现在下拉里（2026-12-22 用户裁定） ----
+    ConfigManager::instance().setChannelEnabled(3, false);
+    page.refresh();
+    bool showsDisabledCam = false;
+    for (int i = 0; i < combo->count(); ++i)
+        if (combo->itemText(i) == QStringLiteral("摄像头4"))
+            showsDisabledCam = true;
+    check(combo->count() == 3 && !showsDisabledCam,
+          "F) 停用通道4后下拉不应再有 摄像头4");
+    ConfigManager::instance().setChannelEnabled(3, true);
+    page.refresh();
+    check(combo->count() == 4, "F) 重新启用后下拉应恢复 4 项");
 
     // ---- 5) 刷新按钮：外部（模拟 HTTP 下发）写入新草稿后，点刷新即同步 ----
     // CH1 在 B 组后只剩 DISABLED v1；页面先装载它，再从库外复制出一条新草稿。

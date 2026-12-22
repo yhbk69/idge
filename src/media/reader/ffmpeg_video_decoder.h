@@ -358,6 +358,9 @@ private:
     //   独立事件，IoU 匹配时必须先比角色再算重叠 —— 同一个人的闯入 track 若被
     //   他的离岗命中"续期"掉，此后这条通道的离岗报警会永久静默，且不报错。
     struct FenceInsideTrack {
+        QString fenceId;
+        int version = 0;
+        int shapeIndex = -1;
         float x, y, w, h;
         long long lastHitNs = 0;
         geofence::FenceRole role = geofence::FenceRole::Forbidden;

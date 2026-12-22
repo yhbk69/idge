@@ -459,7 +459,7 @@ QVector<AlarmRecord> AlarmManager::ingest(int channel, const object_detect_resul
 QVector<AlarmRecord> AlarmManager::ingestFenceAlarm(int channel, const object_detect_result &det,
                                                    const SlotContext &ctx, long timeNs,
                                                    geofence::FenceRole role,
-                                                   const FenceContext &fence)
+                                                   const FenceContext &fence, bool trackedEntry)
 {
     QVector<AlarmRecord> newAlarms;
     const QString className = slotClassName(ctx, det.cls_id);
@@ -471,7 +471,7 @@ QVector<AlarmRecord> AlarmManager::ingestFenceAlarm(int channel, const object_de
     const QString key = QString("%1:fence:%2:%3").arg(channel).arg(roleTag).arg(className);
 
     const std::optional<AlarmRecord> recorded =
-        makeWindowedAlarm(key, windowNs, channel, det, className, ctx, timeNs, fenceType);
+        makeWindowedAlarm(key, trackedEntry ? 0 : windowNs, channel, det, className, ctx, timeNs, fenceType);
     if (!recorded)
         return newAlarms;   // 节流窗口内：进入沿抖动或多人几乎同时违规，只留第一条
 
@@ -486,7 +486,7 @@ QVector<AlarmRecord> AlarmManager::ingestFenceAlarm(int channel, const object_de
              << "channel:" << alarm.channel
              << "type:" << alarm.alarmType
              << "className:" << alarm.className
-             << "windowSeconds:" << windowNs / 1000000000.0;
+             << "windowSeconds:" << (trackedEntry ? 0 : windowNs / 1000000000.0);
 
     newAlarms.append(alarm);
     return newAlarms;

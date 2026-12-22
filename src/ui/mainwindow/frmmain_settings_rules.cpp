@@ -121,7 +121,7 @@ void frmMain::initGeofenceUi()
     clsCombo->setCurrentText(curCls);
     gl->addWidget(clsCombo, 0, 1);
 
-    QLabel *labThrottle = new QLabel(QStringLiteral("围栏报警最小间隔 秒:"));
+    QLabel *labThrottle = new QLabel(QStringLiteral("同一目标跟踪保留时间（秒）"));
     labThrottle->setMinimumWidth(260);
     gl->addWidget(labThrottle, 1, 0);
 

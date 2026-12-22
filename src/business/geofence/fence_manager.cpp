@@ -487,8 +487,12 @@ QString FenceManager::alarmClass() const { QMutexLocker locker(&mutex_); return 
 // ============================================================================
 // 通道围栏读
 // ============================================================================
+// 未启用的通道一律读出"无围栏"：显示层（FenceOverlay）与判定链都从这里读，
+// 单点收口——库里残留的旧围栏既不会再画出来，也不会驱动报警（2026-12-22 用户裁定）。
 ChannelFence FenceManager::channelFence(int channel) const
 {
+    if (!ConfigManager::instance().channelEnabled(channel))
+        return ChannelFence();
     QMutexLocker locker(&mutex_);
     auto it = fences_.find(channel);
     return (it != fences_.end()) ? it.value() : ChannelFence();
@@ -496,6 +500,8 @@ ChannelFence FenceManager::channelFence(int channel) const
 
 bool FenceManager::hasFence(int channel) const
 {
+    if (!ConfigManager::instance().channelEnabled(channel))
+        return false;
     QMutexLocker locker(&mutex_);
     auto it = fences_.find(channel);
     return it != fences_.end() && !it.value().shapes.empty();

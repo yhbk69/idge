@@ -10,6 +10,7 @@
 #include <QScrollArea>
 
 #include "fence_canvas.h"
+#include "ConfigManager.h"             // channelEnabled：下拉只列已启用的通道
 #include "construction_session.h"      // 当前施工会话：taskId / plan / owner 快照
 #include "fence_manager.h"             // refreshFromStores
 #include "fence_frame_renderer.h"      // apply 前渲染合成画面 / 草稿黑底预览
@@ -153,9 +154,19 @@ void FenceManageWidget::setFrameGrabber(std::function<QImage(int channel)> grabb
 
 void FenceManageWidget::openFromMonitor(int channel)
 {
+    // 进页先按当前通道配置重建下拉：通道启用状态可能在设置页被改过
+    rebuildChannelCombo();
+    // 未启用的通道不在下拉里：从监控页展开它带不进围栏页，只重载当前选择
+    int row = -1;
+    for (int i = 0; i < channelCombo_->count(); ++i) {
+        if (channelCombo_->itemData(i).toInt() == channel) {
+            row = i;
+            break;
+        }
+    }
     // 仍在编辑时只刷新底图；主动放弃修改后重新加载已保存的版本。
-    if (channel >= 0 && channel < channelCombo_->count() && channel != currentChannelIndex())
-        channelCombo_->setCurrentIndex(channel);
+    if (row >= 0 && row != channelCombo_->currentIndex())
+        channelCombo_->setCurrentIndex(row);
     else if (dirty_)
         grabFrameToCanvas();
     else
@@ -164,6 +175,7 @@ void FenceManageWidget::openFromMonitor(int channel)
 
 void FenceManageWidget::refresh()
 {
+    rebuildChannelCombo();
     loadFenceForChannel();
 }
 
@@ -181,9 +193,10 @@ void FenceManageWidget::buildUi()
     auto *row1 = new QHBoxLayout;
     row1->setSpacing(10);
     channelCombo_ = new QComboBox;
-    // 显示用「摄像头N」，协议身份仍是 CHN（currentCameraId 按下标换算，不读显示文本）
-    channelCombo_->addItems({QStringLiteral("摄像头1"), QStringLiteral("摄像头2"),
-                             QStringLiteral("摄像头3"), QStringLiteral("摄像头4")});
+    // 只列启用的通道（2026-12-22 用户裁定：未启用的通道不能设置围栏）。
+    // 显示用「摄像头N」，itemData 存真实通道号，协议身份 CHN 由 itemData 换算，
+    // 不按下标——过滤后下标和通道号不再一一对应。
+    rebuildChannelCombo();
     theme::makeComboTouch(channelCombo_);
     channelCombo_->setMinimumHeight(theme::TOUCH_MAIN_H);
     row1->addSpacing(12);
@@ -367,15 +380,39 @@ void FenceManageWidget::buildUi()
 // 身份换算
 // ============================================================================
 
+void FenceManageWidget::rebuildChannelCombo()
+{
+    ConfigManager &cfg = ConfigManager::instance();
+    const int keepChannel = currentChannelIndex();   // 重建前选中的真实通道号
+    QSignalBlocker blocker(channelCombo_);           // 重建期间不触发切通道加载
+    channelCombo_->clear();
+    for (int ch = 0; ch < cfg.channelCount(); ++ch) {
+        if (cfg.channelEnabled(ch))
+            channelCombo_->addItem(QStringLiteral("摄像头%1").arg(ch + 1), ch);
+    }
+    int row = 0;
+    for (int i = 0; i < channelCombo_->count(); ++i) {
+        if (channelCombo_->itemData(i).toInt() == keepChannel) {
+            row = i;
+            break;
+        }
+    }
+    if (channelCombo_->count() > 0)
+        channelCombo_->setCurrentIndex(row);
+}
+
 QString FenceManageWidget::currentCameraId() const
 {
-    // 协议身份恒为 "CH1".."CH4"（1-based，§7.1 口径），与下拉显示文本「摄像头N」解耦
-    return QStringLiteral("CH%1").arg(currentChannelIndex() + 1);
+    // 协议身份恒为 "CH1".."CH4"（1-based，§7.1 口径），按 itemData 的真实通道号换算
+    const int ch = currentChannelIndex();
+    return ch < 0 ? QString() : QStringLiteral("CH%1").arg(ch + 1);
 }
 
 int FenceManageWidget::currentChannelIndex() const
 {
-    return channelCombo_->currentIndex();  // 0-based（playerWidget 用）
+    // 0-based 真实通道号（playerWidget 用）；下拉已过滤未启用通道，不能用下标
+    const int row = channelCombo_->currentIndex();
+    return row < 0 ? -1 : channelCombo_->itemData(row).toInt();
 }
 
 QString FenceManageWidget::currentTaskId() const
@@ -394,6 +431,13 @@ bool FenceManageWidget::isLoggedIn() const
 
 void FenceManageWidget::loadFenceForChannel()
 {
+    // 一个启用通道都没有：没有可编辑的对象，画布与操作全部清空
+    if (currentChannelIndex() < 0) {
+        clearEditor();
+        applyEditorState();
+        setStatus(QStringLiteral("没有已启用的通道，先在通道设置里启用再画围栏"), true);
+        return;
+    }
     // 首次进入和切换通道时不能沿用上一通道的底图。
     channelCombo_->setProperty("loadedIndex", currentChannelIndex());
     grabFrameToCanvas();
@@ -680,7 +724,13 @@ void FenceManageWidget::onChannelChanged(int)
     if (dirty_ && QtHelper::askConfirm(this, "切换摄像头",
             "当前围栏有未保存的改动，放弃改动并切换？") != QMessageBox::Ok) {
         QSignalBlocker blocker(channelCombo_);
-        channelCombo_->setCurrentIndex(channelCombo_->property("loadedIndex").toInt());
+        const int want = channelCombo_->property("loadedIndex").toInt();
+        for (int i = 0; i < channelCombo_->count(); ++i) {
+            if (channelCombo_->itemData(i).toInt() == want) {
+                channelCombo_->setCurrentIndex(i);
+                break;
+            }
+        }
         return;
     }
     loadFenceForChannel();
@@ -804,6 +854,12 @@ void FenceManageWidget::doSaveDraft(const QString &fenceId, int sourceVersion,
 {
     if (!isLoggedIn())
         return;
+    // 未启用的通道不在下拉里，这里兜住空选择：cameraId 为空会被库侧拒掉，
+    // 但报错信息是英文的字段校验，不如这里直接给中文口径。
+    if (currentCameraId().isEmpty()) {
+        setStatus(QStringLiteral("该通道未启用，不能保存围栏"), true);
+        return;
+    }
 
     QVector<PadRegion> regions = canvas_->regions();
     // 新画区域的 regionId 由本机分配（Pad 生成口径：本机生成、原样保存）。

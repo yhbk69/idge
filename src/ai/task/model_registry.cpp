@@ -88,10 +88,10 @@ static void guessFamilyTask(const QString &id, QString &family, QString &task)
 {
     static const QRegularExpression reFamily("^(yolo[0-9]+[a-z]?)");
     const QRegularExpressionMatch m = reFamily.match(id);
-    if (m.hasMatch())
+    if (family.isEmpty() && m.hasMatch())
         family = m.captured(1);
     const int dash = id.indexOf('-');
-    if (dash >= 0)
+    if (task.isEmpty() && dash >= 0)
         task = id.mid(dash + 1);
     if (task.isEmpty())
         task = QStringLiteral("detection");
@@ -398,7 +398,7 @@ bool ModelRegistry::deleteModel(const QString &id, QString &errorMsg)
         errorMsg = QStringLiteral("模型不存在: %1").arg(id);
         return false;
     }
-    for (const auto &task : {"count_face_detect","count_face_match","count_tools"}) {
+    for (const auto &task : {"count_face_detect","count_face_match","count_tools","fence_depth","fence_person"}) {
         if (ConfigManager::instance().taskModel(task)==id) {
             errorMsg=QStringLiteral("模型已绑定到%1").arg(ConfigManager::taskDisplayName(task));
             return false;

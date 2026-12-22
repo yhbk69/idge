@@ -508,6 +508,8 @@ static void eraseModelParamField(QJsonObject &root, const QString &libId, const 
 
 static QString builtinTaskDefaultModel(const QString &taskId)
 {
+    if (taskId=="fence_depth") return QStringLiteral("yolo26n-depth");
+    if (taskId=="fence_person") return QStringLiteral("yolo11n-ppe");
     if (taskId == QLatin1String("ppe")) return QStringLiteral("yolo11n-ppe");
     if (taskId == QLatin1String("smoking")) return QStringLiteral("yolo11n-cigarette");
     if (taskId == QLatin1String("fire")) return QStringLiteral("yolo11n-fire");

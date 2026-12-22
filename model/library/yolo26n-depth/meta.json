@@ -1,0 +1,1 @@
+{"id": "yolo26n-depth", "display_name": "YOLO26n Depth", "family": "yolo26", "task": "depth", "classes": [], "num_classes": 0, "input_size": [320, 320], "quant": "fp16", "version": "1", "sha256": "145d5a98dcd4dddcdc4087bc609492d0d461fc159f62fcbb7f7b27a4d87c14d4"}
