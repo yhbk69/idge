@@ -31,6 +31,7 @@ struct EquipmentDetection {
     float confidence = 0.0f;   // 置信度（模型侧已按阈值过滤，此处直接采信）
     std::string label;         // 类别名（来自 labels 文件，参与 counts 统计键）
     cv::Rect rect;             // x1,y1 起点 + 宽高（由 x2-x1/y2-y1 求得，负宽高已被钳 0）
+    bool excluded = false;     // 人工标记误检：不落计数，行保留留痕
 };
 
 // 单张照片的盘点结果：detections 汇总所有模型的输出，counts 按标签计数
@@ -49,6 +50,9 @@ struct EquipmentTaskResult {
     int phase = 0; // 0: registration, 1: cancellation
     std::vector<EquipmentPhotoResult> photos;
     std::map<std::string, int> total_counts;  // 各照片 counts 的按标签累加 = 阶段盘点总数
+    // 人工补录（2026-12-22）：标签 -> 补录件数。label 用目录合并键
+    // （24 个 AI 类填英文标签，扩展类填中文名），落库挂在空路径照片行上。
+    std::map<std::string, int> manual_adds;
     bool success = false;                     // 全部照片成功才为 true（一票失败即 false）
     std::string error_message;                // 记录第一张失败照片的错误
 };
@@ -100,6 +104,8 @@ public:
     // 查询已落库的阶段明细（UI 历史任务回显）
     std::vector<EquipmentPhotoRecord> getPhotos(int task_id, int phase) const;
     std::vector<EquipmentDetectionRecord> getDetections(int photo_id) const;
+    // 工器具目录（人工补录弹窗的数据源）；服务未就绪时返回空表
+    std::vector<ToolCatalogEntry> catalog() const;
 
 private:
     // 进程内跑一次检测：read_image 解码 -> detectors_[model_index] 推理 ->

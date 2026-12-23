@@ -15,6 +15,8 @@
 #include "theme.h"
 #include "qthelper.h"
 #include <QHeaderView>
+#include <QGroupBox>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QFileInfo>
@@ -205,6 +207,50 @@ void RecognitionResultDialog::setupUI() {
         .arg(theme::color(theme::TEXT_MUTED), theme::color(theme::ACCENT))
         .arg(theme::FS_CARD));
     main_layout->addWidget(result_table_, 1);
+
+    // ── 人员名单：AI 唯一脸 + 人工补录，逐行可删错/移除（明细级修正） ──
+    auto* roster_box = new QGroupBox("人员名单", this);
+    // margin-top 必须容得下标题字号，否则组名左上角被裁（离屏渲染实测踩过）
+    roster_box->setStyleSheet(QString(
+        "QGroupBox { color:%1; font-size:%2px; font-weight:600; border:2px solid %3; border-radius:12px; margin-top:%4px; }"
+        "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left:14px; }")
+        .arg(theme::color(theme::TEXT)).arg(theme::FS_CARD).arg(theme::color(theme::BORDER))
+        .arg(theme::FS_CARD + 10));
+    auto* roster_lay = new QVBoxLayout(roster_box);
+    roster_table_ = new QTableWidget(0, 4, roster_box);
+    roster_table_->setHorizontalHeaderLabels({"头像", "状态", "来源", "操作"});
+    roster_table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    roster_table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    roster_table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    roster_table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    roster_table_->verticalHeader()->setVisible(false);
+    roster_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    roster_table_->setSelectionMode(QAbstractItemView::NoSelection);
+    roster_table_->setMaximumHeight(320);
+    roster_lay->addWidget(roster_table_);
+    auto* roster_btns = new QHBoxLayout;
+    auto* manualLab = new QLabel("人工补录人数", roster_box);
+    manualLab->setStyleSheet(QString("color:%1; font-size:%2px; font-weight:600;")
+                                 .arg(theme::color(theme::TEXT)).arg(theme::FS_CARD));
+    manual_spin_ = new QSpinBox(roster_box);
+    manual_spin_->setRange(0, 999);
+    manual_spin_->setValue(0);
+    manual_spin_->setMinimumSize(160, 52);
+    manual_spin_->setStyleSheet(QString(
+        "QSpinBox { background:%1; color:%2; border:2px solid %3; border-radius:10px;"
+        " font-size:%4px; font-weight:700; }")
+        .arg(theme::color(theme::FIELD), theme::color(theme::TEXT), theme::color(theme::BORDER))
+        .arg(theme::FS_CARD));
+    connect(manual_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+        manual_count_ = v;
+        refreshCountLabel();
+        buildRoster();
+    });
+    roster_btns->addStretch();
+    roster_btns->addWidget(manualLab);
+    roster_btns->addWidget(manual_spin_);
+    roster_lay->addLayout(roster_btns);
+    main_layout->addWidget(roster_box);
     
     // 底部按钮
     auto* bottom_layout = new QHBoxLayout();
@@ -279,19 +325,27 @@ void RecognitionResultDialog::startRecognition() {
 
 void RecognitionResultDialog::onRecognitionFinished(const TaskProcessResult& result) {
     result_ = result;
-    total_count_label_->setText(QString("总人数 %1").arg(result_.total_unique_count));
-    
+    excluded_keys_.clear();
+    manual_count_ = 0;
+    {   // 步进复位不能触发 valueChanged 回调重入 buildRoster
+        QSignalBlocker blocker(manual_spin_);
+        manual_spin_->setValue(0);
+    }
+
     // 计算总人数
     total_unique_count_ = result_.total_unique_count;
-    total_count_label_->setText(QString("总人数 %1").arg(total_unique_count_));
+    refreshCountLabel();
     loading_bar_->setVisible(false);
     result_table_->setEnabled(true);
+    roster_table_->setEnabled(true);
+    manual_spin_->setEnabled(true);
     prev_btn_->setEnabled(true);
     cancel_btn_->setEnabled(true);
     confirm_btn_->setEnabled(true);
     
     // 显示结果
     displayResults();
+    buildRoster();
 }
 
 void RecognitionResultDialog::onRecognitionError(const QString& message) {
@@ -337,6 +391,91 @@ void RecognitionResultDialog::displayResults() {
         count_layout->addWidget(count_label);
         
         result_table_->setCellWidget(row, 1, count_widget);
+    }
+}
+
+int RecognitionResultDialog::effectiveCount() const {
+    int n = 0;
+    for (size_t pi = 0; pi < result_.photos.size(); ++pi) {
+        for (const auto& face : result_.photos[pi].faces) {
+            if (face.is_duplicate) continue;
+            if (excluded_keys_.count({static_cast<int>(pi), face.similar_to_index})) continue;
+            ++n;
+        }
+    }
+    return n + manual_count_;
+}
+
+void RecognitionResultDialog::refreshCountLabel() {
+    total_unique_count_ = effectiveCount();
+    total_count_label_->setText(QString("总人数 %1").arg(total_unique_count_));
+}
+
+// 名单表：AI 唯一脸一行一个（裁剪小图 + 排除/恢复）；人工补录是匿名计数行。
+// 排除只影响计数与后续比对，AI 原始行仍随批次落库留痕（excluded=1）。
+void RecognitionResultDialog::buildRoster() {
+    roster_table_->setRowCount(0);
+    for (size_t pi = 0; pi < result_.photos.size(); ++pi) {
+        const auto& photo = result_.photos[pi];
+        for (const auto& face : photo.faces) {
+            if (face.is_duplicate) continue;
+            const int key = face.similar_to_index;
+            const bool excluded = excluded_keys_.count({static_cast<int>(pi), key}) > 0;
+            const int row = roster_table_->rowCount();
+            roster_table_->insertRow(row);
+
+            auto* thumb = new QLabel;
+            thumb->setFixedSize(84, 84);
+            thumb->setAlignment(Qt::AlignCenter);
+            thumb->setStyleSheet(QString("background:%1; border-radius:8px;").arg(theme::color(theme::FIELD)));
+            const QString imgPath = key >= 0 && static_cast<size_t>(key) < photo.face_image_paths.size()
+                ? QString::fromStdString(photo.face_image_paths[key]) : QString();
+            const QPixmap pix = imgPath.isEmpty() ? QPixmap() : loadPixmapSafe(imgPath);
+            if (!pix.isNull())
+                thumb->setPixmap(pix.scaled(thumb->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            else
+                thumb->setText(excluded ? "×" : "脸");
+            if (excluded)
+                thumb->setStyleSheet(thumb->styleSheet() + "color:" + theme::color(theme::DANGER) + ";");
+            roster_table_->setCellWidget(row, 0, thumb);
+
+            auto* state = new QTableWidgetItem(excluded ? "已排除" : "在册");
+            auto* src = new QTableWidgetItem("AI");
+            state->setTextAlignment(Qt::AlignCenter);
+            src->setTextAlignment(Qt::AlignCenter);
+            roster_table_->setItem(row, 1, state);
+            roster_table_->setItem(row, 2, src);
+
+            auto* btn = new QPushButton(excluded ? "恢复" : "排除");
+            btn->setMinimumHeight(48);
+            btn->setStyleSheet(theme::miniButton(excluded ? theme::SUCCESS : theme::WARNING));
+            connect(btn, &QPushButton::clicked, this, [this, pi, key]() {
+                const std::pair<int,int> k{static_cast<int>(pi), key};
+                if (excluded_keys_.count(k)) excluded_keys_.erase(k);
+                else excluded_keys_.insert(k);
+                refreshCountLabel();
+                buildRoster();
+            });
+            roster_table_->setCellWidget(row, 3, btn);
+            roster_table_->setRowHeight(row, 96);
+        }
+    }
+    for (int mi = 0; mi < manual_count_; ++mi) {
+        const int row = roster_table_->rowCount();
+        roster_table_->insertRow(row);
+        auto* thumb = new QLabel("人工");
+        thumb->setFixedSize(84, 84);
+        thumb->setAlignment(Qt::AlignCenter);
+        thumb->setStyleSheet(QString("background:%1; border-radius:8px; color:%2;")
+                                 .arg(theme::color(theme::FIELD), theme::color(theme::TEXT_MUTED)));
+        roster_table_->setCellWidget(row, 0, thumb);
+        auto* state = new QTableWidgetItem("在册");
+        auto* src = new QTableWidgetItem("人工");
+        state->setTextAlignment(Qt::AlignCenter);
+        src->setTextAlignment(Qt::AlignCenter);
+        roster_table_->setItem(row, 1, state);
+        roster_table_->setItem(row, 2, src);
+        roster_table_->setRowHeight(row, 96);
     }
 }
 
@@ -453,10 +592,18 @@ void RecognitionResultDialog::onCancel() {
 }
 
 void RecognitionResultDialog::onConfirm() {
-    // 保存结果（含人工修正后的 total_unique_count、人脸特征、图片路径）；
-    // 失败保持对话框可重试，成功才 accept 并广播 taskConfirmed
-    // （taskConfirmed 目前全工程无接收者，仅保留扩展点，勿依赖它驱动刷新）
-    // 保存结果
+    // 把名单页的删错/补录折算回 result_（服务层按明细重算有效人数），
+    // 保存失败保持对话框可重试，成功才 accept 并广播 taskConfirmed
+    for (size_t pi = 0; pi < result_.photos.size(); ++pi) {
+        for (auto& face : result_.photos[pi].faces) {
+            if (face.is_duplicate) continue;
+            face.excluded = excluded_keys_.count({static_cast<int>(pi), face.similar_to_index}) > 0;
+        }
+    }
+    result_.manual.clear();
+    for (int i = 0; i < manual_count_; ++i)
+        result_.manual.push_back({"", ""});   // 匿名补录：只进人数与明细行
+    result_.total_unique_count = effectiveCount();
     if (!service_->saveTaskResult(result_)) {
         QMessageBox::critical(this, "错误", "保存失败");
         return;

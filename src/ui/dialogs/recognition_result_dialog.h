@@ -21,6 +21,7 @@
 #include <QScrollArea>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 #include "roll_call_service.h"
 
@@ -83,6 +84,9 @@ private:
     /// 板端 Qt JPEG 插件与图像流水线用的 libjpeg ABI 冲突，图片**必须**经
     /// loadPixmapSafe 解码；解码失败退化为"已识别 N 张人脸"文字占位而不是崩。
     void displayResults();
+    void buildRoster();       ///< 刷新"人员名单"表（AI 唯一脸 + 人工补录，带排除/移除操作）
+    int effectiveCount() const;   ///< 唯一未排除 AI 脸数 + 人工补录数
+    void refreshCountLabel();
     void drawFaceBoxes();     ///< ⚠ 遗留声明：无实现无调用，勿新接
     QPixmap drawBoxesOnImage(const QString& image_path,      ///< ⚠ 遗留实现：无调用（框已由服务层画好）
                             const std::vector<ProcessedFace>& faces,
@@ -96,6 +100,10 @@ private:
     TaskProcessResult result_;
     int total_unique_count_;    ///< 可被"编辑人数"人工覆盖，确认后随 result_ 落库
     bool is_editing_count_;     ///< 总人数编辑态（label/spinbox 互斥显隐）
+    // 人工修正（2026-12-22）：明细级删错 + 人数级补录（不记姓名工号，
+    // 落库为匿名 MANUAL face 行，注销页可人工勾选"视为已注销"）
+    std::set<std::pair<int,int>> excluded_keys_;   ///< (照片下标, 去重序号) 已判误检的唯一脸
+    int manual_count_ = 0;                         ///< 人工补录人数
     
     // UI组件
     QLabel* total_count_label_;
@@ -104,6 +112,8 @@ private:
     QSpinBox* count_spinbox_;
     QPushButton* edit_count_btn_;
     QTableWidget* result_table_;      ///< 2列：照片及人脸 | 去重人数
+    QTableWidget* roster_table_ = nullptr;   ///< 人员名单：头像|状态|来源|操作
+    QSpinBox* manual_spin_ = nullptr;        ///< 人工补录人数步进
     QPushButton* prev_btn_;
     QPushButton* cancel_btn_;
     QPushButton* confirm_btn_;

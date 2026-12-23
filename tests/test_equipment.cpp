@@ -128,6 +128,41 @@ int main(int argc, char** argv) {
     check(rerun.success && !rerun.photos.empty() && !rerun.photos.front().detections.empty(),
           "热更新失败后旧模型仍可完成检测");
 
+    // 6. 工器具目录 + 人工修正明细口径（触发器 → pad_count_history）
+    auto* db = roll_call->getDatabase();
+    const auto catalog = db->getToolCatalog();
+    int named = 0;
+    for (const auto& e : catalog) if (!e.name.empty()) ++named;
+    check(catalog.size() == 100 && named == 24,
+          "tool_catalog 100 槽位、24 项有名（其余占位代号）");
+    db->setPlanProvider([] { return std::string("EQ-MANUAL-PLAN"); });
+    const int t3 = inventory->createEquipmentTask("人工修正自测");
+    auto r3 = inventory->processPhotos(t3, {test_image.toUtf8().toStdString()}, 0);
+    check(r3.success && !r3.photos.empty() && !r3.photos.front().detections.empty(),
+          "修正自测任务检测成功");
+    const std::string first_label = r3.photos.front().detections.front().label;
+    const int ai_first_count = r3.photos.front().counts[first_label];
+    r3.photos.front().detections.front().excluded = true;   // 删一个误检
+    r3.manual_adds["Adjustable Wrench"] = 2;                 // 补录两个目录项
+    check(inventory->saveResult(r3), "saveResult（排除+补录）");
+    const auto snap = db->lastCountHistorySnapshot("EQ-MANUAL-PLAN", "TOOL", "BEFORE");
+    const std::string& details = snap.second;
+    check(details.find("\"Adjustable Wrench\"") != std::string::npos &&
+          details.find("MANUAL") != std::string::npos,
+          "明细含补录行且带 source=MANUAL");
+    check(snap.first.find("\"\"") == std::string::npos,
+          "证据照片列表不含空路径（人工锚点行不外泄）");
+    // 被排除的那个标签：明细计数应为 AI 数-1+补录(0)（首行未重复时）
+    const Task t3info = inventory->getTaskInfo(t3);
+    check(t3info.registered_count == /*重算后总数*/ ([&]{
+              int total = 0;
+              for (const auto& p : r3.photos)
+                  for (const auto& d : p.detections) if (!d.excluded) ++total;
+              return total + 2;
+          })(),
+          "tasks 计数 = 非排除检测行 + 补录（明细同口径）");
+    (void)ai_first_count;
+
     QDir(tmp_root).removeRecursively();
     if (g_failures == 0) { std::cout << "PASS" << std::endl; return 0; }
     std::cout << "FAIL: " << g_failures << " 项未通过" << std::endl;

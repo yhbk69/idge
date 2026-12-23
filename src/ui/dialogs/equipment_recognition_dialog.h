@@ -57,10 +57,15 @@ private slots:
     void onPrevious();  ///< reject()：调用方回到照片选择步骤重来
     void onCancel();    ///< 二次确认后 done(2)：调用方据此删除/保留任务
     void onConfirm();   ///< saveResult 成功才 accept()
+    void onAddTool();       ///< 打开工器具目录弹窗，补录一行修正
+    void onDeltaChanged();  ///< 任一修正步进变化：刷新"最终"列与总计
 
 private:
     void setupUi();
     void renderResults();  ///< 表格逐行放后处理图(760x320 缩放)与标签计数，行高 350
+    void buildAdjustRows();      ///< 按识别结果初始化人工修正表（每标签一行）
+    void addAdjustRow(const QString& key, const QString& zhName, int aiCount);
+    void applyAdjustments();     ///< 确认前：负 delta 标最低置信度检测行为 excluded，正 delta 写 manual_adds
     static QString countsText(const std::map<std::string, int>& counts);
 
     int task_id_;
@@ -73,6 +78,8 @@ private:
     QLabel* total_label_ = nullptr;
     QProgressBar* progress_ = nullptr;        ///< range(0,0) 忙碌指示（无逐帧进度上报）
     QTableWidget* table_ = nullptr;
+    QTableWidget* adjust_table_ = nullptr;    ///< 人工修正表：名称|AI数|修正|最终
+    QPushButton* add_tool_btn_ = nullptr;
     QPushButton* previous_button_ = nullptr;
     QPushButton* cancel_button_ = nullptr;
     QPushButton* confirm_button_ = nullptr;

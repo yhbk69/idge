@@ -3051,6 +3051,7 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             int absenceCount = 0;    // 其中"离岗"（在岗区域之外）
                             int entryCount = 0;      // 判定为"新事件"的次数 = 建 track 数
                             long inferredStamp=-1;
+                            int depthExcluded=0;
                             auto mappedBox=[&](const FenceCandidate &candidate) {
                                 int l,t,r,b;
                                 geofence::FenceChecker::mapBoxToOriginal(candidate.det.box,dislayImage.width,dislayImage.height,640,640,l,t,r,b);
@@ -3089,7 +3090,10 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                                         return geofence::FenceChecker::pointInShape(x*geofence::kFenceNormBase/320,
                                             y*geofence::kFenceNormBase/320,cf.shapes[v.shapeIndex]);
                                     };
-                                    if (depth.separate(mappedBox(c),ground)) continue;
+                                    if (depth.separate(mappedBox(c),ground)) {
+                                        ++depthExcluded;
+                                        continue;
+                                    }
                                 }
                                 auto box=mappedBox(c);
                                 if (!noOverlayDraw()) draw_rectangle(&dislayImage,box.left()*dislayImage.width/320,
@@ -3173,13 +3177,13 @@ FFmpegVideoDecoder::PassEnd FFmpegVideoDecoder::decodeOnce()
                             fenceMgr.postLog("fence",
                                 QString("[通道%1] 围栏: 围栏类别=%2, 围栏=%3个(禁区%4/岗区域%5), "
                                         "本通道报警类=[%6] | 候选%7个, 违规%8个(侵入%9/离岗%10), "
-                                        "新事件%11个, 报警%12条")
+                                        "新事件%11个, 报警%12条, 深度排除%13个")
                                     .arg(channel_ + 1).arg(fenceCls)
                                     .arg(cf.shapes.size()).arg(forbiddenCount).arg(workzoneCount)
                                     .arg(alarmClassDesc.join(", "))
                                     .arg((int)fenceCandidates.size()).arg(hitCount)
                                     .arg(intrusionCount).arg(absenceCount)
-                                    .arg(entryCount).arg(fenceAlarms.size()));
+                                    .arg(entryCount).arg(fenceAlarms.size()).arg(depthExcluded));
 
                             if (!fenceAlarms.isEmpty()) {
                                 // 逐条出：一批里可能同时有闯入和离岗，只报第一条会看错类型

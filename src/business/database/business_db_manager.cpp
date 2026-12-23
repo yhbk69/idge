@@ -201,6 +201,46 @@ bool BusinessDBManager::createTables() {
         sqlite3_free(err_msg);
         return false;
     }
+
+    // ── 人工修正列（2026-12-22）：三张明细表加"来源/排除"，face_records 再加姓名工号。
+    // 只走 ALTER 追加、不动 CREATE：老库新库列都固定排在既有列之后，SELECT * 的下标读法才不乱。
+    auto ensureColumn = [this](const char* table, const char* column, const char* decl) -> bool {
+        if (sqlite3_table_column_metadata(db_, nullptr, table, column, nullptr, nullptr,
+                                          nullptr, nullptr, nullptr) == SQLITE_OK)
+            return true;
+        std::string sql = std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + decl;
+        char* err = nullptr;
+        if (sqlite3_exec(db_, sql.c_str(), nullptr, nullptr, &err) != SQLITE_OK) {
+            std::cerr << "Failed to add column " << table << "." << column << ": " << err << std::endl;
+            sqlite3_free(err);
+            return false;
+        }
+        return true;
+    };
+    if (!ensureColumn("face_records", "source", "TEXT NOT NULL DEFAULT 'AI'") ||
+        !ensureColumn("face_records", "excluded", "INTEGER NOT NULL DEFAULT 0") ||
+        !ensureColumn("face_records", "person_name", "TEXT NOT NULL DEFAULT ''") ||
+        !ensureColumn("face_records", "person_no", "TEXT NOT NULL DEFAULT ''") ||
+        !ensureColumn("cancellation_matches", "source", "TEXT NOT NULL DEFAULT 'AI'") ||
+        !ensureColumn("cancellation_matches", "person_name", "TEXT NOT NULL DEFAULT ''") ||
+        !ensureColumn("equipment_detections", "source", "TEXT NOT NULL DEFAULT 'AI'") ||
+        !ensureColumn("equipment_detections", "excluded", "INTEGER NOT NULL DEFAULT 0"))
+        return false;
+
+    // ── 工器具目录（100 槽位）：24 类 AI 标签有名有姓，其余留空名占位（界面显示代号）。
+    // 名单本身是"示例占位"，后期现场改表即可；ai_label 是 AI/人工行在明细里的合并键。
+    const char* create_tool_catalog = R"(
+        CREATE TABLE IF NOT EXISTS tool_catalog(
+            code TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+            ai_label TEXT NOT NULL DEFAULT '', group_code TEXT NOT NULL,
+            group_name TEXT NOT NULL, pinyin TEXT NOT NULL DEFAULT '');
+    )";
+    if (sqlite3_exec(db_, create_tool_catalog, nullptr, nullptr, &err_msg) != SQLITE_OK) {
+        std::cerr << "Failed to create tool_catalog: " << err_msg << std::endl;
+        sqlite3_free(err_msg);
+        return false;
+    }
+    seedToolCatalog();
     
     // Snapshot each confirmed count. Later recounts replace detail rows in the local
     // application, so joining live detail rows during Pad synchronization loses history.
@@ -225,19 +265,23 @@ bool BusinessDBManager::createTables() {
             max(CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),
                 COALESCE((SELECT MAX(updated_ms)+1 FROM pad_count_history),0)),
             CASE WHEN NEW.type='equipment_registration' THEN
-                (SELECT json_group_array(original_photo_path) FROM equipment_photos WHERE task_id=NEW.id AND phase=NEW.is_cancelled)
+                (SELECT json_group_array(original_photo_path) FROM equipment_photos WHERE task_id=NEW.id AND phase=NEW.is_cancelled AND original_photo_path<>'')
               WHEN NEW.is_cancelled=1 THEN
                 (SELECT json_group_array(original_photo_path) FROM cancellation_photos WHERE task_id=NEW.id)
-              ELSE (SELECT json_group_array(DISTINCT original_photo_path) FROM face_records WHERE task_id=NEW.id) END,
+              ELSE (SELECT json_group_array(DISTINCT original_photo_path) FROM face_records WHERE task_id=NEW.id AND excluded=0) END,
             CASE WHEN NEW.type='equipment_registration' THEN
-                (SELECT json_group_array(json_object('category',label,'count',n)) FROM
-                   (SELECT d.label,count(*) AS n FROM equipment_detections d JOIN equipment_photos p ON p.id=d.photo_id
-                    WHERE p.task_id=NEW.id AND p.phase=NEW.is_cancelled GROUP BY d.label))
+                (SELECT json_group_array(json_object('category',label,'count',n,'source',src)) FROM
+                   (SELECT d.label AS label, count(*) AS n,
+                     CASE WHEN SUM(d.source='MANUAL')=count(*) THEN 'MANUAL'
+                          WHEN SUM(d.source='MANUAL')=0 THEN 'AI' ELSE 'MIXED' END AS src
+                    FROM equipment_detections d JOIN equipment_photos p ON p.id=d.photo_id
+                    WHERE p.task_id=NEW.id AND p.phase=NEW.is_cancelled AND d.excluded=0 GROUP BY d.label))
               WHEN NEW.is_cancelled=1 THEN
                 (SELECT json_group_array(json_object('personId',CASE WHEN status=1 THEN 'P-'||registration_record_id
-                   ELSE 'U-'||id END,'path',cancellation_image)) FROM cancellation_matches WHERE task_id=NEW.id AND status IN (1,2))
-              ELSE (SELECT json_group_array(json_object('personId','P-'||id,'path',face_photo_path)) FROM face_records
-                    WHERE task_id=NEW.id AND is_duplicate=0) END;
+                   ELSE 'U-'||id END,'path',cancellation_image,'source',source,'name',person_name))
+                   FROM cancellation_matches WHERE task_id=NEW.id AND status IN (1,2))
+              ELSE (SELECT json_group_array(json_object('personId','P-'||id,'path',face_photo_path,'source',source,'name',person_name,'no',person_no))
+                    FROM face_records WHERE task_id=NEW.id AND is_duplicate=0 AND excluded=0) END;
           INSERT INTO pad_count_origin(history_id,local_task,metadata,request_id)
           VALUES(last_insert_rowid(), NEW.id, pad_upload_metadata(), json_extract(pad_upload_metadata(),'$.requestId'));
         END;
@@ -249,6 +293,136 @@ bool BusinessDBManager::createTables() {
         return false;
     }
     return true;
+}
+
+// ============================================================================
+// 工器具目录：100 个槽位一次灌满。24 个 AI 类有名有姓（中文名对齐 model 库
+// label_zh.txt，ai_label 是明细合并键）；其余是空名占位（界面显代号、不可选），
+// 后期换真实名单 = UPDATE tool_catalog.name/group_name，不动代码。
+// ============================================================================
+void BusinessDBManager::seedToolCatalog() {
+    int rows = 0;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT count(*) FROM tool_catalog;", -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) rows = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    if (rows > 0) return;   // 已有数据（含运维改过名）不重灌，幂等
+
+    struct Item { const char* code; const char* name; const char* aiLabel; const char* pinyin; };
+    struct Group { const char* code; const char* name; int slots; std::vector<Item> items; };
+    const std::vector<Group> groups = {
+        {"A", "扳手类", 7, {
+            {"A1", "活动扳手", "Adjustable Wrench", "hkbs"},
+            {"A2", "呆扳手", "Non Adjustable Wrench", "db"},
+            {"A3", "内六角扳手", "Allen Key", "nljhbs"},
+            {"A4", "内六角扳手套装", "Allen Key Set", "nljhbstz"}}},
+        {"B", "螺丝刀类", 4, {
+            {"B1", "一字螺丝刀", "Flathead Screwdriver", "yzlst"},
+            {"B2", "十字螺丝刀", "Phillips Screwdriver", "szlst"}}},
+        {"C", "钳子类", 5, {
+            {"C1", "钢丝钳", "Regular Pliers", "gsq"},
+            {"C2", "尖嘴钳", "Needle-Nose Pliers", "jzq"},
+            {"C3", "剪线钳", "Cutting Pliers", "jxq"}}},
+        {"D", "切削刀具", 5, {
+            {"D1", "手锯", "Hand Saw", "sj"},
+            {"D2", "美工刀", "Utility Cutter", "mgd"},
+            {"D3", "刀具", "Knife", "dj"},
+            {"D4", "剪刀", "Scissors", "jd"}}},
+        {"E", "测量工具", 5, {
+            {"E1", "钢直尺", "Steel Ruler", "gzc"},
+            {"E2", "卷尺", "Tape Measure", "jc"},
+            {"E3", "游标卡尺", "Vernier Calipers", "ybkc"}}},
+        {"F", "敲击/电工", 4, {
+            {"F1", "羊角锤", "Claw Hammer", "yjc"},
+            {"F2", "电压测试仪", "Voltage Tester", "dytsy"}}},
+        {"G", "紧固耗材", 7, {
+            {"G1", "螺栓", "Bolt", "ll"},
+            {"G2", "螺母", "Nut", "lm"},
+            {"G3", "螺丝", "Screw", "ls"},
+            {"G4", "钉子", "Nail", "dz"}}},
+        {"H", "辅助用品", 4, {
+            {"H1", "刷子", "Brush", "sz"},
+            {"H2", "生料带", "PTFE Thread Seal Tape", "sld"}}},
+        {"I", "电动工具", 12, {}},
+        {"J", "登高工具", 8, {}},
+        {"K", "防护用具", 10, {}},
+        {"L", "照明/警示", 8, {}},
+        {"M", "焊接/切割", 7, {}},
+        {"N", "仪器仪表", 6, {}},
+        {"O", "杂项", 8, {}},
+    };
+
+    const char* sql = "INSERT OR IGNORE INTO tool_catalog"
+                      "(code,name,ai_label,group_code,group_name,pinyin) VALUES (?,?,?,?,?,?);";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return;
+    sqlite3_exec(db_, "BEGIN;", nullptr, nullptr, nullptr);
+    for (const auto& group : groups) {
+        for (int i = 1; i <= group.slots; ++i) {
+            Item item{"", "", "", ""};
+            std::string code = std::string(group.code) + std::to_string(i);
+            for (const auto& it : group.items)
+                if (code == it.code) item = it;
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+            sqlite3_bind_text(stmt, 1, code.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, item.name, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, item.aiLabel, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 4, group.code, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 5, group.name, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 6, item.pinyin, -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr);
+}
+
+std::vector<ToolCatalogEntry> BusinessDBManager::getToolCatalog() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<ToolCatalogEntry> entries;
+    if (!initialized_) return entries;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "SELECT code,name,ai_label,group_code,group_name,pinyin FROM tool_catalog ORDER BY code;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return entries;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        auto text = [stmt](int col) -> std::string {
+            const unsigned char* v = sqlite3_column_text(stmt, col);
+            return v ? reinterpret_cast<const char*>(v) : std::string();
+        };
+        ToolCatalogEntry e;
+        e.code = text(0); e.name = text(1); e.aiLabel = text(2);
+        e.groupCode = text(3); e.groupName = text(4); e.pinyin = text(5);
+        entries.push_back(std::move(e));
+    }
+    sqlite3_finalize(stmt);
+    return entries;
+}
+
+std::pair<std::string, std::string>
+BusinessDBManager::lastCountHistorySnapshot(const std::string& plan,
+                                            const std::string& type,
+                                            const std::string& phase) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!initialized_) return {};
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "SELECT photos, details FROM pad_count_history "
+                      "WHERE plan=? AND type=? AND phase=? ORDER BY updated_ms DESC LIMIT 1;";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) return {};
+    sqlite3_bind_text(stmt, 1, plan.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, type.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, phase.c_str(), -1, SQLITE_TRANSIENT);
+    std::pair<std::string, std::string> out;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        auto text = [stmt](int col) -> std::string {
+            const unsigned char* v = sqlite3_column_text(stmt, col);
+            return v ? reinterpret_cast<const char*>(v) : std::string();
+        };
+        out.first = text(0);
+        out.second = text(1);
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 // 新建任务：返回自增 rowid（last_insert_rowid），失败返回 -1。
@@ -552,8 +726,9 @@ bool BusinessDBManager::replaceFaceRecordsForTask(
     const char* insSql = R"(
         INSERT INTO face_records
         (task_id, feature_blob, original_photo_path, processed_photo_path,
-         face_photo_path, face_index, is_duplicate, similar_to_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+         face_photo_path, face_index, is_duplicate, similar_to_id,
+         source, excluded, person_name, person_no)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     )";
     for (size_t i = 0; i < records.size(); ++i) {
         FaceRecord rec = records[i];
@@ -575,6 +750,10 @@ bool BusinessDBManager::replaceFaceRecordsForTask(
         sqlite3_bind_int(stmt, 6, rec.face_index);
         sqlite3_bind_int(stmt, 7, rec.is_duplicate);
         sqlite3_bind_int(stmt, 8, rec.similar_to_id);
+        sqlite3_bind_text(stmt, 9, rec.source.empty() ? "AI" : rec.source.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 10, rec.excluded);
+        sqlite3_bind_text(stmt, 11, rec.person_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 12, rec.person_no.c_str(), -1, SQLITE_TRANSIENT);
         bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
         int record_id = ok ? sqlite3_last_insert_rowid(db_) : -1;
         sqlite3_finalize(stmt);
@@ -636,6 +815,16 @@ std::vector<FaceRecord> BusinessDBManager::getFaceRecordsByTask(int task_id) {
         record.face_index = sqlite3_column_int(stmt, 6);
         record.is_duplicate = sqlite3_column_int(stmt, 7);
         record.similar_to_id = sqlite3_column_int(stmt, 8);
+        if (sqlite3_column_count(stmt) > 12) {
+            auto text = [stmt](int col) -> std::string {
+                const unsigned char* v = sqlite3_column_text(stmt, col);
+                return v ? reinterpret_cast<const char*>(v) : std::string();
+            };
+            record.source = text(9);
+            record.excluded = sqlite3_column_int(stmt, 10);
+            record.person_name = text(11);
+            record.person_no = text(12);
+        }
         
         records.push_back(record);
     }
@@ -675,6 +864,16 @@ std::vector<FaceRecord> BusinessDBManager::getUniqueFacesByTask(int task_id) {
         record.face_index = sqlite3_column_int(stmt, 6);
         record.is_duplicate = sqlite3_column_int(stmt, 7);
         record.similar_to_id = sqlite3_column_int(stmt, 8);
+        if (sqlite3_column_count(stmt) > 12) {
+            auto text = [stmt](int col) -> std::string {
+                const unsigned char* v = sqlite3_column_text(stmt, col);
+                return v ? reinterpret_cast<const char*>(v) : std::string();
+            };
+            record.source = text(9);
+            record.excluded = sqlite3_column_int(stmt, 10);
+            record.person_name = text(11);
+            record.person_no = text(12);
+        }
         
         records.push_back(record);
     }
@@ -797,8 +996,8 @@ bool BusinessDBManager::replaceCancellationData(
     const char* match_sql = R"(
         INSERT INTO cancellation_matches
         (task_id, registration_record_id, registration_image,
-         cancellation_image, similarity, status)
-        VALUES (?, ?, ?, ?, ?, ?);
+         cancellation_image, similarity, status, source, person_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
     )";
     sqlite3_stmt* match_stmt = nullptr;
     if (sqlite3_prepare_v2(db_, match_sql, -1, &match_stmt, nullptr) != SQLITE_OK) {
@@ -812,6 +1011,8 @@ bool BusinessDBManager::replaceCancellationData(
         sqlite3_bind_text(match_stmt, 4, match.cancellation_image.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_double(match_stmt, 5, match.similarity);
         sqlite3_bind_int(match_stmt, 6, match.status);
+        sqlite3_bind_text(match_stmt, 7, match.source.empty() ? "AI" : match.source.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(match_stmt, 8, match.person_name.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(match_stmt) != SQLITE_DONE) {
             sqlite3_finalize(match_stmt);
             rollback();
@@ -895,7 +1096,7 @@ BusinessDBManager::getCancellationMatchesByTask(int task_id) {
 
     const char* sql = R"(
         SELECT id, task_id, registration_record_id, registration_image,
-               cancellation_image, similarity, status
+               cancellation_image, similarity, status, source, person_name
         FROM cancellation_matches WHERE task_id = ? ORDER BY id;
     )";
     sqlite3_stmt* stmt = nullptr;
@@ -911,6 +1112,8 @@ BusinessDBManager::getCancellationMatchesByTask(int task_id) {
         match.cancellation_image = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
         match.similarity = static_cast<float>(sqlite3_column_double(stmt, 5));
         match.status = sqlite3_column_int(stmt, 6);
+        if (const unsigned char* s = sqlite3_column_text(stmt, 7)) match.source = reinterpret_cast<const char*>(s);
+        if (const unsigned char* n = sqlite3_column_text(stmt, 8)) match.person_name = reinterpret_cast<const char*>(n);
         matches.push_back(std::move(match));
     }
     sqlite3_finalize(stmt);
@@ -1006,8 +1209,8 @@ bool BusinessDBManager::replaceEquipmentData(
         "(task_id, phase, original_photo_path, processed_photo_path) VALUES (?, ?, ?, ?);";
     const char* detection_sql =
         "INSERT INTO equipment_detections "
-        "(photo_id, class_index, label, confidence, x1, y1, x2, y2) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+        "(photo_id, class_index, label, confidence, x1, y1, x2, y2, source, excluded) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     sqlite3_stmt* photo_stmt = nullptr;
     sqlite3_stmt* detection_stmt = nullptr;
     if (sqlite3_prepare_v2(db_, photo_sql, -1, &photo_stmt, nullptr) != SQLITE_OK ||
@@ -1056,6 +1259,8 @@ bool BusinessDBManager::replaceEquipmentData(
         sqlite3_bind_int(detection_stmt, 6, detection.y1);
         sqlite3_bind_int(detection_stmt, 7, detection.x2);
         sqlite3_bind_int(detection_stmt, 8, detection.y2);
+        sqlite3_bind_text(detection_stmt, 9, detection.source.empty() ? "AI" : detection.source.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(detection_stmt, 10, detection.excluded);
         if (sqlite3_step(detection_stmt) != SQLITE_DONE) {
             sqlite3_finalize(detection_stmt);
             rollback();
@@ -1111,7 +1316,7 @@ BusinessDBManager::getEquipmentDetectionsByPhoto(int photo_id) {
     std::vector<EquipmentDetectionRecord> detections;
     if (!initialized_) return detections;
     const char* sql =
-        "SELECT id, photo_id, class_index, label, confidence, x1, y1, x2, y2 "
+        "SELECT id, photo_id, class_index, label, confidence, x1, y1, x2, y2, source, excluded "
         "FROM equipment_detections WHERE photo_id = ? ORDER BY id;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -1128,6 +1333,8 @@ BusinessDBManager::getEquipmentDetectionsByPhoto(int photo_id) {
         detection.y1 = sqlite3_column_int(stmt, 6);
         detection.x2 = sqlite3_column_int(stmt, 7);
         detection.y2 = sqlite3_column_int(stmt, 8);
+        if (const unsigned char* s = sqlite3_column_text(stmt, 9)) detection.source = reinterpret_cast<const char*>(s);
+        detection.excluded = sqlite3_column_int(stmt, 10);
         detections.push_back(std::move(detection));
     }
     sqlite3_finalize(stmt);

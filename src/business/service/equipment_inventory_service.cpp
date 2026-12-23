@@ -364,6 +364,8 @@ bool EquipmentInventoryService::saveResult(const EquipmentTaskResult& result) {
     if (!result.success || result.photos.empty()) return false;
     std::vector<EquipmentPhotoRecord> photos;
     std::vector<EquipmentDetectionRecord> detections;
+    // 有效计数以"非排除检测行 + 人工补录"为准（明细与 tasks 计数同一口径）
+    std::map<std::string, int> effective_counts;
     for (size_t photo_index = 0; photo_index < result.photos.size(); ++photo_index) {
         const auto& source = result.photos[photo_index];
         EquipmentPhotoRecord photo;
@@ -378,12 +380,36 @@ bool EquipmentInventoryService::saveResult(const EquipmentTaskResult& result) {
             detection.class_index = source_detection.class_index;
             detection.label = source_detection.label;
             detection.confidence = source_detection.confidence;
+            detection.excluded = source_detection.excluded ? 1 : 0;
             // cv::Rect(w,h) 回转成库表存储的角点式 (x1,y1,x2,y2)
             detection.x1 = source_detection.rect.x;
             detection.y1 = source_detection.rect.y;
             detection.x2 = source_detection.rect.x + source_detection.rect.width;
             detection.y2 = source_detection.rect.y + source_detection.rect.height;
             detections.push_back(std::move(detection));
+            if (!source_detection.excluded) ++effective_counts[source_detection.label];
+        }
+    }
+    // 人工补录：挂在一条空路径照片行上（触发器的证据图列表按空串过滤，不会混进 Pad）。
+    std::map<std::string, int> manual_adds = result.manual_adds;
+    if (!manual_adds.empty()) {
+        EquipmentPhotoRecord anchor;
+        anchor.task_id = result.task_id;
+        anchor.phase = result.phase;
+        anchor.original_photo_path = "";
+        anchor.processed_photo_path = "";
+        photos.push_back(anchor);
+        const int anchor_index = static_cast<int>(photos.size()) - 1;
+        for (const auto& item : manual_adds) {
+            for (int i = 0; i < item.second; ++i) {
+                EquipmentDetectionRecord detection;
+                detection.photo_id = anchor_index;
+                detection.label = item.first;
+                detection.confidence = 1.0f;
+                detection.source = "MANUAL";
+                detections.push_back(std::move(detection));
+            }
+            effective_counts[item.first] += item.second;
         }
     }
     if (!roll_call_service_->getDatabase()->replaceEquipmentData(
@@ -394,7 +420,7 @@ bool EquipmentInventoryService::saveResult(const EquipmentTaskResult& result) {
     //                        1 -> cancelled_count 并置 is_cancelled=1（该阶段已复查）
     Task task = getTaskInfo(result.task_id);
     const int total = std::accumulate(
-        result.total_counts.begin(), result.total_counts.end(), 0,
+        effective_counts.begin(), effective_counts.end(), 0,
         [](int sum, const auto& item) { return sum + item.second; });
     if (result.phase == 0) {
         return roll_call_service_->getDatabase()->updateTask(
@@ -413,4 +439,9 @@ std::vector<EquipmentDetectionRecord>
 EquipmentInventoryService::getDetections(int photo_id) const {
     if (!roll_call_service_ || !roll_call_service_->getDatabase()) return {};
     return roll_call_service_->getDatabase()->getEquipmentDetectionsByPhoto(photo_id);
+}
+
+std::vector<ToolCatalogEntry> EquipmentInventoryService::catalog() const {
+    if (!roll_call_service_ || !roll_call_service_->getDatabase()) return {};
+    return roll_call_service_->getDatabase()->getToolCatalog();
 }

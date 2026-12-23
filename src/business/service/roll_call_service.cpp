@@ -468,6 +468,8 @@ bool RollCallService::saveTaskResult(const TaskProcessResult& result) {
             record.processed_photo_path = photo.processed_path;
             record.face_index = face.face_index;
             record.is_duplicate = face.is_duplicate ? 1 : 0;
+            record.source = "AI";
+            record.excluded = face.excluded ? 1 : 0;
 
             if (face.is_duplicate) {
                 // 重复人脸：similar_to_id 由事务内按"唯一脸先入库"的映射改写；
@@ -488,8 +490,39 @@ bool RollCallService::saveTaskResult(const TaskProcessResult& result) {
         }
     }
 
+    // 人工补录：每人一行 MANUAL（无特征、无裁剪图），姓名工号进明细供 Pad 显示。
+    // similar_to_index 用负段编号，绝不与 AI 唯一脸的去重序号相撞。
+    int effective_count = 0;
+    for (const auto& photo : result.photos) {
+        for (const auto& face : photo.faces) {
+            if (!face.is_duplicate && !face.excluded) ++effective_count;
+        }
+    }
+    for (size_t m = 0; m < result.manual.size(); ++m) {
+        FaceRecord record;
+        record.task_id = result.task_id;
+        record.original_photo_path = "";
+        record.processed_photo_path = "";
+        record.face_photo_path = "";
+        record.face_index = 0;
+        record.is_duplicate = 0;
+        record.similar_to_id = 0;
+        record.source = "MANUAL";
+        record.person_name = result.manual[m].name;
+        record.person_no = result.manual[m].no;
+        records.push_back(record);
+        unique_index.push_back(-1000 - static_cast<int>(m));
+        ++effective_count;
+    }
+    // 有效人数在库里算得准（唯一非排除 + 人工），不信任界面回传的 total_unique_count，
+    // 后者仅在无修正时与之相等（审计口径：明细与计数不许各说一套）。
+    if (effective_count != result.total_unique_count) {
+        std::cout << "[rollcall] registered_count " << result.total_unique_count
+                  << " -> " << effective_count << "（含人工修正）" << std::endl;
+    }
+
     bool success = db_->replaceFaceRecordsForTask(
-        result.task_id, records, unique_index, result.total_unique_count);
+        result.task_id, records, unique_index, effective_count);
 
     if (success) {
         std::cout << "Task result saved successfully" << std::endl;
@@ -542,6 +575,33 @@ CancellationProcessResult RollCallService::matchCancellation(
     // 1. 获取登记人脸：只取 is_duplicate=0 的唯一记录（重复脸的特征与其相同，
     //    再参与匹配只会产生冗余命中）
     auto registered = db_->getUniqueFacesByTask(task_id);
+    // 人工修正过滤（2026-12-22）：MANUAL 行没有特征向量、excluded 行是判掉的误检，
+    // 都不能进贪心匹配；MANUAL 且未排除的以"人工在册"行直接进入结果表，
+    // 由工后页面人工勾选"视为已注销"。
+    std::vector<FaceRecord> matchable;
+    std::vector<FaceRecord> manualOnRoster;
+    for (const auto& r : registered) {
+        if (r.excluded) continue;
+        if (r.source == "MANUAL") manualOnRoster.push_back(r);
+        else matchable.push_back(r);
+    }
+    registered.swap(matchable);
+    auto appendManualMatches = [&result, &manualOnRoster]() {
+        for (const auto& m : manualOnRoster) {
+            CancellationMatch cm;
+            cm.registration_record_id = m.id;
+            cm.registration_image = m.face_photo_path;
+            cm.status = 0;   // 默认未注销；界面可标"视为已注销"（source=MANUAL）
+            cm.source = "MANUAL";
+            std::string display = m.person_name;
+            if (!m.person_no.empty()) {
+                if (!display.empty()) display += " ";
+                display += m.person_no;
+            }
+            cm.person_name = display;
+            result.matches.push_back(std::move(cm));
+        }
+    };
     // With an empty baseline each observed face is returned as unregistered.
     const int num_registered = registered.size();
     // 特征维数不在此处固定：真正的维度保护在下方 similarity lambda 里按
@@ -624,7 +684,9 @@ CancellationProcessResult RollCallService::matchCancellation(
     std::cout << "Detected " << num_cancelled << " cancellation faces" << std::endl;
 
     if (cancelled.empty()) {
-        return result;   // 注销照里一张脸都没检出：所有注册记录将保持原样，直接返回
+        // 注销照一张脸都没检出：注册记录原样返回，但人工在册的行仍要补上
+        appendManualMatches();
+        return result;
     }
 
     // 4. 构建特征矩阵（归一化）：注册侧 R 行、注销侧 C 行，每行 d 维单位向量。
@@ -747,6 +809,7 @@ CancellationProcessResult RollCallService::matchCancellation(
               << "(detection: " << detect_duration << "ms, "
               << "matching: " << match_duration << "ms)" << std::endl;
     
+    appendManualMatches();
     return result;  // 仅返回比对结果；用户确认后由 confirmCancellation 落库
 }
 
@@ -781,6 +844,8 @@ bool RollCallService::confirmCancellation(
         match.cancellation_image = source.cancellation_image;
         match.similarity = source.similarity;
         match.status = source.status;
+        match.source = source.source;
+        match.person_name = source.person_name;
         matches.push_back(std::move(match));
     }
 

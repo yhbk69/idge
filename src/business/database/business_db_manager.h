@@ -64,9 +64,14 @@ struct FaceRecord {
     std::string original_photo_path;
     std::string processed_photo_path;
     std::string face_photo_path;
-    int face_index;  // 该图中第几个人脸
-    int is_duplicate;  // 0: 唯一, 1: 重复
-    int similar_to_id;  // 重复时指向的原始人脸ID
+    int face_index = 0;  // 该图中第几个人脸
+    int is_duplicate = 0;  // 0: 唯一, 1: 重复
+    int similar_to_id = 0;  // 重复时指向的原始人脸ID
+    // 人工修正（2026-12-22）：source='MANUAL' 的行没有 feature，注销比对必须跳过它
+    std::string source = "AI";      ///< 'AI'=识别所得 'MANUAL'=人工补录
+    int excluded = 0;               ///< 1=人工标记误检，人数与明细均不再包含
+    std::string person_name;        ///< 补录人员姓名（AI 行为空）
+    std::string person_no;          ///< 补录人员工号（AI 行为空）
 };
 
 // cancellation_photos 表的一行：注销阶段采集的照片（原图 + 处理图）
@@ -87,6 +92,8 @@ struct CancellationMatchRecord {
     std::string cancellation_image;
     float similarity = 0.0f;
     int status = 0;
+    std::string source = "AI";      ///< 'MANUAL'=人工把在册人员标为已注销（无注销侧照片）
+    std::string person_name;        ///< 人工补录人员的姓名（明细里给 Pad 显示）
 };
 
 // equipment_photos 表的一行：装备盘点阶段的一张照片
@@ -112,6 +119,23 @@ struct EquipmentDetectionRecord {
     int y1 = 0;
     int x2 = 0;
     int y2 = 0;
+    std::string source = "AI";   ///< 'AI'=模型检出 'MANUAL'=人工补录（挂在不带图的照片行上）
+    int excluded = 0;            ///< 1=人工标记误检，计数与明细都不再包含它
+};
+
+/**
+ * @brief tool_catalog 表的一行：工器具目录（100 个槽位，见 createTables 种子）
+ *
+ * code 是显示与排序主键（A1/I7 式代号）；name 为空 = 占位槽，界面只显代号且不可选。
+ * ai_label 是与 equipment_detections.label 的合并键（仅 24 个 AI 类有值）。
+ */
+struct ToolCatalogEntry {
+    std::string code;
+    std::string name;
+    std::string aiLabel;
+    std::string groupCode;
+    std::string groupName;
+    std::string pinyin;   // 中文名拼音首字母，弹窗搜索用
 };
 
 class BusinessDBManager {
@@ -189,6 +213,13 @@ public:
     /// type 是精确等值比较（不是前缀），取值只有 "registration" / "cancellation" /
     /// "equipment_registration" 三种（见 tasks.type 注释），拼错了返回空表且不报错
     std::vector<Task> getTasksByType(const std::string& type);
+    /// 工器具目录全量（code 升序）；空库已在 open 时灌过 100 项种子，正常不会为空
+    std::vector<ToolCatalogEntry> getToolCatalog();
+    /// 读 pad_count_history 里该 (plan,type,phase) 最新一条的 photos/details
+    /// （触发器产物的自测与诊断入口）；无记录两个串都为空
+    std::pair<std::string, std::string> lastCountHistorySnapshot(const std::string& plan,
+                                                                 const std::string& type,
+                                                                 const std::string& phase);
     // 装备数据整体替换：按 (task_id, phase) 分阶段替换。
     // 入参 detections[].photo_id 语义为"photos 数组下标"，本函数在事务内重映射为
     // 真实 equipment_photos.rowid 后再写入，保证二级外键指向本次新插入的父行。
@@ -210,6 +241,8 @@ public:
     bool savePadCount(const std::string &metadata, const std::function<bool()> &save);
     void setPlanProvider(std::function<std::string()> provider) { planProvider_ = std::move(provider); }
 private:
+    /// 首次建库时灌 100 项工器具目录（表非空则跳过）；由 createTables 调用
+    void seedToolCatalog();
     std::function<std::string()> planProvider_;
     std::string uploadMetadata_;
     sqlite3* db_;            // 唯一的原生 sqlite3 连接句柄（由 mutex_ 保护）

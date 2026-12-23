@@ -120,15 +120,18 @@ CancellationResultDialog::CancellationResultDialog(int id, const QStringList& pa
     layout->addLayout(header);
 
     table_ = new QTableWidget(this);
-    table_->setColumnCount(4);
+    table_->setColumnCount(5);
     table_->setHorizontalHeaderLabels({QStringLiteral("工前人脸"), QStringLiteral("工后人脸"),
-                                       QStringLiteral("\u8bf4\u660e"), QStringLiteral("\u76f8\u4f3c\u5ea6")});
+                                       QStringLiteral("\u8bf4\u660e"), QStringLiteral("\u76f8\u4f3c\u5ea6"),
+                                       QStringLiteral("操作")});
     table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
     table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
-    table_->setColumnWidth(2, 150);
+    table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    table_->setColumnWidth(2, 190);
     table_->setColumnWidth(3, 110);
+    table_->setColumnWidth(4, 170);
     table_->verticalHeader()->setVisible(false);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -208,20 +211,52 @@ void CancellationResultDialog::onRecognitionError(const QString& message) {
 
 // 渲染匹配结果表。match.status 语义（与 RollCallService 约定一致）：
 //   1=注销匹配（显示相似度，保留4位小数） 2=未登记 其他=未注销
-// 相似度列仅 status==1 有意义；"注销人数"计数器自动取 status==1 的行数
+// 相似度列仅 status==1 有意义；"注销人数"计数器自动取 status==1 的行数。
+// 明细级人工修正（2026-12-22）：未注销行可"视为已注销"（source 改 MANUAL 留痕，
+// registration_record_id 不动，Pad 明细仍按同一 personId 合并）；人工点掉的行可撤回。
 void CancellationResultDialog::recognize() {
     int matched = 0;
     table_->setRowCount(0);
-    for (const auto& match : result_.matches) {
+    for (size_t mi = 0; mi < result_.matches.size(); ++mi) {
+        const auto& match = result_.matches[mi];
         const int row = table_->rowCount();
         table_->insertRow(row);
         table_->setCellWidget(row, 0, imageCell(match.registration_image, table_));
         table_->setCellWidget(row, 1, imageCell(match.cancellation_image, table_));
-        table_->setItem(row, 2, new QTableWidgetItem(
-            match.status == 1 ? QStringLiteral("已匹配") :
-            match.status == 2 ? QStringLiteral("新增人员") : QStringLiteral("未匹配")));
+        QString note;
+        if (match.status == 1)
+            note = match.source == "MANUAL" ? QStringLiteral("已注销(人工)") : QStringLiteral("已匹配");
+        else if (match.status == 2)
+            note = QStringLiteral("新增人员");
+        else
+            note = match.source == "MANUAL" ? QStringLiteral("人工在册·未注销") : QStringLiteral("未匹配");
+        if (!match.person_name.empty())
+            note += QStringLiteral(" %1").arg(QString::fromUtf8(match.person_name.c_str()));
+        table_->setItem(row, 2, new QTableWidgetItem(note));
         table_->setItem(row, 3, new QTableWidgetItem(
-            match.status == 1 ? QString::number(match.similarity, 'f', 4) : QStringLiteral("-")));
+            match.status == 1 && match.source != "MANUAL" ? QString::number(match.similarity, 'f', 4) : QStringLiteral("-")));
+        if (match.status == 0) {
+            auto* btn = new QPushButton(QStringLiteral("视为已注销"), table_);
+            btn->setMinimumHeight(48);
+            btn->setStyleSheet(theme::miniButton(theme::ACCENT));
+            connect(btn, &QPushButton::clicked, this, [this, mi]() {
+                if (mi >= result_.matches.size()) return;
+                result_.matches[mi].status = 1;
+                result_.matches[mi].source = "MANUAL";
+                recognize();
+            });
+            table_->setCellWidget(row, 4, btn);
+        } else if (match.status == 1 && match.source == "MANUAL") {
+            auto* btn = new QPushButton(QStringLiteral("撤回"), table_);
+            btn->setMinimumHeight(48);
+            btn->setStyleSheet(theme::miniButton(theme::FIELD));
+            connect(btn, &QPushButton::clicked, this, [this, mi]() {
+                if (mi >= result_.matches.size()) return;
+                result_.matches[mi].status = 0;
+                recognize();
+            });
+            table_->setCellWidget(row, 4, btn);
+        }
         table_->setRowHeight(row, 210);
         if (match.status == 1) ++matched;
     }

@@ -190,6 +190,37 @@ int main(int argc, char** argv) {
     check((int)matches_in_db.size() == (int)match.matches.size(),
           "回读：cancellation_matches 行数与比对结果一致");
 
+    // 5. 人工修正（2026-12-22）：排除一个唯一脸 + 补录一人 → 计数按明细重算
+    const int t3 = service.createRegistrationTask("人工修正自测");
+    auto reg3 = service.processPhotos(t3, {img});
+    if (!reg3.photos.empty()) {
+        for (auto& f : reg3.photos.front().faces)
+            if (!f.is_duplicate) { f.excluded = true; break; }
+    }
+    reg3.manual.push_back({"张三", "A001"});
+    check(service.saveTaskResult(reg3), "saveTaskResult（排除+补录）");
+    const Task t3info = service.getTaskInfo(t3);
+    check(t3info.registered_count == expected_faces,   // -1 排除 +1 补录
+          "有效人数 = 唯一 - 排除 + 补录");
+    const auto faces3 = service.getDatabase()->getUniqueFacesByTask(t3);
+    int manual_rows = 0, excluded_rows = 0;
+    std::string manual_name;
+    for (const auto& r : faces3) {
+        if (r.source == "MANUAL") { ++manual_rows; manual_name = r.person_name; }
+        if (r.excluded) ++excluded_rows;
+    }
+    check(manual_rows == 1 && manual_name == "张三" && excluded_rows == 1,
+          "回读：MANUAL 行带姓名、排除行留痕");
+    // 注销比对：AI 基准只含未排除脸；人工在册以 MANUAL 行进入结果
+    const auto m3 = service.matchCancellation(t3, {img});
+    int ai_rows = 0; bool manual_row_seen = false;
+    for (const auto& m : m3.matches) {
+        if (m.source == "MANUAL") manual_row_seen = true;
+        else if (m.status != 2) ++ai_rows;   // status=2 是注销照里的未登记脸，不算在册基准
+    }
+    check(ai_rows == expected_faces - 1 && manual_row_seen,
+          "比对基准排除人工/误检行（AI 行 = 唯一数-1）");
+
     QDir(tmp_root).removeRecursively();
     if (g_failures == 0) { std::cout << "PASS" << std::endl; return 0; }
     std::cout << "FAIL: " << g_failures << " 项未通过" << std::endl;

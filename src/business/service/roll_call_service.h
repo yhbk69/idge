@@ -29,6 +29,13 @@ struct ProcessedFace {
     int similar_to_index;         // 指向“唯一特征列表”的下标：重复=命中的旧人脸，唯一=自己新入表的下标
     int face_index;               // 该人脸在原始照片内的序号（检测器返回顺序）
     float score;                  // 人脸检测置信度（SCRFD 输出分数）
+    bool excluded = false;        // 人工标记误检：不落计数、不进注销比对，行保留留痕
+};
+
+// 人工补录的人员（AI 没拍到/拍不清的人）：只记姓名工号，没有人脸特征
+struct ManualPerson {
+    std::string name;
+    std::string no;
 };
 
 // 一张照片的完整处理结果（检测 + 去重标记 + 产物图片路径）
@@ -47,6 +54,7 @@ struct TaskProcessResult {
     std::vector<PhotoProcessResult> photos;     // 与输入照片一一对应
     int total_unique_count;                     // 全局去重后的唯一人脸总数（= 注册人数）
     std::vector<std::string> face_image_paths;  // 全部唯一人脸裁剪图，下标即“去重特征索引”
+    std::vector<ManualPerson> manual;           // 人工补录人员（计入人数，不参与比对）
 };
 
 // 注销比对的一条匹配输出（一对一贪心匹配的结果行，供 UI 展示与落库）
@@ -57,6 +65,8 @@ struct CancellationMatch {
     std::string cancellation_image;   // 注销侧人脸图路径（裁剪图为空时回退整照原图）
     float similarity = 0.0f;          // 归一化特征点积 = 余弦相似度；仅在匹配成功时有意义
     int status = 0;                   // 匹配状态：0=已登记但未注销，1=注销匹配成功，2=注销人脸未登记
+    std::string source = "AI";        ///< 'MANUAL'=人工在册人员/人工判已注销（无注销侧照片）
+    std::string person_name;          ///< 人工补录人员的"姓名 工号"，AI 行为空
 };
 
 // 注销阶段一张照片的产物路径对（用于回显“原图/后处理图”）
